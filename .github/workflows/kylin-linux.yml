@@ -14,9 +14,9 @@ on:
         default: feat/tpcowork-workbench-ui
         required: true
       build_version:
-        description: '构建版本：auto 按日期和流水线编号生成'
+        description: '构建版本：release 使用 package.json 版本（如 0.1.0-rc.68）；auto 按日期和流水线编号生成临时测试版；也可手动指定'
         type: string
-        default: auto
+        default: release
         required: true
       hub_environment:
         description: 'TP Cowork Hub 环境：test 测试环境，production 生产环境（地址见 plugins/tpcowork-toolbox/hub-environments.json）'

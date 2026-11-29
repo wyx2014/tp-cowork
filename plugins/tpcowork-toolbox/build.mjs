@@ -6,6 +6,7 @@ import { resolve, dirname } from 'node:path'
 import { loadCiscoDeployment } from './src/host/skills/cisco-deployment.ts'
 import { loadImageExtractDeployment } from './src/host/skills/image-extract-deployment.ts'
 import { resolveHubEnvironment } from './src/host/tpcoworkhub/hub-environment.ts'
+import { readProductVersion } from '../../scripts/product-version.mjs'
 const root = dirname(fileURLToPath(import.meta.url))
 const harness = resolve(root, '../../../deepseek-harness')
 const requireHarness = createRequire(resolve(harness, 'package.json'))
@@ -78,7 +79,8 @@ const common = {
   define: {
     __TPCOWORK_HUB_ENDPOINT__: JSON.stringify(hub.endpoint),
     __TPCOWORK_HUB_OUTSOURCE_ENDPOINT__: JSON.stringify(hub.outsourceEndpoint ?? hub.endpoint),
-    __TPCOWORK_BUILD_VERSION__: JSON.stringify(process.env.DSH_DESKTOP_BUILD_VERSION?.trim() || ''),
+    __TPCOWORK_BUILD_VERSION__: JSON.stringify(process.env.TPCOWORK_APP_VERSION?.trim() || process.env.DSH_DESKTOP_BUILD_VERSION?.trim() || ''),
+    __TPCOWORK_PRODUCT_VERSION__: JSON.stringify(readProductVersion()),
     __TPCOWORK_PACKAGE_VERSION__: JSON.stringify(typeof toolboxPackage.version === 'string' ? toolboxPackage.version : ''),
   },
   nodePaths: [resolve(harness, 'node_modules')], external: ['@deepseek-ai/*', 'react', 'react-dom', 'react/*'],

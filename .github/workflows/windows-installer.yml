@@ -14,9 +14,9 @@ on:
         default: feat/tpcowork-workbench-ui
         required: true
       build_version:
-        description: '构建版本：auto 自动编号'
+        description: '构建版本：release 使用 package.json 版本（如 0.1.0-rc.68）；auto 按日期和流水线编号生成临时测试版；也可手动指定'
         type: string
-        default: auto
+        default: release
         required: true
       publish_release:
         description: '构建成功后发布 GitHub 预发行版，取消则只保留 Actions Artifacts'

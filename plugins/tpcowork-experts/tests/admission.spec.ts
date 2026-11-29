@@ -7,6 +7,7 @@ import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../../deepseek-harness/packages/core/agent-loop/tests/mock-adapter.ts'
 import { readContext, readSelection } from '../src/host.ts'
 import type { SelectionDraft } from '../../tpcowork-toolbox/src/contracts/index.ts'
+import { selectionIssues } from '../../tpcowork-toolbox/src/client/model.ts'
 
 async function choice(h: Awaited<ReturnType<typeof fixture>>): Promise<SelectionDraft> {
   const inventory = await h.ctx.toolboxTasks.selection({ sessionId: h.agent.id })
@@ -170,6 +171,50 @@ it('keeps choices current through MCP probes while invalidating failed or disabl
     selection: { expectedRevision: observed.revision, team: null, skillIds: [], mcpIds: ['local'] },
   }, signal())).rejects.toThrow('prompt rejected')
   expect(h.agent.session.snapshotEvents().filter(event => event.type === selectionRecord)).toHaveLength(0)
+})
+
+it('keeps a selected MCP ready in chat selection and admission while its task connection is checking', async () => {
+  const h = await fixture({ skill: true, mcp: true })
+  const initial = await h.ctx.toolboxTasks.selection({ sessionId: h.agent.id })
+  const draft: SelectionDraft = { expectedRevision: initial.revision, team: null, skillIds: [], mcpIds: ['local'] }
+  const observedWhileChecking: Array<{ revision: number; readiness: string; issues: string[] }> = []
+  const off = h.ctx.on('toolbox/changed', async change => {
+    if (change.domain !== 'mcp') return
+    const raw = await h.ctx.toolboxMcp.inventory()
+    if (raw.items[0]?.readiness.state !== 'checking') return
+    const catalog = await h.ctx.toolboxTasks.selection({ sessionId: h.agent.id })
+    observedWhileChecking.push({
+      revision: catalog.revision,
+      readiness: catalog.mcp.items[0]!.readiness.state,
+      issues: selectionIssues({ draft, catalog, phase: 'draft', context: null, unavailable: false }),
+    })
+  })
+  try {
+    await h.ctx.toolboxTasks.submit({
+      message: { sessionId: h.agent.id, requestId: 'connecting-check' as never, mode: 'queue', content: [{ type: 'text', text: '调用本地 MCP' }], clientTimeZone: 'Asia/Shanghai' },
+      selection: draft,
+    }, signal())
+    await h.agent.whenIdle()
+  } finally { off() }
+  expect(observedWhileChecking.length).toBeGreaterThan(0)
+  for (const snapshot of observedWhileChecking) {
+    expect(snapshot).toEqual({ revision: initial.revision, readiness: 'ready', issues: [] })
+  }
+  const checkingInventory = structuredClone(await h.ctx.toolboxMcp.inventory())
+  checkingInventory.items[0]!.connection = 'connecting'
+  checkingInventory.items[0]!.readiness = { state: 'checking', reasons: [] }
+  const spy = vi.spyOn(h.ctx.toolboxMcp, 'inventory').mockResolvedValue(checkingInventory)
+  try {
+    const duringConnect = await h.ctx.toolboxTasks.selection({ sessionId: h.agent.id })
+    expect(duringConnect.revision).toBe(initial.revision)
+    expect(duringConnect.mcp.items[0]!.readiness.state).toBe('ready')
+    expect(selectionIssues({ draft, catalog: duringConnect, phase: 'draft', context: null, unavailable: false })).toEqual([])
+    await h.ctx.toolboxTasks.submit({
+      message: { sessionId: h.agent.id, requestId: 'queued-while-connecting' as never, mode: 'queue', content: [{ type: 'text', text: '连接中继续发送' }], clientTimeZone: 'Asia/Shanghai' },
+      selection: draft,
+    }, signal())
+  } finally { spy.mockRestore() }
+  await h.agent.whenIdle()
 })
 
 it('does not apply a queued capability snapshot to the active message before its native claim', async () => {

@@ -926,7 +926,8 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
   })
 
   it('injects normalized client metadata headers on every Hub request and persists a non-legacy deviceId across restarts', async () => {
-    vi.stubEnv('DSH_CLIENT_VERSION', 'v1.4.2-rc.1')
+    vi.stubEnv('TPCOWORK_APP_VERSION', 'v1.4.2-rc.1')
+    vi.stubEnv('DSH_CLIENT_VERSION', '0.2.1-rc.3')
     onTestFinished(() => vi.unstubAllEnvs())
     const { ctx, endpoint, state, received, service, login, start, attach } = await hubFixture()
     state.override = (request, response) => {

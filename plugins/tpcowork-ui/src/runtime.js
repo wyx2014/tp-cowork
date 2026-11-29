@@ -1,5 +1,5 @@
 /** Create a Client plugin using the host's React instance and the bundle's visual resources. */
-export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, defaultSidebarWidth, brandIcon, classes) {
+export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, defaultSidebarWidth, brandIcon, classes, appVersion = '') {
   const id = '@tpcowork/dsh-ui';
   const h = React.createElement;
   const Brand = ({ t }) => h('span', { className: 'tpcowork-brand' },
@@ -46,14 +46,14 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
   const TaskDock = createTaskDock(React, ReactDOM.createPortal);
   const SettingsLauncher = createSettingsLauncher(React, primitives);
   const LoginGate = createLoginGate(React, primitives, brandIcon);
-  const FirstRunGuide = createFirstRunGuide(React, primitives);
+  const FirstRunGuide = createFirstRunGuide(React, primitives, appVersion);
   const SettingsSidebarChrome = createSettingsSidebarChrome(React, ReactDOM, primitives, SettingsLauncher, classes.settings);
   const generalPreferences = createGeneralPreferences();
   const ShortcutSettings = createShortcutSettings(React, primitives);
   const NavigationControls = createNavigationControls(React, ReactDOM.createPortal, primitives, classes);
   const ModelControls = createModelControls(React, ReactDOM.createPortal, primitives);
   const feedbackToast = createFloatingToast(React, ReactDOM.createPortal);
-  const HelpMenu = createHelpMenu(React, ReactDOM.createPortal, primitives, brandIcon, classes.frame.frame, feedbackToast);
+  const HelpMenu = createHelpMenu(React, ReactDOM.createPortal, primitives, brandIcon, classes.frame.frame, feedbackToast, appVersion);
   // With the archive filter hidden, a view saved as "show" or "only archived" would strand archived rows in the
   // sidebar. The filter lives in the workspace browser's view store, which its slot registration carries.
   const keepArchivedHidden = slots => {

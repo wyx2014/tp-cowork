@@ -8,11 +8,13 @@ import { pathToFileURL } from 'node:url'
 import { harnessRoot, npmCli, productRoot, runCommand } from './package-command.mjs'
 import { withStagedWindowsApplication } from './stage-windows-smoke.mjs'
 import { prepareDesktopBranding } from './desktop-branding.mjs'
+import { readProductVersion } from './product-version.mjs'
 import { desktopBuildVersionPrefix, validateDesktopBuildVersion } from '../../deepseek-harness/apps/desktop/scripts/desktop-build-version.mjs'
 
 /** Number an unsigned CI build without an update server or signing credentials. */
 export function standaloneBuildVersion(environment, productVersion, now = new Date()) {
-  const requested = environment.PACKAGE_BUILD_VERSION?.trim() || productVersion
+  const requested = environment.PACKAGE_BUILD_VERSION?.trim()
+  if (!requested || requested === 'release') return validateDesktopBuildVersion(productVersion, productVersion)
   if (requested !== 'auto') return validateDesktopBuildVersion(requested, productVersion)
   for (const name of ['GITHUB_RUN_NUMBER', 'GITHUB_RUN_ATTEMPT']) {
     if (!/^[1-9]\d*$/u.test(environment[name] ?? '')) throw new Error(`${name} must be a positive integer for auto builds`)
@@ -60,10 +62,12 @@ export async function buildWindows(argv = process.argv.slice(2)) {
   }
   const prepareSettings = join(harnessRoot, 'apps/desktop/scripts/prepare-windows-ci.mjs')
   if (!existsSync(prepareSettings)) throw new Error('TP Cowork: deepseek-harness is missing; check out the harness fork beside the product directory first')
+  const productVersion = readProductVersion(productRoot)
   const env = { ...process.env, TPCOWORK_NPM_CLI: npmCli(), DSH_TELEMETRY_DISABLED: '1',
     // electron-builder falls back to its own "DeepSeek Harness" identity otherwise; the artifact
     // name in particular isn't covered by the text-substitution branding pass below.
-    DSH_DESKTOP_PRODUCT_NAME: product.productName, DSH_DESKTOP_ARTIFACT_PREFIX: product.artifactPrefix }
+    DSH_DESKTOP_PRODUCT_NAME: product.productName, DSH_DESKTOP_ARTIFACT_PREFIX: product.artifactPrefix,
+    DSH_DESKTOP_PRODUCT_VERSION: productVersion }
   const deployment = env.PACKAGE_DEPLOYMENT ?? 'standalone'
   if (!['standalone', 'test', 'production'].includes(deployment)) throw new Error('TP Cowork: unsupported PACKAGE_DEPLOYMENT')
   const standalone = deployment === 'standalone'
@@ -73,16 +77,18 @@ export async function buildWindows(argv = process.argv.slice(2)) {
   let version = values['build-version'] ?? env.PACKAGE_BUILD_VERSION
   try {
     const nativePackage = JSON.parse(await readFile(join(harnessRoot, 'apps/desktop/package.json'), 'utf8'))
+    const harnessVersion = nativePackage.version
     if (standalone) {
-      version = standaloneBuildVersion({ ...env, PACKAGE_BUILD_VERSION: version ?? (env.GITHUB_RUN_NUMBER ? 'auto' : nativePackage.version) }, nativePackage.version)
+      version = standaloneBuildVersion({ ...env, PACKAGE_BUILD_VERSION: version ?? 'release' }, productVersion)
     } else if (!existsSync(settingsFile)) {
       const { windowsCiSettings } = await import(pathToFileURL(prepareSettings))
-      const prepared = windowsCiSettings({ ...env, PACKAGE_BUILD_VERSION: version ?? (env.GITHUB_RUN_NUMBER ? 'auto' : nativePackage.version) }, nativePackage.version)
+      const prepared = windowsCiSettings({ ...env, PACKAGE_BUILD_VERSION: version ?? (env.GITHUB_RUN_NUMBER ? 'auto' : productVersion) }, productVersion)
       await writeFile(settingsFile, prepared.settings, { flag: 'wx', mode: 0o600 })
       ownsSettings = true
       version = prepared.version
     }
-    await runCommand('pnpm', ['install', '--frozen-lockfile'], { cwd: harnessRoot, env })
+    const buildEnv = { ...env, TPCOWORK_APP_VERSION: version }
+    await runCommand('pnpm', ['install', '--frozen-lockfile'], { cwd: harnessRoot, env: buildEnv })
     if (!values.check) await prepareDesktopBranding()
     const args = ['run', 'package:desktop:win:x64:unsigned', '--product', productConfig,
       ...(standalone ? ['--standalone'] : []),
@@ -93,14 +99,14 @@ export async function buildWindows(argv = process.argv.slice(2)) {
       // Previous native artifacts must not be mistaken for the output of this run.
       await rm(join(harnessRoot, 'apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts'), { recursive: true, force: true })
     }
-    await runCommand('pnpm', args, { cwd: harnessRoot, env })
+    await runCommand('pnpm', args, { cwd: harnessRoot, env: buildEnv })
     if (values.check) return
     const application = join(harnessRoot, 'apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/win-unpacked')
     // Python extension DLLs cannot reliably load from the deeply nested CI output path.
     await withStagedWindowsApplication(application, staged => runCommand(join(staged, `${product.productName}.exe`),
-      ['--expose-internals', join(productRoot, 'scripts/smoke-windows-product.mjs'), join(staged, 'resources')], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } }))
-    const revision = async cwd => (await runCommand('git', ['rev-parse', 'HEAD'], { cwd, env, capture: true })).trim()
-    const revisions = { productCommit: await revision(productRoot), harnessCommit: await revision(harnessRoot), version, deployment, unsigned: true, ...await builtHub() }
+      ['--expose-internals', join(productRoot, 'scripts/smoke-windows-product.mjs'), join(staged, 'resources')], { env: { ...buildEnv, ELECTRON_RUN_AS_NODE: '1' } }))
+    const revision = async cwd => (await runCommand('git', ['rev-parse', 'HEAD'], { cwd, env: buildEnv, capture: true })).trim()
+    const revisions = { productCommit: await revision(productRoot), harnessCommit: await revision(harnessRoot), version, productVersion, harnessVersion, deployment, unsigned: true, ...await builtHub() }
     const names = await collectWindowsInstallers(join(harnessRoot, 'apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts'), output, revisions)
     console.log(`TP Cowork: ${join(output, names[0])}`)
   } finally {

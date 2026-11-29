@@ -10,6 +10,7 @@ import en from '../locale/en.json'
 import { createHelpMenu } from '../src/help-menu.js'
 
 const pluginStyles = readFileSync(resolve(import.meta.dirname, '../styles.css'), 'utf8')
+const productVersion = (JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../package.json'), 'utf8')) as { version: string }).version
 
 afterEach(() => {
   cleanup()
@@ -22,11 +23,13 @@ function translator(messages: Record<string, string>) {
     (messages[key] ?? key).replace(/\{(\w+)\}/gu, (_match, name: string) => String(params?.[name] ?? ''))
 }
 
-it('renders the reference About TP CoWork 0.1.0 card with Apple Silicon note, copyright and OK dismissal', async () => {
+it('renders the reference About TP CoWork card with dynamic product version, Apple Silicon note, copyright and OK dismissal', async () => {
+  expect((zh.ui as Record<string, unknown>).aboutVersionValue).toBeUndefined()
+  expect((en.ui as Record<string, unknown>).aboutVersionValue).toBeUndefined()
   const HelpMenu = createHelpMenu(React, createPortal, primitives, 'data:image/png;base64,AA==', 'frame', {
     FloatingToastStack: () => null,
     successDuration: 3500,
-  })
+  }, productVersion)
   const snapshot = { status: 'signed_in', phase: 'idle', user: { id: 'u1' } }
   const account = {
     subscribe: () => () => {},
@@ -62,7 +65,7 @@ it('renders the reference About TP CoWork 0.1.0 card with Apple Silicon note, co
   expect(dialog.classList.contains('tpcowork-about-dialog')).toBe(true)
   expect(getComputedStyle(dialog).getPropertyValue('--dsh-modal-width').trim()).toBe('256px')
   expect(getComputedStyle(dialog).maxWidth).toBe('256px')
-  expect(within(dialog).getByRole('heading', { level: 2 }).textContent).toBe('TP CoWork版本 0.1.0')
+  expect(within(dialog).getByRole('heading', { level: 2 }).textContent).toBe(`TP CoWork版本 ${productVersion}`)
   expect(within(dialog).getByText('已针对 Apple Silicon 优化。')).toBeTruthy()
   expect(within(dialog).getByText(`版权所有 © ${year} TP CoWork。`)).toBeTruthy()
 
@@ -83,7 +86,7 @@ it('renders the reference About TP CoWork 0.1.0 card with Apple Silicon note, co
   fireEvent.click(await screen.findByRole('menuitem', { name: 'About TP CoWork' }))
 
   const enDialog = await screen.findByRole('dialog', { name: 'About TP CoWork' })
-  expect(within(enDialog).getByRole('heading', { level: 2 }).textContent).toBe('TP CoWorkversion 0.1.0')
+  expect(within(enDialog).getByRole('heading', { level: 2 }).textContent).toBe(`TP CoWorkversion ${productVersion}`)
   expect(within(enDialog).queryByText('Optimized for Apple Silicon.')).toBeNull()
   expect(within(enDialog).getByText(`Copyright © ${year} TP CoWork.`)).toBeTruthy()
   expect(within(enDialog).getByRole('button', { name: 'OK' })).toBeTruthy()

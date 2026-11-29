@@ -35,7 +35,7 @@ export function createFirstRunGuideState(storage = globalThis.localStorage) {
  * cards on the right, a primary 下一步, 上一步 and 跳过设置 along the bottom, a skip confirmation, and a completion page.
  * Choices apply at once through the same stores as Settings, so the guide previews them and skipping keeps them.
  */
-export function createFirstRunGuide(React, primitives) {
+export function createFirstRunGuide(React, primitives, appVersion = '') {
   const h = React.createElement;
   const { useEffect, useRef, useState, useSyncExternalStore } = React;
   // Lucide ArrowRight, ArrowLeft and CircleCheck (ISC), the icons of the reference wizard.
@@ -77,10 +77,12 @@ export function createFirstRunGuide(React, primitives) {
     const index = FIRST_RUN_STEPS.indexOf(step);
     const go = offset => setStep(FIRST_RUN_STEPS[Math.max(0, Math.min(FIRST_RUN_STEPS.length - 1, index + offset))]);
     const next = h(primitives.Button, { variant: 'primary', size: 'lg', onClick: () => go(1) }, t('guideNext'), arrowRight());
-    const version = String(t('aboutVersionValue')).trim();
+    const fallbackVersion = t('aboutVersionValue');
+    const version = (typeof appVersion === 'string' ? appVersion.trim() : '')
+      || (typeof fallbackVersion === 'string' && fallbackVersion !== 'aboutVersionValue' ? fallbackVersion.trim() : '');
     let page;
     if (step === 'welcome') {
-      page = h(Page, { step, title: t('guideWelcomeTitle'), subtitle: t('guideWelcomeBody'), badge: `${t('preview')} · v${version}`,
+      page = h(Page, { step, title: t('guideWelcomeTitle'), subtitle: t('guideWelcomeBody'), badge: version ? `${t('preview')} · v${version}` : t('preview'),
         action: h(primitives.Button, { variant: 'primary', size: 'lg', onClick: () => go(1) }, t('guideStart')) },
       h('div', { className: 'tpcowork-guide-card' },
         h('span', { className: 'tpcowork-guide-card-label' }, t('guideContents')),

@@ -10,6 +10,7 @@ import { harnessRoot, npmCli, productRoot, runCommand } from './package-command.
 import { builtHub, standaloneBuildVersion } from './build-windows.mjs'
 import { prepareDesktopBranding } from './desktop-branding.mjs'
 import { COMPUTER_USE_BUNDLE } from './packaged-computer-use.mjs'
+import { readProductVersion } from './product-version.mjs'
 
 /** Refuse incomplete or ambiguous output so an old package cannot masquerade as this build. */
 export async function linuxInstallerNames(directory) {
@@ -114,16 +115,19 @@ export async function buildLinux(argv = process.argv.slice(2)) {
   }
   if (process.platform !== 'linux' || process.arch !== 'x64') throw new Error('TP Cowork: Linux 打包需要 Linux x64；请运行 GitHub Actions 的 Build Linux Packages。')
   if ((process.env.PACKAGE_DEPLOYMENT ?? 'standalone') !== 'standalone') throw new Error('TP Cowork: Linux currently supports standalone packaging only')
+  const productVersion = readProductVersion(productRoot)
   const env = { ...process.env, TPCOWORK_NPM_CLI: npmCli(), DSH_TELEMETRY_DISABLED: '1',
     DSH_DESKTOP_PRODUCT_NAME: product.productName, DSH_DESKTOP_ARTIFACT_PREFIX: product.artifactPrefix,
+    DSH_DESKTOP_PRODUCT_VERSION: productVersion,
     // The menu shows displayName; productName keeps naming the data folder (~/.config/<productName>).
     ...(product.displayName ? { DSH_DESKTOP_DISPLAY_NAME: product.displayName } : {}),
     DSH_DESKTOP_HOMEPAGE: 'https://github.com/wyx2014/tp-cowork' }
   await runCommand(process.execPath, [join(productRoot, 'scripts/check-worktree.mjs')], { env })
   const native = JSON.parse(await readFile(join(harnessRoot, 'apps/desktop/package.json'), 'utf8'))
-  const version = standaloneBuildVersion({ ...env, PACKAGE_BUILD_VERSION: values['build-version'] ?? env.PACKAGE_BUILD_VERSION
-    ?? (env.GITHUB_RUN_NUMBER ? 'auto' : native.version) }, native.version)
-  await runCommand('pnpm', ['install', '--frozen-lockfile'], { cwd: harnessRoot, env })
+  const harnessVersion = native.version
+  const version = standaloneBuildVersion({ ...env, PACKAGE_BUILD_VERSION: values['build-version'] ?? env.PACKAGE_BUILD_VERSION ?? 'release' }, productVersion)
+  const buildEnv = { ...env, TPCOWORK_APP_VERSION: version }
+  await runCommand('pnpm', ['install', '--frozen-lockfile'], { cwd: harnessRoot, env: buildEnv })
   if (!values.check) await prepareDesktopBranding({ configFile: config })
   const artifacts = join(harnessRoot, 'apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts')
   const output = join(productRoot, 'dist/installers')
@@ -132,12 +136,12 @@ export async function buildLinux(argv = process.argv.slice(2)) {
     await rm(output, { recursive: true, force: true })
   }
   await runCommand('pnpm', ['run', 'package:desktop:linux:x64:unsigned', '--product', config, '--standalone', '--deb-only',
-    '--build-version', version, ...(values.check ? ['--check'] : [])], { cwd: harnessRoot, env })
+    '--build-version', version, ...(values.check ? ['--check'] : [])], { cwd: harnessRoot, env: buildEnv })
   if (values.check) return
-  await verifyLinuxInstallers(artifacts, product, env, variant)
-  const revision = async cwd => (await runCommand('git', ['rev-parse', 'HEAD'], { cwd, env, capture: true })).trim()
+  await verifyLinuxInstallers(artifacts, product, buildEnv, variant)
+  const revision = async cwd => (await runCommand('git', ['rev-parse', 'HEAD'], { cwd, env: buildEnv, capture: true })).trim()
   const names = await collectLinuxInstallers(artifacts, output, {
-    productCommit: await revision(productRoot), harnessCommit: await revision(harnessRoot), version,
+    productCommit: await revision(productRoot), harnessCommit: await revision(harnessRoot), version, productVersion, harnessVersion,
     platform: 'linux', arch: 'x64', variant, productName: product.productName, bundles: product.bundles,
     deployment: 'standalone', unsigned: true,
     buildHost: { platform: process.platform, arch: process.arch }, guiSmokeVerified: variant !== 'full', kylinMachineVerified: false,

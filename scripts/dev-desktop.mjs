@@ -82,8 +82,13 @@ export function desktopPlan({ product = productRoot, harness = harnessRoot, envi
     throw new Error('缺少桌面底座，请将 deepseek-harness 仓库放到 tp-coworkdsh 的同级目录。')
   }
   const development = join(harness, 'apps/desktop/.desktop-build/development')
+  const productManifest = JSON.parse(readFileSync(join(product, 'package.json'), 'utf8'))
+  const appVersion = typeof productManifest?.version === 'string' && productManifest.version.trim() !== ''
+    ? productManifest.version.trim()
+    : undefined
   const env = {
     ...environment,
+    ...(environment.TPCOWORK_APP_VERSION === undefined && appVersion !== undefined ? { TPCOWORK_APP_VERSION: appVersion } : {}),
     DSH_HOME: resolve(environment.DSH_HOME || join(development, 'home')),
     DSH_DESKTOP_USER_DATA_DIR: resolve(environment.DSH_DESKTOP_USER_DATA_DIR || join(development, 'electron-user-data')),
     DSH_DESKTOP_OPEN_DEVTOOLS: environment.DSH_DESKTOP_OPEN_DEVTOOLS ?? '0',
@@ -100,7 +105,7 @@ export function desktopPlan({ product = productRoot, harness = harnessRoot, envi
   // `npm run dev` rebuilds whatever changed without the caller choosing --plugins or --rebuild.
   const fingerprintFile = join(development, 'build-fingerprint.json')
   const stored = (() => { try { return JSON.parse(readFileSync(fingerprintFile, 'utf8')) } catch { return {} } })()
-  const fingerprints = { harness: gitFingerprint(harness, [], ['apps/desktop/.desktop-build']), plugins: gitFingerprint(product, ['plugins']) }
+  const fingerprints = { harness: gitFingerprint(harness, [], ['apps/desktop/.desktop-build']), plugins: gitFingerprint(product, ['plugins', 'package.json']) }
   // A checkout with no recorded baseline yet (first run after adopting this check) defers to the
   // existing missing-artifact checks instead of forcing a rebuild of artifacts that already exist.
   const harnessChanged = stored.harness !== undefined && fingerprints.harness !== undefined && fingerprints.harness !== stored.harness

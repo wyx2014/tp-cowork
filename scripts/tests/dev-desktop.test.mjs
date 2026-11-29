@@ -288,3 +288,23 @@ test('the public preview command lists the complete flow without starting the de
   assert.equal(steps.at(-1).label, '启动 TP Cowork')
   assert.ok(steps.some(step => step.args.includes('--install-native')))
 })
+
+test('forwards root package.json version as TPCOWORK_APP_VERSION and rebuilds plugins when package.json changes', async t => {
+  const options = await readyFixture(t)
+  const manifestPath = join(options.product, 'package.json')
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, version: '0.1.0-rc.68' }))
+  initGit(options.product)
+  initGit(options.harness)
+
+  const plan = desktopPlan(options)
+  assert.equal(plan.env.TPCOWORK_APP_VERSION, '0.1.0-rc.68')
+  await runDesktop(options, { run: async () => {}, log: () => {} })
+
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, version: '0.1.0-rc.69' }))
+  const afterVersionBump = desktopPlan(options)
+  assert.equal(afterVersionBump.env.TPCOWORK_APP_VERSION, '0.1.0-rc.69')
+  assert.ok(afterVersionBump.steps.some(step => runsScript(step.args, 'tpcowork-ui/build.mjs')))
+  assert.ok(afterVersionBump.steps.some(step => runsScript(step.args, 'tpcowork-toolbox/build.mjs')))
+  assert.ok(!afterVersionBump.steps.some(step => step.args.includes('build:desktop')))
+})

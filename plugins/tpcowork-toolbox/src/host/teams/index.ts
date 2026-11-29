@@ -158,15 +158,21 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
     const available = !agent || ['write', 'present', 'todo_write'].every(name => agent.ctx.tools.get(name, agent))
     const teams = available ? inventory : { ...inventory, revision: 1, items: this.ctx.experts.teams.map(team => teamItem(team, false)) }
     // Connecting and releasing a task changes MCP observations, not its selected configuration.
-    const mcpChoices = mcp.items.map(item => ({
+    const normalizedMcp = {
+      ...mcp,
+      items: mcp.items.map(item => item.readiness.state === 'checking' && item.readiness.reasons.length === 0
+        ? { ...item, readiness: { ...item.readiness, state: 'ready' as const } }
+        : item),
+    }
+    const mcpChoices = normalizedMcp.items.map(item => ({
       id: item.id, label: item.label, origin: item.origin, configRevision: item.configRevision,
       installed: item.installed, enabled: item.enabled, credentials: item.credentials,
-      readiness: { state: item.readiness.state === 'checking' ? 'ready' : item.readiness.state, reasons: item.readiness.reasons },
+      readiness: { state: item.readiness.state, reasons: item.readiness.reasons },
     }))
-    const signature = JSON.stringify([skills.revision, mcpChoices, teams.revision, skills.complete, mcp.complete, teams.complete])
+    const signature = JSON.stringify([skills.revision, mcpChoices, teams.revision, skills.complete, normalizedMcp.complete, teams.complete])
     let observed = this.catalogs.get(sessionId)
     if (!observed || observed.signature !== signature) { observed = { signature, revision: ++this.counter }; this.catalogs.set(sessionId, observed) }
-    return { revision: observed.revision, skills, mcp, teams }
+    return { revision: observed.revision, skills, mcp: normalizedMcp, teams }
   }
   async context(request: { sessionId: string; taskId: string }): Promise<TaskContext | null> {
     if (request.taskId !== request.sessionId) throw new Error('toolbox/task-identity-mismatch')

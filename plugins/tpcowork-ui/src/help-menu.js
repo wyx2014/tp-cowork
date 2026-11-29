@@ -1,5 +1,5 @@
 /** Workspace and settings Help share the same dialogs and background issue submissions. */
-export function createHelpMenu(React, createPortal, primitives, brandIcon, frameClass, { FloatingToastStack, successDuration }) {
+export function createHelpMenu(React, createPortal, primitives, brandIcon, frameClass, { FloatingToastStack, successDuration }, appVersion = '') {
   const h = React.createElement;
   const { Menu, Modal, Button, Switch } = primitives;
   const maxImages = 5;
@@ -403,8 +403,12 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
             h('img', { className: 'tpcowork-about-logo', src: brandIcon, alt: '', width: 52, height: 52, draggable: false })),
           h('h2', { className: 'tpcowork-about-title' },
             t('aboutAppName'),
-            h('br'),
-            t('aboutVersion', { version: t('aboutVersionValue') })),
+            (() => {
+              const fallbackVersion = t('aboutVersionValue');
+              const resolvedVersion = (typeof appVersion === 'string' ? appVersion.trim() : '')
+                || (typeof fallbackVersion === 'string' && fallbackVersion !== 'aboutVersionValue' ? fallbackVersion.trim() : '');
+              return resolvedVersion ? h(React.Fragment, null, h('br'), t('aboutVersion', { version: resolvedVersion })) : null;
+            })()),
           h('div', { className: 'tpcowork-about-meta' },
             appleSilicon ? h('div', null, t('aboutAppleSilicon')) : null,
             h('div', null, t('aboutCopyright', { year: String(new Date().getFullYear()) })))),

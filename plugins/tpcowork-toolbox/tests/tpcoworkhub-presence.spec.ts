@@ -15,6 +15,7 @@ import {
   normalizeArch,
   normalizePlatform,
   readPackageVersion,
+  readProductPackageVersion,
   resolveAppVersion,
 } from '../src/host/tpcoworkhub/client-metadata.ts'
 import {
@@ -78,20 +79,39 @@ describe('tpcoworkhub client metadata', () => {
         DSH_APP_VERSION: '6.0.0',
       },
       buildVersion: '5.0.0',
+      productVersion: '4.5.0',
       runtimeVersion: () => '4.0.0',
       packageVersion: '3.0.0',
     })).toBe('9.0.0')
 
     expect(resolveAppVersion({
-      env: { DSH_DESKTOP_BUILD_VERSION: 'v0.2.1-rc.3.20261128.1.1', DSH_CLIENT_VERSION: '0.2.1-rc.3' },
-      buildVersion: '0.2.1-rc.3',
+      env: { DSH_DESKTOP_BUILD_VERSION: 'v0.1.0-rc.68.20261128.1.1', DSH_CLIENT_VERSION: '0.2.1-rc.3' },
+      buildVersion: '0.1.0-rc.68',
+      productVersion: '0.1.0-rc.68',
       runtimeVersion: () => '0.2.1-rc.3',
       packageVersion: '0.2.0',
-    })).toBe('0.2.1-rc.3.20261128.1.1')
+    })).toBe('0.1.0-rc.68.20261128.1.1')
+
+    expect(resolveAppVersion({
+      env: { DSH_CLIENT_VERSION: '0.2.1-rc.3', DSH_APP_VERSION: '0.2.1' },
+      buildVersion: 'v0.1.0-rc.69',
+      productVersion: '0.1.0-rc.68',
+      runtimeVersion: () => '0.2.1-rc.3',
+      packageVersion: '0.2.0',
+    })).toBe('0.1.0-rc.69')
+
+    expect(resolveAppVersion({
+      env: { DSH_CLIENT_VERSION: '0.2.1-rc.3', DSH_APP_VERSION: '0.2.1' },
+      buildVersion: '',
+      productVersion: 'v0.1.0-rc.68',
+      runtimeVersion: () => '0.2.1-rc.3',
+      packageVersion: '0.2.0',
+    })).toBe('0.1.0-rc.68')
 
     expect(resolveAppVersion({
       env: { DSH_CLIENT_VERSION: 'v0.2.1-rc.3', DSH_APP_VERSION: '0.2.1' },
       buildVersion: '',
+      productVersion: undefined,
       runtimeVersion: () => '0.2.1-rc.3',
       packageVersion: '0.2.0',
     })).toBe('0.2.1-rc.3')
@@ -99,6 +119,7 @@ describe('tpcoworkhub client metadata', () => {
     expect(resolveAppVersion({
       env: {},
       buildVersion: undefined,
+      productVersion: undefined,
       runtimeVersion: () => '0.2.1-rc.3',
       packageVersion: '0.2.0',
     })).toBe('0.2.1-rc.3')
@@ -106,13 +127,17 @@ describe('tpcoworkhub client metadata', () => {
     expect(resolveAppVersion({
       env: {},
       buildVersion: undefined,
+      productVersion: undefined,
       runtimeVersion: () => undefined,
       packageVersion: 'v0.2.0',
     })).toBe('0.2.0')
 
-    // Real source resolution with empty env must still return the real toolbox/runtime version without a leading v.
+    // Real source resolution with empty env must return the root TP Cowork product version without a leading v.
+    const expectedProductVersion = (JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string }).version
+    const productVersion = readProductPackageVersion()
+    expect(productVersion).toBe(expectedProductVersion)
     const realVersion = resolveAppVersion({ env: {}, buildVersion: undefined })
-    expect(realVersion).toBeTruthy()
+    expect(realVersion).toBe(productVersion)
     expect(realVersion).not.toMatch(/^[vV]/)
     expect(readPackageVersion()).toBe('0.2.0')
   })

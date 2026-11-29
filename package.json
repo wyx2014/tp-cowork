@@ -1,6 +1,6 @@
 {
   "name": "tpcowork-desktop",
-  "version": "0.2.0",
+  "version": "0.1.0-rc.68",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,11 +11,12 @@
     "dev:plugins": "node scripts/dev-desktop.mjs --plugins",
     "dev:rebuild": "node scripts/dev-desktop.mjs --rebuild",
     "start": "node scripts/dev-desktop.mjs",
+    "version:bump": "node scripts/bump-version.mjs",
     "desktop:brand": "node scripts/desktop-branding.mjs",
     "desktop:preview": "node scripts/desktop-branding.mjs --stage",
     "build:win": "node scripts/build-windows.mjs",
     "build:linux": "node scripts/build-linux.mjs",
-    "test:packaging": "node --test scripts/tests/windows-package.test.mjs scripts/tests/linux-package.test.mjs scripts/tests/check-worktree.test.mjs scripts/tests/upstream-css.test.mjs scripts/tests/desktop-branding.test.mjs scripts/tests/dev-desktop.test.mjs"
+    "test:packaging": "node --test scripts/tests/product-version.test.mjs scripts/tests/windows-package.test.mjs scripts/tests/linux-package.test.mjs scripts/tests/check-worktree.test.mjs scripts/tests/upstream-css.test.mjs scripts/tests/desktop-branding.test.mjs scripts/tests/dev-desktop.test.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.61.1",

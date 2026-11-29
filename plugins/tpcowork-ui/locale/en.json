@@ -18,7 +18,6 @@
     "feedbackImageReadError": "This image could not be read. Choose it again.",
     "feedbackAbout": "About TP CoWork",
     "aboutAppName": "TP CoWork",
-    "aboutVersionValue": "0.1.0",
     "aboutVersion": "version {version}",
     "aboutAppleSilicon": "Optimized for Apple Silicon.",
     "aboutCopyright": "Copyright © {year} TP CoWork.",

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 declare const __TPCOWORK_BUILD_VERSION__: string | undefined
+declare const __TPCOWORK_PRODUCT_VERSION__: string | undefined
 declare const __TPCOWORK_PACKAGE_VERSION__: string | undefined
 
 export const DEVICE_ID_FILENAME = 'tpcoworkhub-device.json'
@@ -13,6 +14,7 @@ export const DEVICE_ID_PATTERN = /^[A-Za-z0-9._:@-]{1,128}$/
 const MAX_APP_VERSION_LENGTH = 64
 const MAX_ARCH_LENGTH = 32
 const TOOLBOX_PACKAGE_NAME = '@tpcowork/dsh-toolbox'
+const PRODUCT_PACKAGE_NAME = 'tpcowork-desktop'
 
 export type ClientPlatform = 'macos' | 'windows' | 'linux' | 'unknown'
 
@@ -80,10 +82,30 @@ export function readPackageVersion(startDir: string = dirname(fileURLToPath(impo
   return fallback
 }
 
-/** Resolve the real client version from runtime environment, build metadata, runtime version, or package manifest. */
+/** Read the nearest TP Cowork root product manifest version from disk without throwing. */
+export function readProductPackageVersion(startDir: string = dirname(fileURLToPath(import.meta.url))): string | undefined {
+  let current = startDir
+  for (let depth = 0; depth < 6; depth++) {
+    try {
+      const parsed = JSON.parse(readFileSync(join(current, 'package.json'), 'utf8')) as { name?: unknown; version?: unknown }
+      if (parsed?.name === PRODUCT_PACKAGE_NAME && typeof parsed?.version === 'string' && parsed.version.trim()) {
+        return parsed.version
+      }
+    } catch {
+      // Ignore missing or unreadable ancestor manifests.
+    }
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return undefined
+}
+
+/** Resolve the real client version from runtime environment, build metadata, product manifest, runtime version, or package manifest. */
 export function resolveAppVersion(options?: {
   env?: Readonly<Record<string, string | undefined>>
   buildVersion?: string | undefined
+  productVersion?: string | undefined
   runtimeVersion?: () => string | undefined
   packageVersion?: string | undefined
 }): string | undefined {
@@ -91,6 +113,11 @@ export function resolveAppVersion(options?: {
   const buildVersion = options && 'buildVersion' in options
     ? options.buildVersion
     : (typeof __TPCOWORK_BUILD_VERSION__ === 'string' ? __TPCOWORK_BUILD_VERSION__ : undefined)
+  const productVersion = options && 'productVersion' in options
+    ? options.productVersion
+    : ((typeof __TPCOWORK_PRODUCT_VERSION__ === 'string' && __TPCOWORK_PRODUCT_VERSION__.trim()
+        ? __TPCOWORK_PRODUCT_VERSION__
+        : undefined) ?? readProductPackageVersion())
   const runtimeVersion = options?.runtimeVersion ?? (() => {
     try { return getDshRuntimeVersion() }
     catch { return undefined }
@@ -103,6 +130,7 @@ export function resolveAppVersion(options?: {
     env.TPCOWORK_APP_VERSION,
     env.DSH_DESKTOP_BUILD_VERSION,
     buildVersion,
+    productVersion,
     env.DSH_CLIENT_VERSION,
     env.DSH_APP_VERSION,
     runtimeVersion(),

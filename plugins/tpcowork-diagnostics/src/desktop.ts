@@ -66,7 +66,7 @@ function electronRuntime(): DesktopDiagnosticsRuntime {
     get logsDir() { return app.getPath('logs') },
     get crashDumpsDir() { return app.getPath('crashDumps') },
     get appName() { return app.getName() },
-    get appVersion() { return app.getVersion() },
+    get appVersion() { return process.env.TPCOWORK_APP_VERSION?.trim() || app.getVersion() },
     showMessageBox: (window, options) => window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options),
     showError: (title, content) => { dialog.showErrorBox(title, content) },
     reveal: path => { shell.showItemInFolder(path) },

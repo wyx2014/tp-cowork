@@ -72,13 +72,15 @@ test('a failed product smoke rejects the build and removes its private applicati
   assert.equal(await readFile(join(source, 'TP Cowork.exe'), 'utf8'), 'fixture executable')
 })
 
-test('standalone CI versions need only the run identity, with distinct rerun versions', () => {
+test('standalone CI versions resolve release, auto, or explicit versions against product version', () => {
   const environment = { PACKAGE_BUILD_VERSION: 'auto', GITHUB_RUN_NUMBER: '12', GITHUB_RUN_ATTEMPT: '1' }
   const now = new Date('2026-10-20T00:00:00Z')
-  assert.equal(standaloneBuildVersion(environment, '0.2.1-alpha.2', now), '0.2.1-alpha.2.20261020.12.1')
-  assert.equal(standaloneBuildVersion({ ...environment, GITHUB_RUN_ATTEMPT: '2' }, '0.2.1-alpha.2', now), '0.2.1-alpha.2.20261020.12.2')
-  assert.equal(standaloneBuildVersion({}, '0.2.1-alpha.2'), '0.2.1-alpha.2')
-  assert.throws(() => standaloneBuildVersion({ ...environment, GITHUB_RUN_NUMBER: 'bad' }, '0.2.1-alpha.2', now), /positive integer/)
+  assert.equal(standaloneBuildVersion(environment, '0.1.0-rc.68', now), '0.1.0-rc.68.20261020.12.1')
+  assert.equal(standaloneBuildVersion({ ...environment, GITHUB_RUN_ATTEMPT: '2' }, '0.1.0-rc.68', now), '0.1.0-rc.68.20261020.12.2')
+  assert.equal(standaloneBuildVersion({ PACKAGE_BUILD_VERSION: 'release' }, '0.1.0-rc.68'), '0.1.0-rc.68')
+  assert.equal(standaloneBuildVersion({}, '0.1.0-rc.68'), '0.1.0-rc.68')
+  assert.equal(standaloneBuildVersion({ PACKAGE_BUILD_VERSION: '0.1.0-rc.68.1' }, '0.1.0-rc.68'), '0.1.0-rc.68.1')
+  assert.throws(() => standaloneBuildVersion({ ...environment, GITHUB_RUN_NUMBER: 'bad' }, '0.1.0-rc.68', now), /positive integer/)
 })
 
 test('copies the verified installer with its exact checksum and both source revisions', async () => {

@@ -30,7 +30,6 @@
     "feedbackLogsFailed": "未能收集诊断日志。",
     "feedbackAbout": "关于 TP CoWork",
     "aboutAppName": "TP CoWork",
-    "aboutVersionValue": "0.1.0",
     "aboutVersion": "版本 {version}",
     "aboutAppleSilicon": "已针对 Apple Silicon 优化。",
     "aboutCopyright": "版权所有 © {year} TP CoWork。",
