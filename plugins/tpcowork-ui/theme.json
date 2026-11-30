@@ -398,5 +398,65 @@
   "--tpcowork-settings-surface": {
     "light": "rgba(10, 10, 10, 0.03)",
     "dark": "rgba(255, 255, 255, 0.05)"
+  },
+  "--tpcowork-guide-background": {
+    "light": "radial-gradient(ellipse 65% 55% at 15% 12%, rgba(41, 131, 255, 0.08), transparent 60%), radial-gradient(ellipse 60% 50% at 88% 85%, rgba(128, 190, 255, 0.11), transparent 62%), linear-gradient(180deg, #fafafa 0%, #f5f7fa 55%, #f1f5fb 100%)",
+    "dark": "radial-gradient(ellipse 65% 55% at 15% 12%, rgba(64, 153, 255, 0.12), transparent 60%), radial-gradient(ellipse 60% 50% at 88% 85%, rgba(59, 130, 246, 0.08), transparent 62%), linear-gradient(180deg, #141416 0%, #17181c 55%, #131924 100%)"
+  },
+  "--tpcowork-guide-surface": {
+    "light": "rgba(255, 255, 255, 0.88)",
+    "dark": "rgba(30, 32, 36, 0.84)"
+  },
+  "--tpcowork-guide-surface-hover": {
+    "light": "#ffffff",
+    "dark": "rgba(40, 43, 49, 0.96)"
+  },
+  "--tpcowork-guide-surface-selected": {
+    "light": "#ffffff",
+    "dark": "rgba(38, 43, 53, 0.98)"
+  },
+  "--tpcowork-guide-surface-subtle": {
+    "light": "rgba(15, 23, 42, 0.035)",
+    "dark": "rgba(255, 255, 255, 0.045)"
+  },
+  "--tpcowork-guide-border": {
+    "light": "rgba(15, 23, 42, 0.09)",
+    "dark": "rgba(255, 255, 255, 0.1)"
+  },
+  "--tpcowork-guide-border-hover": {
+    "light": "rgba(15, 23, 42, 0.18)",
+    "dark": "rgba(255, 255, 255, 0.2)"
+  },
+  "--tpcowork-guide-accent": {
+    "light": "#2983ff",
+    "dark": "#5ca3ff"
+  },
+  "--tpcowork-guide-accent-soft": {
+    "light": "rgba(41, 131, 255, 0.1)",
+    "dark": "rgba(92, 163, 255, 0.16)"
+  },
+  "--tpcowork-guide-step-done": {
+    "light": "rgba(41, 131, 255, 0.42)",
+    "dark": "rgba(92, 163, 255, 0.5)"
+  },
+  "--tpcowork-guide-card-shadow": {
+    "light": "0 1px 2px rgba(15, 23, 42, 0.04), 0 12px 32px -14px rgba(15, 23, 42, 0.1)",
+    "dark": "0 1px 2px rgba(0, 0, 0, 0.28), 0 16px 36px -14px rgba(0, 0, 0, 0.52)"
+  },
+  "--tpcowork-guide-choice-shadow": {
+    "light": "0 1px 2px rgba(15, 23, 42, 0.03)",
+    "dark": "0 1px 2px rgba(0, 0, 0, 0.22)"
+  },
+  "--tpcowork-guide-choice-shadow-selected": {
+    "light": "0 0 0 1px rgba(41, 131, 255, 0.16), 0 10px 24px -10px rgba(41, 131, 255, 0.24)",
+    "dark": "0 0 0 1px rgba(92, 163, 255, 0.22), 0 12px 28px -10px rgba(64, 153, 255, 0.3)"
+  },
+  "--tpcowork-guide-success-bg": {
+    "light": "rgba(30, 138, 62, 0.1)",
+    "dark": "rgba(70, 191, 114, 0.16)"
+  },
+  "--tpcowork-guide-success-ring": {
+    "light": "rgba(30, 138, 62, 0.06)",
+    "dark": "rgba(70, 191, 114, 0.08)"
   }
 }

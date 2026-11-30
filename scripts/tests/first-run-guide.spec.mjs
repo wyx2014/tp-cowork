@@ -9,7 +9,7 @@ import { launchWebScaffold } from '../../../deepseek-harness/apps/web/tests/scaf
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const artifacts = join(root, 'artifacts/first-run-guide')
 
-it('walks a fresh install through DSH Desktop-style setup once, applies each choice, and reopens from General', async () => {
+it('walks a fresh install through the 6-step setup once, applies each choice, and reopens from General', async () => {
   const hooks = registerHooks({ resolve(specifier, context, next) {
     return next(specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier, context)
   } })
@@ -41,27 +41,29 @@ it('walks a fresh install through DSH Desktop-style setup once, applies each cho
 
   expect(await guide.getByRole('heading', { level: 1 }).textContent()).toBe('欢迎使用 TP Cowork')
   expect(await guide.locator('.tpcowork-guide-badge').textContent()).toMatch(/^预览版 · v/)
-  expect(await guide.locator('.tpcowork-guide-card-value').textContent()).toBe('界面语言 · 界面主题 · 界面字号 · 使用场景 · 工作过程')
-  expect(await progress()).toBe('1 / 7')
+  expect(await guide.locator('[data-testid="guide-overview-items"] .tpcowork-guide-overview-text').allTextContents())
+    .toEqual(['界面语言', '界面主题', '界面字号', '工作过程'])
+  expect(await progress()).toBe('1 / 6')
   expect(await guide.getByRole('button', { name: '上一步' }).count()).toBe(0)
-  await shot('1-welcome')
+  await shot('1-welcome-light')
   await guide.getByRole('button', { name: '开始设置' }).click()
 
   // Language applies at once: choosing English turns the guide itself into English.
-  expect(await progress()).toBe('2 / 7')
+  expect(await progress()).toBe('2 / 6')
   expect(await guide.getByRole('radio', { name: /系统默认/ }).count()).toBe(1)
   const languages = await guide.locator('input[name="tpcowork-guide-language"]').evaluateAll(inputs => inputs.map(input => input.value))
   const english = languages.find(id => id.startsWith('en'))
   const chinese = languages.find(id => id.startsWith('zh'))
   await guide.locator(`input[value="${english}"]`).check()
   await expect.poll(() => guide.getByRole('heading', { level: 1 }).textContent()).toBe('Choose a language')
-  await shot('2-language-en')
+  await shot('2-language-en-light')
   await guide.locator(`input[value="${chinese}"]`).check()
   await expect.poll(() => guide.getByRole('heading', { level: 1 }).textContent()).toBe('选择界面语言')
   await guide.getByRole('button', { name: '下一步' }).click()
 
   // Theme applies at once; 上一步 returns with the choice kept.
-  expect(await progress()).toBe('3 / 7')
+  expect(await progress()).toBe('3 / 6')
+  await shot('3-theme-light')
   await guide.getByText('深色', { exact: true }).click()
   await page.waitForFunction(() => document.body.hasAttribute('data-ds-dark-theme'))
   await shot('3-theme-dark')
@@ -72,42 +74,34 @@ it('walks a fresh install through DSH Desktop-style setup once, applies each cho
   await guide.getByRole('button', { name: '下一步' }).click()
 
   // 界面字号 moves all interface text, the guide included.
-  expect(await progress()).toBe('4 / 7')
+  expect(await progress()).toBe('4 / 6')
   expect(await guide.locator('input[value="14"]').isChecked()).toBe(true)
   const title = guide.getByText('标准 · 14px')
   const before = await title.evaluate(node => parseFloat(getComputedStyle(node).fontSize))
   await guide.getByText('大 · 16px').click()
   await page.waitForFunction(() => document.body.style.getPropertyValue('--dsh-content-font-size') === '16px')
   expect(await title.evaluate(node => parseFloat(getComputedStyle(node).fontSize))).toBe(before + 2)
-  await shot('4-font')
+  await shot('4-font-dark')
   await guide.getByRole('button', { name: '下一步' }).click()
 
-  // Choosing 代码与开发 selects detailed usage without enabling Developer mode.
+  // Step 5 goes straight to work process (the removed "purpose" step must not appear).
   const saved = ns => scaffold.ctx.settings.describe().find(row => row.ns === ns)?.value ?? {}
-  expect(await progress()).toBe('5 / 7')
-  expect(await guide.getByRole('heading', { level: 1 }).textContent()).toBe('你希望 TP Cowork 帮你做什么？')
-  expect(await guide.locator('input[value="office"]').isChecked()).toBe(true)
-  await guide.getByText('代码与开发', { exact: true }).click()
-  await expect.poll(() => [saved('ui-settings').enabled, saved('ui-chat').performanceUsage]).toEqual([false, 'detailed'])
-  await expect.poll(() => guide.locator('input[value="development"]').isChecked()).toBe(true)
-  await shot('5-purpose')
-  await guide.getByText('办公与创作', { exact: true }).click()
-  await expect.poll(() => [saved('ui-settings').enabled, saved('ui-chat').performanceUsage]).toEqual([false, 'compact'])
-  await guide.getByRole('button', { name: '下一步' }).click()
-
-  // How much of the work to show is the chat transcript view.
-  expect(await progress()).toBe('6 / 7')
+  expect(await progress()).toBe('5 / 6')
   expect(await guide.getByRole('heading', { level: 1 }).textContent()).toBe('你希望看到多少工作过程？')
+  expect(await guide.innerText()).not.toContain('帮你做什么')
   await guide.getByText('聚焦结果', { exact: true }).click()
   await expect.poll(() => saved('ui-chat').transcriptView).toBe('compact')
   await expect.poll(() => guide.locator('input[value="compact"]').isChecked()).toBe(true)
-  await shot('6-process')
+  expect(saved('ui-settings').enabled).toBe(false)
+  await shot('5-process-dark')
   await guide.getByRole('button', { name: '下一步' }).click()
 
-  expect(await progress()).toBe('7 / 7')
+  expect(await progress()).toBe('6 / 6')
   expect(await guide.getByRole('heading', { level: 1 }).textContent()).toBe('设置完成')
   expect(await guide.getByRole('button', { name: '跳过设置' }).count()).toBe(0)
-  await shot('7-done')
+  expect(await guide.locator('[data-testid="guide-summary-card"] dd').allTextContents())
+    .toEqual(['中文', '深色', '大 · 16px', '聚焦结果'])
+  await shot('6-done-dark')
   await guide.getByRole('button', { name: '开始使用' }).click()
   await guide.waitFor({ state: 'detached' })
   expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBe('done')
@@ -118,18 +112,23 @@ it('walks a fresh install through DSH Desktop-style setup once, applies each cho
   expect(await guide.count()).toBe(0)
   expect(await page.evaluate(() => [document.body.hasAttribute('data-ds-dark-theme'), document.body.style.getPropertyValue('--dsh-content-font-size')])).toEqual([true, '16px'])
 
-  // Reopen from General settings, then skip with confirmation.
+  // Reopen from General settings, verify narrow layout has no horizontal overflow, then skip with confirmation.
   await page.getByRole('button', { name: '设置', exact: true }).click()
   const settings = page.getByRole('dialog', { name: '设置', exact: true })
   await settings.getByRole('button', { name: '通用设置', exact: true }).click()
   await settings.getByRole('button', { name: '重新打开', exact: true }).click()
   await guide.waitFor()
-  expect(await progress()).toBe('1 / 7')
+  expect(await progress()).toBe('1 / 6')
+  await shot('1-welcome-dark')
+  await page.setViewportSize({ width: 720, height: 760 })
+  expect(await guide.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await shot('8-welcome-narrow-dark')
+  await page.setViewportSize({ width: 1280, height: 820 })
   await guide.getByRole('button', { name: '跳过设置' }).click()
   const confirm = page.getByRole('dialog', { name: '跳过设置？' })
   await confirm.waitFor()
   await page.waitForTimeout(400)
-  await shot('8-skip-confirm')
+  await shot('7-skip-confirm-dark')
   await confirm.getByRole('button', { name: '继续设置' }).click()
   expect(await guide.isVisible()).toBe(true)
   await guide.getByRole('button', { name: '跳过设置' }).click()

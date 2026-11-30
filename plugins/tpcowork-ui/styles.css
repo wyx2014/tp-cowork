@@ -855,51 +855,659 @@ html body[data-tpcowork-ui] .tpcowork-provider-model-actions .tpcowork-provider-
 
 @media(prefers-reduced-motion:reduce) { .tpcowork-profile-avatar[data-loading=true] > svg { animation:none; } }
 
-/* First-run guide: DSH Desktop's setup wizard embedded in the official onboarding surface (dsh-plugin-desktop
-   client/onboarding.css): a full-window page, progress dots with "n / N", copy beside its choice cards, a primary
-   action under the copy, and text navigation along the bottom. Built on DSH theme tokens, so both themes follow. */
-.tpcowork-guide { --guide-inset: clamp(40px, 8.333vw, 120px); position:fixed; inset:0; z-index:999; display:flex; flex-direction:column; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); user-select:none; }
-.tpcowork-guide-progress { display:flex; flex-shrink:0; align-items:center; justify-content:space-between; padding:22px var(--guide-inset); color:var(--dsw-alias-label-secondary); font-size:11px; -webkit-app-region:drag; }
-html[data-platform="darwin"] .tpcowork-guide-progress { padding-top:36px; }
+/* First-run guide: full-window setup wizard aligned with TP Cowork's Zai Light / Dark visual language. */
+body[data-tpcowork-ui] .tpcowork-guide {
+  --guide-inset: clamp(28px, 6vw, 84px);
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  display: flex;
+  flex-direction: column;
+  background: var(--tpcowork-guide-background, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-primary);
+  user-select: none;
+  box-sizing: border-box;
+}
+body[data-tpcowork-ui] .tpcowork-guide *,
+body[data-tpcowork-ui] .tpcowork-guide *::before,
+body[data-tpcowork-ui] .tpcowork-guide *::after {
+  box-sizing: border-box;
+}
 /* The Windows caption row stays the app's own strip: its menus and window buttons remain outside the guide. */
 html[data-windows-titlebar] .tpcowork-guide { top:var(--dsh-frame-chrome-top, 0px); }
-.tpcowork-guide-progress ol { display:flex; gap:7px; margin:0; padding:0; list-style:none; }
-.tpcowork-guide-progress li { width:6px; height:6px; border-radius:6px; background:var(--dsw-alias-border-l2); transition:width 200ms, background-color 200ms; }
-.tpcowork-guide-progress li[aria-current="step"] { width:22px; background:var(--dsw-alias-label-primary); }
-.tpcowork-guide-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
-.tpcowork-guide-main { display:flex; flex:1; min-height:0; overflow:auto; padding:24px clamp(32px, 6vw, 80px); }
-.tpcowork-guide-page { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); grid-template-areas:"copy options" "actions options"; align-items:center; column-gap:clamp(32px, 5vw, 72px); width:100%; max-width:960px; margin:auto; }
-.tpcowork-guide-copy { grid-area:copy; align-self:end; }
-.tpcowork-guide-heading { display:flex; flex-wrap:wrap; align-items:flex-end; gap:4px 10px; }
-.tpcowork-guide-copy h1 { margin:0; font-size:clamp(30px, 4.4vw, 52px); font-weight:500; line-height:1.22; letter-spacing:-.035em; outline:none; }
-.tpcowork-guide-badge { margin-bottom:.6em; padding:0 6px; border-radius:6px; background:var(--dsw-alias-interactive-bg-active); color:var(--dsw-alias-label-secondary); font-size:10px; line-height:16px; white-space:nowrap; }
-.tpcowork-guide-copy p { margin:24px 0 0; color:var(--dsw-alias-label-secondary); font-size:15px; line-height:1.9; white-space:pre-line; }
-.tpcowork-guide-options { grid-area:options; }
-.tpcowork-guide-options [role="radiogroup"] { display:flex; flex-direction:column; gap:12px; }
-.tpcowork-guide-actions { grid-area:actions; align-self:start; display:flex; margin-top:32px; }
-.tpcowork-guide-actions button { min-height:42px; padding-inline:20px; gap:8px; }
-.tpcowork-guide-choice { display:flex; align-items:center; gap:12px; padding:18px 20px; border:1px solid var(--dsw-alias-border-l2); border-radius:16px; corner-shape:round; cursor:pointer; transition:background-color 150ms, border-color 150ms; -webkit-app-region:no-drag; }
-.tpcowork-guide-choice:hover { background:var(--dsw-alias-interactive-bg-hover); }
-.tpcowork-guide-choice[data-selected="true"] { border-color:var(--dsw-alias-label-primary); background:color-mix(in srgb, var(--dsw-alias-bg-layer-2) 70%, transparent); }
-.tpcowork-guide-choice:has(input:focus-visible) { outline:2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset:2px; }
-.tpcowork-guide-choice-copy { display:flex; flex-direction:column; gap:4px; min-width:0; }
-.tpcowork-guide-choice-title { font-size:14px; font-weight:500; line-height:20px; }
-.tpcowork-guide-choice-body { color:var(--dsw-alias-label-secondary); font-size:12px; line-height:1.6; }
-.tpcowork-guide-choice input { appearance:none; flex:none; width:16px; height:16px; margin:0 0 0 auto; border:1.5px solid var(--dsw-alias-border-l4); border-radius:50%; corner-shape:round; background:var(--dsw-alias-bg-layer-1); cursor:pointer; outline:none; transition:border-width 150ms, border-color 150ms; }
-.tpcowork-guide-choice input:checked { border:5px solid var(--dsw-alias-label-primary); }
-.tpcowork-guide-card { display:flex; flex-direction:column; gap:4px; padding:20px; border:1px solid var(--dsw-alias-border-l2); border-radius:16px; corner-shape:round; background:var(--dsw-alias-bg-layer-1); }
-.tpcowork-guide-card-label { color:var(--dsw-alias-label-secondary); font-size:12px; font-weight:500; letter-spacing:.04em; }
-.tpcowork-guide-card-value { font-size:16px; font-weight:600; line-height:24px; }
-.tpcowork-guide-card p { margin:8px 0 0; color:var(--dsw-alias-label-secondary); font-size:14px; line-height:1.7; }
-.tpcowork-guide-success { display:flex; justify-content:center; padding:32px; color:var(--dsw-alias-label-primary); }
-.tpcowork-guide-navigation { display:flex; flex-shrink:0; justify-content:space-between; padding:24px var(--guide-inset) clamp(24px, 7.61vh, 70px); }
-.tpcowork-guide-navigation button { display:flex; align-items:center; gap:20px; padding:0; border:0; background:transparent; color:var(--dsw-alias-label-tertiary); font:inherit; font-size:16px; font-weight:300; line-height:32px; cursor:pointer; -webkit-app-region:no-drag; }
-.tpcowork-guide-navigation button:hover { color:var(--dsw-alias-label-primary); }
-.tpcowork-guide-navigation button:focus-visible { outline:2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset:5px; }
-.tpcowork-guide-dialog-body { margin:0; font-size:14px; line-height:22px; color:var(--dsw-alias-label-secondary); }
-@media (max-width:760px) {
-  .tpcowork-guide-page { grid-template-columns:minmax(0, 1fr); grid-template-areas:"copy" "options" "actions"; row-gap:26px; max-width:500px; }
-  .tpcowork-guide-actions { margin-top:0; }
+body[data-tpcowork-ui] .tpcowork-guide-progress {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+  flex-shrink: 0;
+  padding: 20px var(--guide-inset);
+  color: var(--dsw-alias-label-secondary);
+  -webkit-app-region: drag;
+}
+html[data-platform="darwin"] body[data-tpcowork-ui] .tpcowork-guide-progress { padding-top: 40px; }
+body[data-tpcowork-ui] .tpcowork-guide-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  justify-self: start;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  opacity: 0.88;
+}
+body[data-tpcowork-ui] .tpcowork-guide-brand img {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 5px;
+  object-fit: contain;
+}
+body[data-tpcowork-ui] .tpcowork-guide-progress ol {
+  display: flex;
+  align-items: center;
+  justify-self: center;
+  gap: 8px;
+  margin: 0;
+  padding: 7px 12px;
+  list-style: none;
+  border: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l3));
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--tpcowork-guide-surface, var(--dsw-alias-bg-layer-1));
+  box-shadow: var(--tpcowork-guide-choice-shadow);
+}
+body[data-tpcowork-ui] .tpcowork-guide-progress li {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--tpcowork-guide-border-hover, var(--dsw-alias-border-l3));
+  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), background-color 220ms ease;
+}
+body[data-tpcowork-ui] .tpcowork-guide-progress li[data-state="done"] {
+  background: var(--tpcowork-guide-step-done, var(--dsw-alias-label-tertiary));
+}
+body[data-tpcowork-ui] .tpcowork-guide-progress li[aria-current="step"] {
+  width: 26px;
+  background: var(--tpcowork-guide-accent, var(--dsw-alias-label-primary));
+}
+body[data-tpcowork-ui] .tpcowork-guide-step-counter {
+  justify-self: end;
+  padding: 4px 10px;
+  border: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l3));
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--tpcowork-guide-surface, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+body[data-tpcowork-ui] .tpcowork-guide-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+body[data-tpcowork-ui] .tpcowork-guide-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 20px var(--guide-inset);
+}
+@keyframes tpcowork-guide-step-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+body[data-tpcowork-ui] .tpcowork-guide-page {
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  grid-template-areas: "copy options" "actions options";
+  align-items: center;
+  column-gap: clamp(32px, 5vw, 72px);
+  width: 100%;
+  max-width: 940px;
+  margin: auto;
+  animation: tpcowork-guide-step-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+body[data-tpcowork-ui] .tpcowork-guide-copy {
+  grid-area: copy;
+  align-self: end;
+}
+body[data-tpcowork-ui] .tpcowork-guide-eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--tpcowork-guide-surface, var(--dsw-alias-bg-layer-1));
+  border: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l3));
+  box-shadow: 0 8px 20px -6px rgba(15, 23, 42, 0.16);
+}
+body[data-tpcowork-ui] .tpcowork-guide-logo img {
+  display: block;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  object-fit: contain;
+}
+body[data-tpcowork-ui] .tpcowork-guide-step-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--tpcowork-guide-accent, #2983ff) 20%, transparent);
+  background: var(--tpcowork-guide-accent-soft, rgba(41, 131, 255, 0.1));
+  color: var(--tpcowork-guide-accent, #2983ff);
+}
+body[data-tpcowork-ui] .tpcowork-guide-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-copy h1 {
+  margin: 0;
+  font-size: clamp(26px, 2.8vw, 34px);
+  font-weight: 600;
+  line-height: 1.28;
+  letter-spacing: -0.025em;
+  outline: none;
+}
+body[data-tpcowork-ui] .tpcowork-guide-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--tpcowork-guide-accent, #2983ff) 22%, transparent);
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--tpcowork-guide-accent-soft, rgba(41, 131, 255, 0.1));
+  color: var(--tpcowork-guide-accent, #2983ff);
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+body[data-tpcowork-ui] .tpcowork-guide-copy p {
+  margin: 14px 0 0;
+  max-width: 42ch;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 15px;
+  line-height: 1.75;
+  white-space: pre-line;
+}
+body[data-tpcowork-ui] .tpcowork-guide-options {
+  grid-area: options;
+  min-width: 0;
+}
+body[data-tpcowork-ui] .tpcowork-guide-options [role="radiogroup"] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-actions {
+  grid-area: actions;
+  align-self: start;
+  display: flex;
+  align-items: center;
+  margin-top: 28px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-actions .tpcowork-guide-primary {
+  min-height: 44px;
+  height: auto;
+  padding: 10px 22px;
+  gap: 8px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  box-shadow: 0 6px 18px -6px rgba(15, 23, 42, 0.28);
+  transition: background-color 150ms ease, transform 150ms ease, box-shadow 150ms ease, opacity 150ms ease;
+  -webkit-app-region: no-drag;
+}
+body[data-tpcowork-ui] .tpcowork-guide-actions .tpcowork-guide-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px -8px rgba(15, 23, 42, 0.34);
+}
+body[data-tpcowork-ui] .tpcowork-guide-actions .tpcowork-guide-primary:active:not(:disabled) {
+  transform: translateY(0);
+}
+body[data-tpcowork-ui] .tpcowork-guide-actions .tpcowork-guide-primary:focus-visible {
+  outline: 2px solid var(--tpcowork-guide-accent, var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)));
+  outline-offset: 3px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-actions .tpcowork-guide-primary svg {
+  flex: none;
+  transition: transform 160ms ease;
+}
+body[data-tpcowork-ui] .tpcowork-guide-actions .tpcowork-guide-primary:hover:not(:disabled) svg {
+  transform: translateX(3px);
+}
+body[data-tpcowork-ui] .tpcowork-guide-choice {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 18px;
+  border: 1.5px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l2));
+  border-radius: 16px;
+  corner-shape: round;
+  background: var(--tpcowork-guide-surface, var(--dsw-alias-bg-layer-1));
+  box-shadow: var(--tpcowork-guide-choice-shadow);
+  cursor: pointer;
+  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+  -webkit-app-region: no-drag;
+}
+body[data-tpcowork-ui] .tpcowork-guide-choice:hover {
+  border-color: var(--tpcowork-guide-border-hover, var(--dsw-alias-border-l4));
+  background: var(--tpcowork-guide-surface-hover, var(--dsw-alias-bg-layer-1));
+  transform: translateY(-1px);
+}
+body[data-tpcowork-ui] .tpcowork-guide-choice[data-selected="true"] {
+  border-color: var(--tpcowork-guide-accent, var(--dsw-alias-label-primary));
+  background: var(--tpcowork-guide-surface-selected, var(--dsw-alias-bg-layer-1));
+  box-shadow: var(--tpcowork-guide-choice-shadow-selected);
+}
+body[data-tpcowork-ui] .tpcowork-guide-choice:has(input:focus-visible) {
+  outline: 2px solid var(--tpcowork-guide-accent, var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)));
+  outline-offset: 2px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-choice-visual {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+body[data-tpcowork-ui] .tpcowork-guide-glyph-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  border: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l3));
+  background: var(--tpcowork-guide-surface-subtle, var(--dsw-alias-interactive-bg-hover));
+  color: var(--dsw-alias-label-secondary);
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+body[data-tpcowork-ui] .tpcowork-guide-locale-badge {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+body[data-tpcowork-ui] .tpcowork-guide-locale-badge::before,
+body[data-tpcowork-ui] .tpcowork-guide-font-sample::before {
+  content: attr(data-glyph);
+}
+body[data-tpcowork-ui] .tpcowork-guide-choice[data-selected="true"] .tpcowork-guide-glyph-badge,
+body[data-tpcowork-ui] .tpcowork-guide-choice[data-selected="true"] .tpcowork-guide-font-sample,
+body[data-tpcowork-ui] .tpcowork-guide-choice[data-selected="true"] .tpcowork-guide-process-preview {
+  border-color: color-mix(in srgb, var(--tpcowork-guide-accent, #2983ff) 28%, transparent);
+  background: var(--tpcowork-guide-accent-soft, rgba(41, 131, 255, 0.1));
+  color: var(--tpcowork-guide-accent, #2983ff);
+}
+body[data-tpcowork-ui] .tpcowork-guide-font-sample {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 40px;
+  border-radius: 11px;
+  border: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l3));
+  background: var(--tpcowork-guide-surface-subtle, var(--dsw-alias-interactive-bg-hover));
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+  line-height: 1;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+/* Mini desktop theme thumbnails inside the Theme step cards. */
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview {
+  position: relative;
+  display: flex;
+  width: 52px;
+  height: 38px;
+  overflow: hidden;
+  border-radius: 9px;
+  border: 1px solid var(--tpcowork-guide-border-hover, var(--dsw-alias-border-l3));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+body[data-tpcowork-ui] .tpcowork-guide-theme-sidebar {
+  width: 15px;
+  height: 100%;
+  flex: none;
+}
+body[data-tpcowork-ui] .tpcowork-guide-theme-canvas {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-theme-bar {
+  width: 14px;
+  height: 4px;
+  border-radius: 999px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-theme-line {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-theme-line-short { width: 65%; }
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="light"] { background: #ffffff; }
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="light"] .tpcowork-guide-theme-sidebar {
+  background: #edf0f5;
+  border-right: 1px solid rgba(15, 23, 42, 0.08);
+}
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="light"] .tpcowork-guide-theme-bar { background: #2983ff; }
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="light"] .tpcowork-guide-theme-line { background: rgba(15, 23, 42, 0.18); }
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="dark"] { background: #1d2026; }
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="dark"] .tpcowork-guide-theme-sidebar {
+  background: #14161a;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="dark"] .tpcowork-guide-theme-bar { background: #5ca3ff; }
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="dark"] .tpcowork-guide-theme-line { background: rgba(255, 255, 255, 0.24); }
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="system"] {
+  background: linear-gradient(90deg, #ffffff 0%, #ffffff 50%, #1d2026 50%, #1d2026 100%);
+}
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="system"] .tpcowork-guide-theme-sidebar {
+  background: #edf0f5;
+  border-right: 1px solid rgba(15, 23, 42, 0.08);
+}
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="system"] .tpcowork-guide-theme-canvas {
+  background: linear-gradient(90deg, #ffffff 0%, #ffffff 30%, #1d2026 30%, #1d2026 100%);
+}
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="system"] .tpcowork-guide-theme-bar { background: #2983ff; }
+body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="system"] .tpcowork-guide-theme-line { background: rgba(148, 163, 184, 0.5); }
+/* Mini density schematics for Work Process cards. */
+body[data-tpcowork-ui] .tpcowork-guide-process-preview {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  width: 44px;
+  height: 40px;
+  padding: 7px 8px;
+  border-radius: 11px;
+  border: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l3));
+  background: var(--tpcowork-guide-surface-subtle, var(--dsw-alias-interactive-bg-hover));
+  color: var(--dsw-alias-label-secondary);
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+body[data-tpcowork-ui] .tpcowork-guide-process-step {
+  width: 72%;
+  height: 3px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.35;
+}
+body[data-tpcowork-ui] .tpcowork-guide-process-step-mid {
+  width: 92%;
+  opacity: 0.52;
+}
+body[data-tpcowork-ui] .tpcowork-guide-process-result {
+  width: 100%;
+  height: 7px;
+  border-radius: 4px;
+  background: currentColor;
+  opacity: 0.85;
+}
+body[data-tpcowork-ui] .tpcowork-guide-choice-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+body[data-tpcowork-ui] .tpcowork-guide-choice-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+body[data-tpcowork-ui] .tpcowork-guide-choice-body {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+body[data-tpcowork-ui] .tpcowork-guide-choice input {
+  appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0 0 0 auto;
+  border: 1.5px solid var(--tpcowork-guide-border-hover, var(--dsw-alias-border-l4));
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-bg-layer-1);
+  cursor: pointer;
+  outline: none;
+  transition: border-width 150ms ease, border-color 150ms ease;
+}
+body[data-tpcowork-ui] .tpcowork-guide-choice input:checked {
+  border: 5.5px solid var(--tpcowork-guide-accent, var(--dsw-alias-label-primary));
+}
+/* Welcome overview card & completion summary card. */
+body[data-tpcowork-ui] .tpcowork-guide-card,
+body[data-tpcowork-ui] .tpcowork-guide-success-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px;
+  border: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l2));
+  border-radius: 20px;
+  corner-shape: round;
+  background: var(--tpcowork-guide-surface, var(--dsw-alias-bg-layer-1));
+  box-shadow: var(--tpcowork-guide-card-shadow);
+  backdrop-filter: blur(12px);
+}
+body[data-tpcowork-ui] .tpcowork-guide-card-label {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+body[data-tpcowork-ui] .tpcowork-guide-overview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+body[data-tpcowork-ui] .tpcowork-guide-overview-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l3));
+  border-radius: 12px;
+  background: var(--tpcowork-guide-surface-subtle, var(--dsw-alias-bg-base));
+}
+body[data-tpcowork-ui] .tpcowork-guide-overview-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--tpcowork-guide-accent-soft, rgba(41, 131, 255, 0.1));
+  color: var(--tpcowork-guide-accent, #2983ff);
+}
+body[data-tpcowork-ui] .tpcowork-guide-overview-text {
+  min-width: 0;
+  flex: 1;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+}
+body[data-tpcowork-ui] .tpcowork-guide-overview-num {
+  flex: none;
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-tertiary);
+}
+body[data-tpcowork-ui] .tpcowork-guide-card-note {
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l3));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+}
+body[data-tpcowork-ui] .tpcowork-guide-success {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 4px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-success-ring {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--tpcowork-guide-success-bg, rgba(30, 138, 62, 0.1));
+  color: var(--tpcowork-success, #1e8a3e);
+  box-shadow: 0 0 0 12px var(--tpcowork-guide-success-ring, rgba(30, 138, 62, 0.06));
+}
+body[data-tpcowork-ui] .tpcowork-guide-summary {
+  display: grid;
+  gap: 0;
+  margin: 4px 0 0;
+  padding: 4px 14px;
+  border: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l3));
+  border-radius: 14px;
+  background: var(--tpcowork-guide-surface-subtle, var(--dsw-alias-bg-base));
+}
+body[data-tpcowork-ui] .tpcowork-guide-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-summary-row + .tpcowork-guide-summary-row {
+  border-top: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l3));
+}
+body[data-tpcowork-ui] .tpcowork-guide-summary-row dt {
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 400;
+}
+body[data-tpcowork-ui] .tpcowork-guide-summary-row dd {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  text-align: right;
+}
+body[data-tpcowork-ui] .tpcowork-guide-navigation {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px var(--guide-inset) clamp(20px, 4.5vh, 40px);
+  border-top: 1px solid var(--tpcowork-guide-border, var(--dsw-alias-border-l3));
+}
+body[data-tpcowork-ui] .tpcowork-guide-navigation button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+  -webkit-app-region: no-drag;
+}
+body[data-tpcowork-ui] .tpcowork-guide-navigation .tpcowork-guide-nav-skip {
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 400;
+}
+body[data-tpcowork-ui] .tpcowork-guide-navigation button:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+body[data-tpcowork-ui] .tpcowork-guide-navigation button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+body[data-tpcowork-ui] .tpcowork-guide-navigation button:focus-visible {
+  outline: 2px solid var(--tpcowork-guide-accent, var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)));
+  outline-offset: 2px;
+}
+body[data-tpcowork-ui] .tpcowork-guide-navigation .tpcowork-guide-nav-back svg {
+  flex: none;
+  transition: transform 150ms ease;
+}
+body[data-tpcowork-ui] .tpcowork-guide-navigation .tpcowork-guide-nav-back:hover:not(:disabled) svg {
+  transform: translateX(-2px);
+}
+body[data-tpcowork-ui] .tpcowork-guide-dialog-body {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-secondary);
+}
+@media (max-width: 800px) {
+  body[data-tpcowork-ui] .tpcowork-guide-page {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "copy" "options" "actions";
+    row-gap: 24px;
+    max-width: 520px;
+  }
+  body[data-tpcowork-ui] .tpcowork-guide-copy p { max-width: none; }
+  body[data-tpcowork-ui] .tpcowork-guide-actions { margin-top: 0; }
+}
+@media (max-width: 520px) {
+  body[data-tpcowork-ui] .tpcowork-guide-brand span { display: none; }
+  body[data-tpcowork-ui] .tpcowork-guide-overview { grid-template-columns: minmax(0, 1fr); }
+  body[data-tpcowork-ui] .tpcowork-guide-choice { padding: 14px; gap: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body[data-tpcowork-ui] .tpcowork-guide-page { animation: none; }
+  body[data-tpcowork-ui] .tpcowork-guide-progress li,
+  body[data-tpcowork-ui] .tpcowork-guide-choice,
+  body[data-tpcowork-ui] .tpcowork-guide-actions .tpcowork-guide-primary,
+  body[data-tpcowork-ui] .tpcowork-guide-actions .tpcowork-guide-primary svg,
+  body[data-tpcowork-ui] .tpcowork-guide-navigation button,
+  body[data-tpcowork-ui] .tpcowork-guide-navigation .tpcowork-guide-nav-back svg { transition: none; }
 }
 /* ZCode's Zai Light / Zai Dark welcome surface, with one TP Cowork account action. */
 body[data-tpcowork-ui] .tpcowork-login-modal {
