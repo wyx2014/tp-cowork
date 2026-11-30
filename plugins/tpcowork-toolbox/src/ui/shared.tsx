@@ -51,6 +51,7 @@ export function operationFailure(error: unknown): UiKey {
   if (code === 'skills/user-modified') return 'skillModified'
   if (code === 'skills/not-owned') return 'skillUnmanaged'
   if (code === 'skills/name-conflict') return 'skillConflict'
+  if (code === 'skills/source-mismatch') return 'skillSourceMismatch'
   if (code === 'skills/invalid-frontmatter') return 'skillInvalidFrontmatter'
   if (code === 'skills/invalid-archive' || code === 'skills/unsupported-package') return 'skillInvalidPackage'
   if (code === 'skills/resource-size' || code === 'skills/resource-count') return 'skillTooLarge'

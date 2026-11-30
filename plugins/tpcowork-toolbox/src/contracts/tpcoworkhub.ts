@@ -2,7 +2,8 @@ import type { InstallRequest, InstallResult } from './installer.ts'
 import type { GatewayModelConnection } from '../../../tpcowork-core/src/gateway-contract.ts'
 export interface TpcoworkHubSkill {
   id: string; name: string; description: string; versionId: string; version: string
-  displayName?: string; tags?: string[]; visibility?: string; approvalStatus?: string
+  displayName?: string; ownerHandle?: string; skillName?: string
+  tags?: string[]; visibility?: string; approvalStatus?: string
 }
 export interface TpcoworkHubFile { path: string; size: number; sha256: string; contentType: string }
 export interface TpcoworkHubUser { id: string; username: string; name?: string }

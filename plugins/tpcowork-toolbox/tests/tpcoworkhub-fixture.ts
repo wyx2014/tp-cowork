@@ -21,8 +21,9 @@ export function deferred<T = void>() {
   const promise = new Promise<T>(done => { resolve = done })
   return { promise, resolve }
 }
-export async function hubFixture(config: Partial<hub.Config> = {}) {
-  const base = await skillsFixture()
+export async function hubFixture(config: Partial<hub.Config> & { separateUserRoot?: boolean } = {}) {
+  const { separateUserRoot, ...hubConfig } = config
+  const base = await skillsFixture(separateUserRoot ? { separateUserRoot } : {})
   const requests: { path: string; body: unknown; authorization?: string }[] = []
   const received: { method: string; path: string; headers: IncomingMessage['headers']; body: unknown }[] = []
   const state = {
@@ -102,7 +103,7 @@ export async function hubFixture(config: Partial<hub.Config> = {}) {
   const attach = async (ctx: typeof base.ctx) => {
     await ctx.plugin(LocalCredentials, { path: join(base.home, '.test-credentials.yaml'), watch: false })
     await ctx.credentials.set(credentialRef('HUB_PASSWORD'), password)
-    const fiber = await ctx.plugin(hub, { endpointOverride: endpoint, ...config })
+    const fiber = await ctx.plugin(hub, { endpointOverride: endpoint, ...hubConfig })
     return { service: ctx.toolboxTpcoworkHub as hub.ToolboxTpcoworkHub, fiber }
   }
   const { service, fiber } = await attach(base.ctx)
