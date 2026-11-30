@@ -5,7 +5,7 @@ import type { AutomationServiceApi, AutomationRunRequest, ScheduledTask, Schedul
 export function isArchivedOneTimeTask(task: ScheduledTask): boolean {
   if (task.schedule.frequency !== 'once' || task.status !== 'completed') return false
   const latest = task.runs.reduce<ScheduledTask['runs'][number] | undefined>((a, b) => !a || b.startedAt > a.startedAt ? b : a, undefined)
-  return latest?.status === 'completed' && Boolean(latest.viewedAt)
+  return latest?.status === 'completed' && !latest.skippedReason && Boolean(latest.viewedAt)
 }
 /** A new editor starts with one future execution; schedule interpretation remains on the Host. */
 export function newDraft(): ScheduleTaskDraft {

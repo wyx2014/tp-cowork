@@ -68,6 +68,9 @@ export const runRequestSchema = z.object({ taskId: taskIdSchema, runId: runIdSch
 export const beginRunSchema = z.object({
   taskId: taskIdSchema, trigger: z.enum(['scheduled', 'manual']), scheduledAt: timestamp.optional(),
 }).strict()
+export const skipScheduledRunSchema = z.object({
+  taskId: taskIdSchema, scheduledAt: timestamp, skippedReason: z.string().min(1),
+}).strict()
 export const bindRunSchema = runRequestSchema.extend({
   sessionId: sessionIdSchema, turnId: z.number().int().nonnegative().optional(), ownsSession: z.boolean(),
   conversationAvailable: z.boolean().optional(),

@@ -19,7 +19,7 @@ import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { isUserInvocable, renderSkillContent } from '@deepseek-ai/dsh-skill'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import type {} from '@deepseek-ai/dsh-permission-presets'
-import { AutomationError, AutomationEvidencePendingError } from './errors.ts'
+import { AutomationError, AutomationEvidencePendingError, MISSED_SCHEDULE_REASON } from './errors.ts'
 import { runTitle } from './run-history.ts'
 import type {} from '@deepseek-ai/dsh-session-title'
 import type { AutomationExecution, AutomationExecutor, AutomationRecovery, AutomationRunOutcome,
@@ -157,9 +157,25 @@ export class DshAutomationExecutor implements AutomationExecutor {
     return registry.list().find(workspace => folderKey(workspace.path) === key)
   }
 
+  /** Scheduled runs skip cleanly when desktop Hub login is absent or expired, avoiding failed runs. */
+  private async isUnauthenticated(signal: AbortSignal): Promise<boolean> {
+    const hub = this.ctx.get('toolboxTpcoworkHub' as never) as { account?: () => Promise<{ state?: string }> } | undefined
+    if (hub?.account) {
+      const account = await hub.account().catch(() => undefined)
+      signal.throwIfAborted()
+      return account?.state === 'signed_out' || account?.state === 'expired'
+    }
+    const gateway = this.ctx.get('tpcoworkGateway' as never) as { status?: string } | undefined
+    return gateway?.status === 'signed_out' || gateway?.status === 'expired'
+  }
+
   /** @param execution - Already persisted run and its scheduler-owned cancellation/binding operations. */
   async execute({ task, run, signal, bind }: AutomationExecution): Promise<AutomationRunOutcome> {
     signal.throwIfAborted()
+    if (run.trigger === 'scheduled' && await this.isUnauthenticated(signal)) {
+      return { status: 'skipped', resultType: 'none', conversationAvailable: false,
+        completedAt: run.startedAt, skippedReason: MISSED_SCHEDULE_REASON }
+    }
     if (run.executionMode === 'reminder') return { status: 'completed', resultType: 'none', conversationAvailable: false }
     const selected = await this.selection(task, signal)
     const workspace = task.projectId === undefined ? undefined : this.project(task)

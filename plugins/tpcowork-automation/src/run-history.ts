@@ -9,7 +9,7 @@ export function collectRuns(tasks: readonly ScheduledTask[]): RunEntry[] {
   return tasks.flatMap(task => task.runs.map(run => ({ task, run })))
     .sort((a, b) => b.run.startedAt - a.run.startedAt || a.task.id.localeCompare(b.task.id) || a.run.id.localeCompare(b.run.id))
 }
-export function isUnread(run: ScheduledTaskRun): boolean { return run.status !== 'running' && run.viewedAt === undefined }
+export function isUnread(run: ScheduledTaskRun): boolean { return run.status !== 'running' && run.viewedAt === undefined && !run.skippedReason }
 /** Never infer results from allocated Session ids or legacy aliases. */
 export function canOpenResult(run: ScheduledTaskRun): boolean {
   return run.resultType === 'conversation' && run.conversationAvailable && Boolean(run.conversationId) && !run.unavailableReason

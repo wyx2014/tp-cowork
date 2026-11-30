@@ -223,6 +223,11 @@ export interface AutomationBeginRunRequest {
   trigger: 'scheduled' | 'manual'
   scheduledAt?: number | undefined
 }
+export interface AutomationSkipScheduledRunRequest {
+  taskId: AutomationTaskId
+  scheduledAt: number
+  skippedReason: string
+}
 export interface AutomationBindRunRequest extends AutomationRunRequest {
   sessionId: SessionId
   turnId?: AutomationTurnId | undefined

@@ -93,7 +93,7 @@ export function AutomationRunTable({ tasks, showTask = false, catalog, state, se
           <td>{t(run.trigger === 'scheduled' ? 'scheduledTrigger' : 'manual')}</td>
           <td><span className="tp-auto-history-status" data-status={status} title={run.skippedReason ?? run.error}><i />{t(status === 'running' ? 'running' : status === 'skipped' ? 'runSkipped' : status === 'error' ? 'runError' : 'runSuccess')}</span></td>
           <td>{duration(entry)}</td>
-          <td><div className="tp-auto-history-actions">{showTask && (run.resultType === 'none' && run.status !== 'running'
+          <td><div className="tp-auto-history-actions">{showTask && !run.skippedReason && (run.resultType === 'none' && run.status !== 'running'
             ? <button type="button" className="tp-auto-history-confirm" disabled={state.pending || opening || !isUnread(run)} onClick={() => confirm(entry)}>{t(isUnread(run) ? 'confirmReminder' : 'confirmed')}</button>
             : <button type="button" className="tp-auto-history-jump" disabled={!canOpenResult(run) || state.pending || opening} title={canOpenResult(run) ? t('jumpToSession') : unavailable(entry)} aria-label={t('jumpToSession')} onClick={() => { void open(entry) }}><AutomationIcon name="external" />{t('jumpToSession')}</button>)}<Menu open={menu === run.id} portal align="end" items={items} onClose={() => setMenu(undefined)} onSelect={id => {
             setMenu(undefined)

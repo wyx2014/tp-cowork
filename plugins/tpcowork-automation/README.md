@@ -25,7 +25,7 @@ node scripts/desktop-plugin.mjs install automation
 
 `src/run-monitor.ts` 与 `src/ui.tsx` 在插件生命周期内共用一个 `AutomationCatalog`，不依赖任务页挂载。Host 推送、Connection reset 和两秒刷新共同同步状态；异常结束的只读流会重新建立。刷新期间的失效会丢弃旧响应并补读，写入期间的失效等待写入后补读，已知 viewedAt 只取较大值，不恢复 Host 已移除的行。编辑器草稿保持独立。
 
-首次成功目录只建立终态基线，不弹历史通知。后续按 runId 去重 completed/error，running/run_bound 不通知，已读终态不再通知；重连、Host revision 重置、离页及临时移除不清空去重集合。结果只以系统通知告知，不在页面内绘制 Toast；通知点击选择 schedules 下的指定 task/run 详情，不创建 Session。none 详情等待明确确认；once reminder 的确认移除任务和记录，循环提醒保留已读历史。目标已不在最近20条记录中时显示记录已移除。
+首次成功目录只建立终态基线，不弹历史通知。后续按 runId 去重 completed/error，running/run_bound 与带 skippedReason 的跳过记录不通知且不计未读，已读终态不再通知；重连、Host revision 重置、离页及临时移除不清空去重集合。结果只以系统通知告知，不在页面内绘制 Toast；通知点击选择 schedules 下的指定 task/run 详情，不创建 Session。none 详情等待明确确认；once reminder 的确认移除任务和记录，循环提醒保留已读历史。目标已不在最近20条记录中时显示记录已移除。
 
 桌面应用中经 `dshDesktop.notifications` 由主进程显示原生系统通知（参照 ZCode：任一应用窗口聚焦时不显示，同一运行三秒内去重，点击先恢复并聚焦窗口再打开详情）；Windows 安装版以安装器快捷方式的 AppUserModelID 投递。普通浏览器中回退到 Web Notification，仅在现有权限为 granted 时尝试，不请求或修改系统权限。设置 › 通用中的“任务通知”开关同时控制自动化结果与会话通知。Client 卸载清除刷新定时器、订阅、通知点击订阅及原生处理器；Host 停用也会唤醒并结束等待中的订阅。数据仍由 Host 保留。
 
@@ -148,7 +148,7 @@ ctx.effect(async () => ctx.automation.attachExecutor({
 
 上例是接口示意，必须由真实 DSH 实现替换后才注册，不能直接返回成功。新增 Host 类型为 `AutomationExecutor`、`AutomationExecution`、`AutomationRecovery`、`AutomationRunOutcome` 和 `AutomationClock`。执行器只负责执行及证据查询，调度器独占准入、历史结算和下一时间计算。运行配置使用准入后的独立快照，executionMode 固定为开始记录的模式；结算读取任务最新规则。未知抛出错误使用安全的 execution_failed 文案，不将上游原始异常或凭证写入历史；受控错误可在 outcome 中返回脱敏说明。
 
-执行器注册后重新计算计划并启用计时器，同时在后台恢复未结算记录。interval 按当前时间重新锚定，停机期间错过的周期和过期 once 均跳过。每次唤醒按 `nextRunAt` 升序准入，在写入队列内重新核对当前计划，持久化开始记录后即交由执行器。手动和定时触发合计最多同时运行 3 个 Agent，满额时到期的 Agent 等待空位，手动 Agent 返回容量提示。纯提醒独立准入。同一任务同时只允许一条运行中记录。失败的周期任务继续按正常计划运行。最长休眠五分钟以应对系统唤醒，客户端计时器只刷新状态。
+执行器注册后重新计算计划并启用计时器，同时在后台恢复未结算记录。停机期间错过的计划（含过期 once 与周期/interval 任务）在重算时记录一条 `skipped` 运行（不补跑、不创建会话；周期任务推进到下一未来时间，过期 once 结算为 `completed`）。运行期间若因电脑休眠等原因唤醒已超过 2 分钟抖动容忍窗口且非容量排队任务，调度器同样通过 `skipScheduledRun` 直接跳过本次并推进计划；到点触发时若桌面 Hub 登录未就绪或已过期，执行器对定时触发的助手任务与纯提醒均直接返回 `skipped`。每次唤醒按 `nextRunAt` 升序准入，在写入队列内重新核对当前计划，持久化开始记录后即交由执行器。手动和定时触发合计最多同时运行 3 个 Agent，满额时到期的 Agent 等待空位，手动 Agent 返回容量提示。纯提醒独立准入。同一任务同时只允许一条运行中记录。失败的周期任务继续按正常计划运行。最长休眠五分钟以应对系统唤醒，客户端计时器只刷新状态。
 
 调度器的 `runNow` 先调用 `beginRun` 持久化开始记录，再安排执行并尽快返回；暂停任务也可手动运行。`beginRun({ taskId, trigger, scheduledAt? })` 原子拒绝重入；scheduled 触发现在必须携带当前且已到期的 scheduledAt。分配独立 DSH Session 后，通过 execution.bind 持久化关联；其内部仍调用既有 `bindRun`。首次绑定默认仍为 resultType=none，不能根据 ID 推断会话；只有显式 conversationAvailable=true 才原子发布 conversation、conversationId/sessionKey/sessionId 一致的可用结果，执行中也可打开和跟随。纯提醒禁止发布会话，已绑定的 Turn 不可更换。turnId 是该 Session 的 `turn/start.data.turn` 数字，不是 Session ID 或消息 ID。不得声称拥有创建会话或其他已关联运行的 Session。
 
@@ -206,7 +206,7 @@ MCP 绑定使用已有 DSH serverName 命名空间，不迁移旧工程连接器
 
 `src/ui.tsx` 在宿主 `main` / `sidebar.panellist` 的 `schedules` 位置以 priority=-20 注册自动化页面；TP UI 发现该入口后撤销原生标题适配，保留一个自动化入口。卸载撤销页面、侧栏贡献、字典和样式。浏览器构建从 ModuleLoader 取得宿主 React 和共享 ui-primitives，样式使用 DSH 主题变量，中英文文案由宿主 locale 管理。迁移提示和确认复用此页面，经 `automationMigration/migrate({confirm:true})` 调用 Host；目录 `status.migration` 返回等待、恢复或完成状态及过期一次任务 ID。
 
-`src/AutomationPage.tsx` 提供任务/运行记录双页签、任务卡片、空态、请求失败重试、新建、暂停/恢复、立即运行及任务删除确认。删除任务默认保留结果会话，有专属结果时可勾选“同时清理专属结果会话”。一次任务仅在 completed 且最新运行成功并已读时从任务页归档，历史页读取全部任务历史。打开结果要求 resultType=conversation、conversationAvailable=true 和明确的 conversationId，none 结果仅确认已读。运行页使用紧凑表格，直接跳转结果会话，并提供确认已读和删除记录。
+`src/AutomationPage.tsx` 提供任务/运行记录双页签、任务卡片、空态、请求失败重试、新建、暂停/恢复、立即运行及任务删除确认。删除任务默认保留结果会话，有专属结果时可勾选“同时清理专属结果会话”。一次任务仅在 completed 且最新运行成功（非跳过）并已读时从任务页归档，最新运行为跳过的一次任务保留在任务页并展示“已跳过”徽标；历史页读取全部任务历史。打开结果要求 resultType=conversation、conversationAvailable=true 和明确的 conversationId，非跳过的 none 结果仅确认已读，跳过记录不显示确认或跳转按钮。运行页使用紧凑表格，直接跳转结果会话，并提供确认已读和删除记录。
 
 `src/AutomationEditor.tsx` 使用 Zcode 风格的面包屑、设置/历史页签及单栏表单；编辑时右上角提供保存、立即运行及任务菜单，历史页只保留任务菜单。立即运行先验证并保存当前草稿，成功后执行且保留编辑页；保存失败不执行。任务菜单支持暂停/恢复和删除，暂停/恢复保留未保存输入。项目选择位于指令框上方，使用首页相同的 Menu、文件夹图标、选中标记、主题材质及键盘操作，支持“不绑定项目”；底栏提供权限、模型和思考强度。编辑器不提供“更多设置”，不再请求隐藏选项的 bindings 目录；已有描述、执行方式、技能、MCP 和目录仍随草稿完整保存。只在打开时复制草稿；两秒全局客户端刷新只读取 Host 目录，不执行或重算调度，不覆盖未保存输入。`AutomationCatalog` 合并同一代未结束的读取、丢弃写入前的旧响应及卸载后的响应。项目来自 `ctx.workspaces.list`，项目 ID 和可覆盖的 workspacePath 独立保存；频率支持 once/hourly/daily/weekly/monthly/weekdays/manual/custom，新建空白任务须先添加计划，保留原始 at 精度、custom cronExpression/everyMs 及其他已有 custom 参数。一次日期按任务保存的时区转换为绝对时间，新任务自动使用本机时区，页面不显示时区控件；拒绝 DST 缺口，重叠时间选较早实例；后续触发时间全部交给 Host。选择项目时将执行目录更新为该项目目录，解除项目绑定时保留独立执行目录；不可用项目显示提示并保留原 ID，只有明确选择“不绑定项目”才解除。
 

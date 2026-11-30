@@ -49,7 +49,7 @@ export class RunNotificationTracker {
     for (const task of tasks) for (const run of task.runs) {
       if (run.status === 'running' || this.terminal.has(run.id)) continue
       this.terminal.add(run.id)
-      if (this.initialized && run.viewedAt === undefined) notices.push({ taskId: task.id, runId: run.id, taskName: task.name, status: run.status })
+      if (this.initialized && run.viewedAt === undefined && !run.skippedReason) notices.push({ taskId: task.id, runId: run.id, taskName: task.name, status: run.status })
     }
     this.initialized = true
     return notices

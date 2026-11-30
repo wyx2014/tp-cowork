@@ -31,6 +31,7 @@ import { ApiSessionList } from '../../../../deepseek-harness/packages/api/sessio
 import Host from '../src/host.ts'
 import { runTitle } from '../src/run-history.ts'
 import { DshAutomationExecutor, readAutomationOwnership } from '../src/executor.ts'
+import { MISSED_SCHEDULE_REASON } from '../src/errors.ts'
 import { DshAutomationSessionCleanup } from '../src/cleanup.ts'
 import { AutomationStore } from '../src/storage.ts'
 import type { ScheduleTaskDraft, ScheduledTask, ScheduledTaskRun } from '../src/types.ts'
@@ -422,6 +423,30 @@ describe('DSH automation execution', () => {
     using restored = await next.ctx.sessionQuery.observeSession((await next.get(task)).runs[0]!.sessionId!)
     expect(restored.source).toBe('prepared')
     expect(next.adapter.requests).toEqual([])
+  })
+
+  it('skips scheduled agent and reminder runs without creating a session when Hub login is signed out or expired', async () => {
+    const h = await harness([textResponse('should not run')])
+    let state: 'expired' | 'signed_out' | 'signed_in' = 'expired'
+    h.ctx.provide('toolboxTpcoworkHub' as never, { account: async () => ({ configured: state === 'signed_in', state }) } as never)
+    const executor = new DshAutomationExecutor(h.ctx)
+    const agentTask = await h.create({ schedule: { frequency: 'daily', time: { hour: 9, minute: 0 }, timezone: 'UTC' } })
+    const reminderTask = await h.create({ executionMode: 'reminder', schedule: { frequency: 'daily', time: { hour: 9, minute: 0 }, timezone: 'UTC' } })
+    const bind = vi.fn()
+    const baseRun = (task: ScheduledTask, trigger: 'scheduled' | 'manual'): ScheduledTaskRun => ({
+      id: 'run-auth' as ScheduledTaskRun['id'], runId: 'run-auth' as ScheduledTaskRun['id'],
+      scheduledTaskId: task.id, status: 'running', startedAt: 1000, trigger, scheduledAt: trigger === 'scheduled' ? 1000 : undefined,
+      resultType: 'none', conversationAvailable: false, ownsSession: false, executionMode: task.executionMode,
+    })
+    const expiredAgent = await executor.execute({ task: agentTask, run: baseRun(agentTask, 'scheduled'), signal: new AbortController().signal, bind })
+    expect(expiredAgent).toEqual({ status: 'skipped', resultType: 'none', conversationAvailable: false, completedAt: 1000, skippedReason: MISSED_SCHEDULE_REASON })
+    state = 'signed_out'
+    const signedOutReminder = await executor.execute({ task: reminderTask, run: baseRun(reminderTask, 'scheduled'), signal: new AbortController().signal, bind })
+    expect(signedOutReminder).toEqual({ status: 'skipped', resultType: 'none', conversationAvailable: false, completedAt: 1000, skippedReason: MISSED_SCHEDULE_REASON })
+    expect(bind).not.toHaveBeenCalled()
+    expect(h.adapter.requests).toEqual([])
+    const manualReminder = await executor.execute({ task: reminderTask, run: baseRun(reminderTask, 'manual'), signal: new AbortController().signal, bind })
+    expect(manualReminder).toEqual({ status: 'completed', resultType: 'none', conversationAvailable: false })
   })
 })
 

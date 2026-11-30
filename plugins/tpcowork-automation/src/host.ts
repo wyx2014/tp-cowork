@@ -6,10 +6,10 @@ import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { AutomationStore } from './storage.ts'
-import { AutomationError, parseInput } from './errors.ts'
+import { AutomationError, MISSED_SCHEDULE_REASON, parseInput } from './errors.ts'
 import { hostContribution } from './remote.ts'
 import { AutomationScheduler, systemClock } from './scheduler.ts'
-import { beginRunSchema, bindRunSchema, createSchema, deleteTaskSchema, finishRunSchema, runRequestSchema, taskRequestSchema, updateSchema } from './schemas.ts'
+import { beginRunSchema, bindRunSchema, createSchema, deleteTaskSchema, finishRunSchema, runRequestSchema, skipScheduledRunSchema, taskRequestSchema, updateSchema } from './schemas.ts'
 import { DshAutomationExecutor, executorDependencies } from './executor.ts'
 import { DshAutomationSessionCleanup, cleanupDependencies } from './cleanup.ts'
 import { registerAutomationTools } from './tools.ts'
@@ -20,7 +20,7 @@ import { registerAutomationSessionProjection } from './session-projection.ts'
 import type {
   AutomationBeginRunRequest, AutomationBindRunRequest, AutomationChanged, AutomationCreateRequest, AutomationDeleteTaskRequest,
   AutomationFinishRunRequest, AutomationRunId, AutomationRunRequest, AutomationRuntime, AutomationServiceApi,
-  AutomationSessionCleanup, AutomationTaskId, AutomationTaskRequest, AutomationUpdateRequest, AutomationClock, AutomationExecutor,
+  AutomationSessionCleanup, AutomationSkipScheduledRunRequest, AutomationTaskId, AutomationTaskRequest, AutomationUpdateRequest, AutomationClock, AutomationExecutor,
   ScheduleConfig, ScheduledTask, ScheduledTaskRun, ScheduleTasksPayload, AutomationMigrationStatus,
 } from './types.ts'
 export type * from './types.ts'
@@ -511,11 +511,63 @@ export class AutomationService extends TypertRemoteService implements Automation
       await this.save(task, 'run_finished', run.id)
     }, true)
   }
-  /** Recompute atomically against current definitions; startup never reuses a stale CRUD snapshot. */
+  private recordSkippedRun(task: ScheduledTask, scheduledAt: number, now: number, skippedReason: string): { run: ScheduledTaskRun; retired: ScheduledTaskRun[] } {
+    const id = `run-${randomUUID()}` as AutomationRunId
+    const run: ScheduledTaskRun = {
+      id, runId: id, scheduledTaskId: task.id, status: 'completed', startedAt: scheduledAt, completedAt: scheduledAt,
+      trigger: 'scheduled', scheduledAt, resultType: 'none', conversationAvailable: false, ownsSession: false,
+      executionMode: task.executionMode, skippedReason,
+    }
+    const history = [run, ...task.runs]
+    task.runs = history.slice(0, retainedRunCount)
+    task.totalRuns = task.runs.length
+    task.lastRunAt = task.runs[0]?.startedAt
+    task.updatedAt = Math.max(now, task.updatedAt)
+    if (task.schedule.frequency === 'once') {
+      task.status = 'completed'
+      task.nextRunAt = undefined
+    } else {
+      task.nextRunAt = this.target(task.schedule, now)
+    }
+    return { run, retired: history.slice(retainedRunCount) }
+  }
+  /** Atomically record a missed scheduled target as skipped and advance to the next future target. */
+  async skipScheduledRun(request: AutomationSkipScheduledRunRequest): Promise<ScheduledTaskRun> {
+    const data = parseInput(skipScheduledRunSchema, request)
+    return this.serialize(async () => {
+      const task = this.store.get(data.taskId)
+      if (this.running(task)) throw new AutomationError('task_running', '任务已在运行。')
+      if (task.status !== 'active' || task.schedule.frequency === 'manual') throw new AutomationError('invalid_rule', '任务未启用自动运行。')
+      const now = this.now(task)
+      if (task.nextRunAt !== data.scheduledAt || data.scheduledAt > now) {
+        throw new AutomationError('invalid_rule', '任务的到期计划已变更。')
+      }
+      const { run, retired } = this.recordSkippedRun(task, data.scheduledAt, now, data.skippedReason)
+      await this.store.put(task, retired)
+      this.changed(task.id, 'run_finished', run.id)
+      if (retired.length > 0) this.startSessionCleanup()
+      return structuredClone(run)
+    })
+  }
+  /** Recompute atomically against current definitions; startup records missed targets as skipped without replaying. */
   async recomputeSchedules(): Promise<void> {
     await this.serialize(async () => {
       const now = this.now()
       for (const task of this.store.list()) {
+        if (this.runtime && task.status === 'active' && !this.running(task) && task.schedule.frequency !== 'manual') {
+          const missedAt = task.nextRunAt !== undefined && task.nextRunAt <= now
+            ? task.nextRunAt
+            : task.nextRunAt === undefined && task.schedule.frequency === 'once' && task.runs.length === 0 && Date.parse(task.schedule.at!) <= now
+              ? Date.parse(task.schedule.at!)
+              : undefined
+          if (missedAt !== undefined) {
+            const { run, retired } = this.recordSkippedRun(task, missedAt, now, MISSED_SCHEDULE_REASON)
+            await this.store.put(task, retired)
+            this.changed(task.id, 'run_finished', run.id)
+            if (retired.length > 0) this.startSessionCleanup()
+            continue
+          }
+        }
         const next = task.status === 'active' && !this.running(task) ? this.target(task.schedule, now) : undefined
         if (next !== task.nextRunAt) await this.save({ ...task, nextRunAt: next, updatedAt: Math.max(now, task.updatedAt) }, 'rearmed')
       }

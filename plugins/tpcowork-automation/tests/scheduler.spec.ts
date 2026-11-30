@@ -6,7 +6,7 @@ import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { MemoryMediaPool, MemoryStorageBackend } from '../../../../deepseek-harness/packages/storage/storage-domain/tests/helpers/memory-backend.ts'
 import Host, { AutomationService, AutomationScheduler } from '../src/host.ts'
-import { AutomationError } from '../src/errors.ts'
+import { AutomationError, MISSED_SCHEDULE_REASON } from '../src/errors.ts'
 import type { AutomationClock, AutomationExecutor, AutomationRunOutcome, ScheduleConfig, ScheduledTask } from '../src/types.ts'
 
 const contexts: Context[] = []
@@ -325,23 +325,85 @@ describe('Host scheduler', () => {
     expect((await h.get(task)).runs).toHaveLength(2)
   })
 
-  it('restarts from now without replaying missed cycles or past once tasks', async () => {
+  it('restarts from now without replaying missed cycles or past once tasks, recording skipped runs once', async () => {
     const first = await harness()
-    await first.create({ frequency: 'custom', everyMs: 1000 })
-    await first.create({ frequency: 'once', at: new Date(first.clock.time + 5000).toISOString() })
+    const start = first.clock.time
+    const recurring = await first.create({ frequency: 'custom', everyMs: 1000 })
+    const once = await first.create({ frequency: 'once', at: new Date(start + 5000).toISOString() })
     await first.ctx.fiber.dispose()
     first.clock.time += 30_000
     const second = await harness(first.clock, first.pool)
     const execute = vi.fn<AutomationExecutor['execute']>().mockResolvedValue(completed)
     await second.service.attachExecutor(executor(execute))
     const tasks = (await second.service.list()).tasks
-    expect(tasks.find(task => task.schedule.frequency === 'custom')!.nextRunAt).toBe(first.clock.time + 1000)
-    expect(tasks.find(task => task.schedule.frequency === 'once')!.nextRunAt).toBeUndefined()
+    expect(tasks.find(task => task.id === recurring.id)).toMatchObject({
+      status: 'active', nextRunAt: first.clock.time + 1000,
+      runs: [{ status: 'completed', trigger: 'scheduled', scheduledAt: start + 1000, startedAt: start + 1000, completedAt: start + 1000, resultType: 'none', conversationAvailable: false, skippedReason: MISSED_SCHEDULE_REASON }],
+    })
+    const missedOnce = tasks.find(task => task.id === once.id)!
+    expect(missedOnce).toMatchObject({
+      status: 'completed',
+      runs: [{ status: 'completed', trigger: 'scheduled', scheduledAt: start + 5000, startedAt: start + 5000, completedAt: start + 5000, resultType: 'none', conversationAvailable: false, skippedReason: MISSED_SCHEDULE_REASON }],
+    })
+    expect(missedOnce.nextRunAt).toBeUndefined()
     await second.scheduler.wake()
     expect(execute).not.toHaveBeenCalled()
     second.clock.time += 1000
     await second.scheduler.wake()
     expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips overdue wakes past the grace window for both agent and reminder tasks while keeping capacity-queued runs', async () => {
+    const h = await harness()
+    const start = h.clock.time
+    const terminal = deferred<AutomationRunOutcome>()
+    const parked = deferred<AutomationRunOutcome>()
+    const execute = vi.fn<AutomationExecutor['execute']>(async ({ task }) => {
+      if (task.name === 'cap-1') return terminal.promise
+      if (task.name === 'cap-2' || task.name === 'cap-3') return parked.promise
+      return completed
+    })
+    await h.service.attachExecutor(executor(execute))
+    const daily = await h.create({ frequency: 'daily', time: { hour: 9, minute: 15 }, timezone: 'UTC' }, 'daily-agent')
+    const onceAgent = await h.create({ frequency: 'once', at: new Date(start + 5 * 60_000).toISOString() }, 'once-agent')
+    const onceReminder = await h.create({ frequency: 'once', at: new Date(start + 5 * 60_000).toISOString() }, 'once-reminder', 'reminder')
+    const targetAt = start + 5 * 60_000
+    // Wake one hour after the scheduled time (past the 2-minute jitter window): skip instead of executing.
+    h.clock.time = targetAt + 60 * 60_000
+    await h.scheduler.wake()
+    expect(execute).not.toHaveBeenCalled()
+    expect(await h.get(daily)).toMatchObject({
+      status: 'active',
+      runs: [{ status: 'completed', trigger: 'scheduled', scheduledAt: targetAt, startedAt: targetAt, completedAt: targetAt, resultType: 'none', skippedReason: MISSED_SCHEDULE_REASON }],
+    })
+    expect((await h.get(daily)).nextRunAt).toBeGreaterThan(h.clock.time)
+    for (const onceTask of [onceAgent, onceReminder]) {
+      const settledOnce = await h.get(onceTask)
+      expect(settledOnce).toMatchObject({
+        status: 'completed',
+        runs: [{ status: 'completed', trigger: 'scheduled', scheduledAt: targetAt, resultType: 'none', skippedReason: MISSED_SCHEDULE_REASON }],
+      })
+      expect(settledOnce.nextRunAt).toBeUndefined()
+    }
+    // A task queued at agent capacity while on time still executes when a slot opens after >2 minutes.
+    try {
+      await h.create({ frequency: 'custom', everyMs: 1000 }, 'cap-1')
+      await h.create({ frequency: 'custom', everyMs: 2000 }, 'cap-2')
+      await h.create({ frequency: 'custom', everyMs: 3000 }, 'cap-3')
+      const fourth = await h.create({ frequency: 'custom', everyMs: 4000 }, 'cap-4')
+      h.clock.time += 4000
+      await h.scheduler.wake()
+      expect(execute).toHaveBeenCalledTimes(3)
+      h.clock.time += 5 * 60_000
+      terminal.resolve(completed)
+      await vi.waitFor(() => expect([...h.clock.timers.values()].some(timer => timer.at === h.clock.time)).toBe(true))
+      h.clock.fireAt(h.clock.time)
+      await vi.waitFor(async () => expect((await h.get(fourth)).runs[0]).toMatchObject({ status: 'completed' }))
+      expect((await h.get(fourth)).runs[0]!.skippedReason).toBeUndefined()
+    } finally {
+      terminal.resolve(completed)
+      parked.resolve(completed)
+    }
   })
 
   it('repairs running records from explicit Session/Turn evidence, marks >24h interruptions, and never replays', async () => {

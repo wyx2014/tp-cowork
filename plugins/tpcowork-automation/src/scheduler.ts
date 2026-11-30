@@ -1,5 +1,5 @@
 /** One Host-owned timer and due queue. Persistence remains exclusively in AutomationService. */
-import { AutomationError, AutomationEvidencePendingError } from './errors.ts'
+import { AutomationError, AutomationEvidencePendingError, MISSED_SCHEDULE_REASON } from './errors.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { nextRunAt } from './recurrence.ts'
 import type { AutomationService } from './host.ts'
@@ -41,11 +41,12 @@ export class AutomationScheduler implements AutomationRuntime {
   private agentSlots = 0
   private readonly executions = new Map<AutomationTaskId, { controller: AbortController; runId: string; release(): void; done: Promise<void> }>()
   private readonly admissions = new Set<Promise<unknown>>()
+  private readonly queuedForCapacity = new Map<AutomationTaskId, number>()
   private recoveryReads = new Set<AutomationRunId>()
   private readonly recoverAfter = new Map<AutomationRunId, number>()
 
   constructor(private readonly ctx: Context, private readonly service: AutomationService, private readonly clock: AutomationClock = systemClock,
-    private readonly maxSleepMs = 300_000) {}
+    private readonly maxSleepMs = 300_000, private readonly scheduleGraceMs = 120_000) {}
 
   async start(): Promise<void> {
     this.detach = this.service.attachRuntime(this)
@@ -80,6 +81,7 @@ export class AutomationScheduler implements AutomationRuntime {
     this.ready = false
     this.connection?.abort()
     this.clearTimer()
+    this.queuedForCapacity.clear()
     // Withdraw new admission before waiting; an already admitted execution retains its executor reference.
     this.executor = undefined
     for (const execution of this.executions.values()) execution.controller.abort()
@@ -125,12 +127,32 @@ export class AutomationScheduler implements AutomationRuntime {
       const due = (await this.service.list()).tasks.filter(task => task.status === 'active' && task.schedule.frequency !== 'manual'
         && task.nextRunAt !== undefined && task.nextRunAt <= now && !task.runs.some(run => run.status === 'running'))
         .sort((a, b) => a.nextRunAt! - b.nextRunAt! || a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+      const dueTargets = new Map(due.map(task => [task.id, task.nextRunAt!]))
+      for (const [taskId, target] of this.queuedForCapacity) {
+        if (dueTargets.get(taskId) !== target) this.queuedForCapacity.delete(taskId)
+      }
       for (const task of due) {
         if (!this.isReady()) break
-        try { await this.admit(task.id, task.nextRunAt) }
+        const scheduledAt = task.nextRunAt!
+        if (now - scheduledAt > this.scheduleGraceMs && this.queuedForCapacity.get(task.id) !== scheduledAt) {
+          try { await this.service.skipScheduledRun({ taskId: task.id, scheduledAt, skippedReason: MISSED_SCHEDULE_REASON }) }
+          catch (error) {
+            if (error instanceof AutomationError && ['automation/task_running', 'automation/task_not_found', 'automation/invalid_rule'].includes(error.code)) continue
+            throw error
+          }
+          continue
+        }
+        try {
+          await this.admit(task.id, scheduledAt)
+          this.queuedForCapacity.delete(task.id)
+        }
         catch (error) {
+          if (error instanceof AutomationError && error.code === 'automation/agent_capacity') {
+            this.queuedForCapacity.set(task.id, scheduledAt)
+            continue
+          }
           // Edits, other admissions, or a full Agent pool leave the next item eligible, including reminders.
-          if (error instanceof AutomationError && ['automation/task_running', 'automation/task_not_found', 'automation/invalid_rule', 'automation/agent_capacity'].includes(error.code)) continue
+          if (error instanceof AutomationError && ['automation/task_running', 'automation/task_not_found', 'automation/invalid_rule'].includes(error.code)) continue
           throw error
         }
       }
@@ -264,6 +286,7 @@ export class AutomationScheduler implements AutomationRuntime {
     this.stopped = true
     this.ready = false
     this.clearTimer()
+    this.queuedForCapacity.clear()
     this.unsubscribe?.()
     this.unsubscribe = undefined
     this.connection?.abort()

@@ -39,6 +39,13 @@ describe('notification identities', () => {
     expect(tracker.consume(bound.tasks)).toEqual([])
     expect(tracker.consume(payload('completed', 10).tasks)).toEqual([])
   })
+  it('never notifies for skipped runs even when they arrive after initialization', () => {
+    const tracker = new RunNotificationTracker()
+    expect(tracker.consume(empty().tasks)).toEqual([])
+    const skipped = payload('completed')
+    skipped.tasks[0]!.runs[0]!.skippedReason = '未能在计划时间执行，已跳过本次运行。'
+    expect(tracker.consume(skipped.tasks)).toEqual([])
+  })
 })
 
 describe('authoritative refresh races', () => {

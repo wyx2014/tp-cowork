@@ -10,7 +10,7 @@ import Registry from '@deepseek-ai/dsh-typert-registry'
 import { MemoryMediaPool, MemoryStorageBackend } from '../../../../deepseek-harness/packages/storage/storage-domain/tests/helpers/memory-backend.ts'
 import { AutomationService } from '../src/host.ts'
 import { AutomationPage } from '../src/AutomationPage.tsx'
-import { AutomationCatalog } from '../src/ui-state.ts'
+import { AutomationCatalog, isArchivedOneTimeTask } from '../src/ui-state.ts'
 import { canOpenResult, collectRuns, groupRuns, isUnread, matchesFilter, runDateKey, runTitle, searchRuns } from '../src/run-history.ts'
 import { en, zh } from '../src/ui-locales.ts'
 import type { AutomationUiServices } from '../src/ui-types.ts'
@@ -245,4 +245,32 @@ it('stops a running record from its menu, which unlocks deleting it', async () =
   fireEvent.click(button('live', en.runActions))
   expect(screen.getByRole('menuitem', { name: en.deleteRecord, exact: true }).hasAttribute('disabled')).toBe(false)
   expect(screen.queryByRole('menuitem', { name: en.stopRun, exact: true })).toBeNull()
+})
+
+it('treats skipped runs as read, omits action buttons in global history, and shows skipped badge on missed once tasks', async () => {
+  const h = await harness()
+  const task = (await h.ctx.automation.create({
+    name: 'missed once', prompt: 'morning check',
+    schedule: { frequency: 'once', at: '2031-01-01T01:00:00Z', timezone: 'UTC' },
+  })).tasks[0]!
+  const run = await h.ctx.automation.beginRun({ taskId: task.id, trigger: 'manual' })
+  await h.ctx.automation.finishRun({
+    taskId: task.id, runId: run.id, status: 'skipped', resultType: 'none',
+    conversationAvailable: false, skippedReason: '未能在计划时间执行，已跳过本次运行。', completedAt: run.startedAt,
+  })
+  const saved = (await h.read(task))!
+  expect(isUnread(saved.runs[0]!)).toBe(false)
+  expect(isArchivedOneTimeTask(saved)).toBe(false)
+  render(<AutomationPage services={h.services} locale="zh" t={key => zh[key]} />)
+  await screen.findByText('missed once')
+  expect(document.querySelector('.tp-auto-card-unread-dot')).toBeNull()
+  expect(document.querySelector('.tp-auto-unread-count')).toBeNull()
+  expect(screen.getByText(zh.runSkipped)).toBeDefined()
+  fireEvent.click(screen.getByRole('tab', { name: zh.runs }))
+  const skippedRow = await waitFor(() => row('missed once'))
+  expect(within(skippedRow).getByText(zh.runSkipped)).toBeDefined()
+  expect(within(skippedRow).queryByRole('button', { name: zh.confirmReminder })).toBeNull()
+  expect(within(skippedRow).queryByRole('button', { name: zh.confirmed })).toBeNull()
+  expect(within(skippedRow).queryByRole('button', { name: zh.jumpToSession })).toBeNull()
+  expect(within(skippedRow).getByRole('button', { name: zh.runActions })).toBeDefined()
 })

@@ -272,6 +272,7 @@ try {
   // Editor actions use the same built Client, Gateway and durable Host as global history.
   clockOffset = -3 * 86400000;
   const editorTask = await create('每日 AI 新闻推送', { prompt: '搜索过去 24 小时 AI 领域的重要动态，筛选 5 条真正有影响的信息。每条包含标题、两句摘要、影响判断和来源链接，最后给出今日最值得关注的一条。', schedule: { frequency: 'daily', time: { hour: 9, minute: 0 }, timezone: 'Asia/Shanghai' } });
+  await ctx.automation.pause({ id: editorTask.id });
   const editorSuccess = await ctx.automation.beginRun({ taskId: editorTask.id, trigger: 'manual' });
   await ctx.automation.finishRun({ taskId: editorTask.id, runId: editorSuccess.id, status: 'completed', resultType: 'none', conversationAvailable: false, completedAt: editorSuccess.startedAt + 324000 });
   const editorSkips = [];
@@ -280,7 +281,7 @@ try {
     const run = await ctx.automation.beginRun({ taskId: editorTask.id, trigger: 'manual' }); editorSkips.push(run);
     await ctx.automation.finishRun({ taskId: editorTask.id, runId: run.id, status: 'skipped', resultType: 'none', conversationAvailable: false, skippedReason: 'Computer was asleep', completedAt: run.startedAt });
   }
-  clockOffset = 0; await ctx.automation.recomputeSchedules();
+  clockOffset = 0; await ctx.automation.resume({ id: editorTask.id });
   for (const mode of ['light', 'dark']) {
     await page.goto(`${origin}/?locale=zh&theme=${mode}`); await page.waitForFunction(() => window.ready === true);
     await page.getByRole('button', { name: editorTask.name, exact: true }).click();

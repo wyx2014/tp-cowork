@@ -108,6 +108,7 @@ export function AutomationPage({ services, t, locale }: AutomationPageProps) {
           const schedule = scheduleDescription(task.schedule, t, locale)
           const next = task.status === 'active' && task.nextRunAt ? t('nextRunIn').replace('{time}', relativeRunTime(task.nextRunAt, locale)) : ''
           const runCount = t('runCount').replace('{count}', String(task.runs.length))
+          const latestByTime = task.runs.reduce<ScheduledTask['runs'][number] | undefined>((a, b) => !a || b.startedAt > a.startedAt ? b : a, undefined)
           const latestRun = unreadRuns[0] ?? task.runs[0]
           return <article className="tp-auto-card tp-auto-task-card" key={task.id} data-task-id={task.id}>
             <div className="tp-auto-task-body">
@@ -124,7 +125,7 @@ export function AutomationPage({ services, t, locale }: AutomationPageProps) {
                 : <button type="button" className="tp-auto-icon-button" aria-label={t('run')} title={t('run')} disabled={state.pending || !state.catalog?.status.enabled} onClick={() => mutate(() => services.automation.runNow({ id: task.id }))}><AutomationIcon name="play" /></button>}
               <button type="button" className="tp-auto-icon-button tp-auto-danger" aria-label={t('delete')} title={t('delete')} disabled={state.pending || running} onClick={() => setDeleting(task.id)}><AutomationIcon name="trash" /></button>
             </div>
-              {task.status === 'completed' ? <span className="tp-auto-badge">{t('completed')}</span> : <button type="button" className="tp-auto-toggle" data-active={task.status === 'active'} aria-pressed={task.status === 'active'} aria-label={t(task.status === 'paused' ? 'resume' : 'pause')} title={t(task.status === 'paused' ? 'resume' : 'pause')} disabled={state.pending} onClick={() => mutate(() => task.status === 'paused' ? services.automation.resume({ id: task.id }) : services.automation.pause({ id: task.id }))}><span /></button>}
+              {task.status === 'completed' ? <span className="tp-auto-badge">{t(latestByTime?.skippedReason ? 'runSkipped' : 'completed')}</span> : <button type="button" className="tp-auto-toggle" data-active={task.status === 'active'} aria-pressed={task.status === 'active'} aria-label={t(task.status === 'paused' ? 'resume' : 'pause')} title={t(task.status === 'paused' ? 'resume' : 'pause')} disabled={state.pending} onClick={() => mutate(() => task.status === 'paused' ? services.automation.resume({ id: task.id }) : services.automation.pause({ id: task.id }))}><span /></button>}
             </div>
           </article>
         })}</div>
