@@ -12,7 +12,7 @@ import type {} from '../../host.ts'
 import type { Catalog, McpApi, McpDefinition, McpItem, McpEditorEntry, TaskContext } from '../../contracts/index.ts'
 import { connect } from './connection.ts'
 import type { GatewayMcpConnection } from './gateway.ts'
-import { parseDefinition, editorEntrySchema, importRequestSchema } from './schema.ts'
+import { parseDefinition, editorEntrySchema, importRequestSchema, idSchema } from './schema.ts'
 import { hostContribution } from './remote.ts'
 export { defaultMcpDefinitions } from './defaults.ts'
 
@@ -54,7 +54,8 @@ export interface TaskMcpLease {
 /** Host-only admission boundary, deliberately absent from Remote. T6 must await it before driving the Agent. */
 export interface McpTaskRuntime {
   openTask(context: TaskContext, agentCtx: Context, signal: AbortSignal): Promise<TaskMcpLease>
-  setGatewayMcp?(connection?: GatewayMcpConnection): void
+  /** Replaces the complete set of gateway-managed servers; an empty set retracts them all. */
+  setGatewayMcps?(connections: readonly GatewayMcpConnection[]): void
 }
 declare module '@deepseek-ai/cordis' { interface Context { toolboxMcpRuntime: McpTaskRuntime } }
 
@@ -69,7 +70,8 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   private readonly probes = new Map<string, Activity>()
   private readonly pinned = new WeakMap<object, Map<string, string>>()
   private readonly sessions = new WeakSet<object>()
-  private gateway: { connection: GatewayMcpConnection; row: AvailableMcpRecord } | undefined
+  /** Gateway-managed servers by catalog id. */
+  private readonly gateway = new Map<string, { connection: GatewayMcpConnection; row: AvailableMcpRecord }>()
   private gatewayRevision = 0
   private gatewayExpiry: ReturnType<typeof setTimeout> | undefined
   constructor(ctx: Context, readonly config: Config, private readonly retireBundled = false) { super(ctx, 'toolboxMcp') }
@@ -88,38 +90,59 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   }
   private records(): AvailableMcpRecord[] {
     const rows = this.localRecords()
-    if (this.gateway) rows.push(this.gateway.row)
+    for (const { row } of this.gateway.values()) rows.push(row)
     return rows
   }
-  setGatewayMcp(connection?: GatewayMcpConnection): void {
+  /** The catalog id for a managed server: its own name unless a local server already uses it. */
+  private gatewayId(name: string, localIds: Set<string>): string | undefined {
+    if (!localIds.has(name) && idSchema.safeParse(name).success) return name
+    const alias = `${name}_newapi`
+    return !localIds.has(alias) && idSchema.safeParse(alias).success ? alias : undefined
+  }
+  private sameConnection(a: GatewayMcpConnection, b: GatewayMcpConnection): boolean {
+    return a.name === b.name && a.endpoint === b.endpoint && a.label === b.label && a.expiresAt === b.expiresAt && a.legacyNegotiation === b.legacyNegotiation
+      && JSON.stringify(Object.entries(a.query).sort()) === JSON.stringify(Object.entries(b.query).sort())
+      && JSON.stringify(Object.entries(a.headers).sort()) === JSON.stringify(Object.entries(b.headers).sort())
+  }
+  private dropGateway(id: string): void {
+    this.gateway.delete(id)
+    void this.stopId(id).catch(() => this.ctx.logger.warn('Managed MCP shutdown failed.'))
+    this.observations.delete(id)
+    this.discovered.delete(id)
+    for (const [token, snapshot] of this.live) if (snapshot.serverName === id) this.live.delete(token)
+  }
+  setGatewayMcps(connections: readonly GatewayMcpConnection[] = []): void {
     if (this.closed) return
-    const current = this.gateway
-    if (current && connection && current.connection.upstreamToken === connection.upstreamToken && current.connection.endpoint === connection.endpoint
-      && current.connection.label === connection.label && current.connection.expiresAt === connection.expiresAt) return
-    if (!current && !connection) return
+    const now = Date.now()
+    const localIds = new Set(this.localRecords().map(row => row.definition.id))
+    const next = new Map<string, GatewayMcpConnection>()
+    for (const connection of connections) {
+      if (connection.expiresAt <= now) continue
+      const id = this.gatewayId(connection.name, localIds)
+      if (id && !next.has(id)) next.set(id, connection)
+    }
+    let changed = false
+    for (const [id, current] of [...this.gateway]) {
+      const replacement = next.get(id)
+      if (replacement && this.sameConnection(current.connection, replacement)) { next.delete(id); continue }
+      this.dropGateway(id)
+      changed = true
+    }
+    for (const [id, connection] of next) {
+      const definition = parseDefinition({ id, label: connection.label, origin: 'bundled', enabled: true, credentials: [],
+        transport: 'streamable-http', endpoint: connection.endpoint })
+      this.gatewayRevision = Math.max(this.gatewayRevision + 1, this.nextConfigRevision())
+      this.gateway.set(id, { connection, row: { definition, revision: this.gatewayRevision, managed: true } })
+      changed = true
+    }
     clearTimeout(this.gatewayExpiry)
     this.gatewayExpiry = undefined
-    this.gateway = undefined
-    if (current) {
-      const id = current.row.definition.id
-      void this.stopId(id).catch(() => this.ctx.logger.warn('Managed MCP shutdown failed.'))
-      this.observations.delete(id)
-      this.discovered.delete(id)
-      for (const [token, snapshot] of this.live) if (snapshot.serverName === id) this.live.delete(token)
+    const expiries = [...this.gateway.values()].map(({ connection }) => connection.expiresAt)
+    if (expiries.length) {
+      this.gatewayExpiry = setTimeout(() => this.setGatewayMcps([]), Math.max(0, Math.min(...expiries) - Date.now()))
+      this.gatewayExpiry.unref()
     }
-    if (connection && connection.expiresAt > Date.now()) {
-      const localIds = new Set(this.localRecords().map(row => row.definition.id))
-      const id = !localIds.has('juyuan') ? 'juyuan' : 'juyuan_newapi'
-      if (!localIds.has(id)) {
-        const definition = parseDefinition({ id, label: connection.label, origin: 'bundled', enabled: true, credentials: [],
-          transport: 'streamable-http', endpoint: connection.endpoint })
-        this.gatewayRevision = Math.max(this.gatewayRevision + 1, this.nextConfigRevision())
-        this.gateway = { connection, row: { definition, revision: this.gatewayRevision, managed: true } }
-        this.gatewayExpiry = setTimeout(() => this.setGatewayMcp(), connection.expiresAt - Date.now())
-        this.gatewayExpiry.unref()
-      }
-    }
-    this.changed()
+    if (changed) this.changed()
   }
   private find(id: string): AvailableMcpRecord {
     const row = this.records().find(row => row.definition.id === id)
@@ -174,14 +197,14 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     if (expected !== this.revision) throw new Error('toolbox/stale-selection: 列表已变化，请刷新后重试。')
   }
   private assertEditable(id: string): void {
-    if (id === this.gateway?.row.definition.id) throw new Error('toolbox/mcp-gateway-managed')
+    if (this.gateway.has(id)) throw new Error('toolbox/mcp-gateway-managed')
   }
   private connectRecord(ctx: Context, row: AvailableMcpRecord, signal: AbortSignal, status: (snapshot: McpConnectionStatus) => void) {
-    const managed = this.gateway?.row === row ? this.gateway : undefined
+    const managed = this.gateway.get(row.definition.id)?.row === row ? this.gateway.get(row.definition.id) : undefined
     if (row.managed && (!managed || Date.now() >= managed.connection.expiresAt)) throw new Error('toolbox/mcp-gateway-expired')
     return connect(ctx, row.definition, signal, this.config.connectTimeoutMs,
-      snapshot => { if (!managed || this.gateway === managed) status(snapshot) },
-      {}, managed?.connection.upstreamToken)
+      snapshot => { if (!managed || this.gateway.get(row.definition.id) === managed) status(snapshot) },
+      {}, managed?.connection)
   }
   private nextConfigRevision(): number {
     const revision = Math.max(this.config.configRevision.get(), ...this.records().map(row => row.revision)) + 1
@@ -416,7 +439,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   async dispose(): Promise<void> {
     this.closed = true
     clearTimeout(this.gatewayExpiry)
-    this.gateway = undefined
+    this.gateway.clear()
     await this.reconfigure()
     await this.tail
   }

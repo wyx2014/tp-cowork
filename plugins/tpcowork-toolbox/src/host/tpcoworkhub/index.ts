@@ -23,7 +23,7 @@ import { apiBase, HUB_API, RelayAuthError, startRelay } from './relay.ts'
 import type {} from '@deepseek-ai/dsh-shell-env'
 import { bundledPythonPath } from '../../runtime-paths.ts'
 import { dialCisco, type CiscoContact, type CiscoEndpoints } from '../skills/cisco-call.ts'
-import { loadGatewayMcp, type GatewayMcpConnection } from '../mcp/gateway.ts'
+import { loadGatewayMcps, type GatewayMcpConnection } from '../mcp/gateway.ts'
 import type {} from '../mcp/index.ts'
 
 export const name = 'toolbox-tpcoworkhub'
@@ -91,7 +91,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private readonly verifying = new Map<string, Promise<void>>()
   private loginChannel: TpcoworkHubLoginChannel = 'internal'
   private activeSessionEndpoint: string | undefined
-  private gatewayMcp: GatewayMcpConnection | undefined
+  private gatewayMcps: readonly GatewayMcpConnection[] = []
   private resetGatewaySession: (() => void) | undefined
   private readonly clientMetadata: ClientMetadata
   private readonly presence: PresenceController
@@ -136,7 +136,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     })
     ctx.on('credentials/record-updated', key => {
       if (key !== sessionKey) return
-      this.setGatewayMcp(undefined)
+      this.setGatewayMcps([])
       this.authLifetime.abort(); this.authLifetime = new AbortController(); this.pages.clear(); this.changed()
       void this.syncPresence()
     })
@@ -166,7 +166,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       const timer = setInterval(check, 60_000)
       return () => { clearInterval(timer) }
     })
-    ctx.inject(['toolboxMcpRuntime'], scope => { scope.toolboxMcpRuntime.setGatewayMcp?.(this.gatewayMcp) })
+    ctx.inject(['toolboxMcpRuntime'], scope => { scope.toolboxMcpRuntime.setGatewayMcps?.(this.gatewayMcps) })
     // The Hub session stays owned by this module; the personal gateway key is used only in Host services.
     ctx.inject(['tpcoworkGateway'], scope => {
       let revision = 0
@@ -196,7 +196,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             configuredSessionId = undefined
             fallbackRevision = null
             scope.tpcoworkGateway.clear(record?.expired ? 'expired' : 'signed_out')
-            this.setGatewayMcp(undefined)
+            this.setGatewayMcps([])
             return
           }
           const sessionId = `${record.endpoint}\0${record.user.id}\0${record.token}`
@@ -204,7 +204,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             configuredSessionId = undefined
             fallbackRevision = null
             scope.tpcoworkGateway.clear('loading')
-            this.setGatewayMcp(undefined)
+            this.setGatewayMcps([])
           }
           const config = await this.request('/tpcoworkapi/client-config', { method: 'GET' }, active, await this.token(), false, record.endpoint)
           active.throwIfAborted()
@@ -224,19 +224,21 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           configuredSessionId = sessionId
           fallbackRevision = typeof fallback === 'string' ? fallback : null
           if (fallbackRevision !== null) {
-            this.setGatewayMcp(undefined)
+            this.setGatewayMcps([])
             return
           }
           const connection = scope.tpcoworkGateway.modelConnection()
           const key = connection && scope.tpcoworkGateway.readModelKey(connection.grantId)
           try {
-            const mcp = connection && key && record.expiresAt !== undefined
-              ? await loadGatewayMcp(connection.baseURL, key, record.expiresAt, active) : undefined
+            const mcps = connection && key && record.expiresAt !== undefined
+              ? await loadGatewayMcps(connection.baseURL, key, record.expiresAt, active, {
+                skipped: (name, reason) => scope.logger.warn(`Personal gateway MCP '${name}' was skipped: ${reason}.`),
+              }) : []
             active.throwIfAborted()
-            if (current === revision) this.setGatewayMcp(mcp)
+            if (current === revision) this.setGatewayMcps(mcps)
           } catch {
             if (current === revision && !active.aborted) {
-              this.setGatewayMcp(undefined)
+              this.setGatewayMcps([])
               scope.logger.warn('Personal gateway MCP catalog is unavailable.')
             }
           }
@@ -252,7 +254,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           fallbackRevision = null
           const expired = error instanceof TpcoworkHubError && error.code === 'tpcoworkhub/session-expired'
           scope.tpcoworkGateway.clear(expired ? 'expired' : 'unavailable')
-          this.setGatewayMcp(undefined)
+          this.setGatewayMcps([])
           scope.logger.warn('Personal model configuration is unavailable; sign in or check the Hub configuration.')
         }).finally(() => { if (inFlight?.controller === loading) inFlight = undefined })
         inFlight = { controller: loading, promise }
@@ -306,7 +308,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           checkController?.abort()
           checkController = undefined
           clearInterval(timer)
-          this.setGatewayMcp(undefined)
+          this.setGatewayMcps([])
           scope.tpcoworkGateway.clear()
         }
       })
@@ -346,9 +348,9 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       }, 'toolbox-tpcoworkhub: skill API relay')
     })
   }
-  private setGatewayMcp(connection: GatewayMcpConnection | undefined): void {
-    this.gatewayMcp = connection
-    this.ctx.get('toolboxMcpRuntime')?.setGatewayMcp?.(connection)
+  private setGatewayMcps(connections: readonly GatewayMcpConnection[]): void {
+    this.gatewayMcps = connections
+    this.ctx.get('toolboxMcpRuntime')?.setGatewayMcps?.(connections)
   }
   /** The relay allowlist: configured internal APIs, and the Hub itself as `hub` when it is configured. */
   private relayApis(): Map<string, string> {
@@ -835,7 +837,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         this.verified.delete(sha256(endpoint + '\0' + token))
         this.resetGatewaySession?.()
         this.ctx.get('tpcoworkGateway')?.clear('expired')
-        this.setGatewayMcp(undefined)
+        this.setGatewayMcps([])
         return { kind: 'grant', payload: { endpoint, expired: true } }
       })
     } catch {
@@ -845,7 +847,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         this.verified.delete(sha256(endpoint + '\0' + token))
         this.resetGatewaySession?.()
         this.ctx.get('tpcoworkGateway')?.clear('expired')
-        this.setGatewayMcp(undefined)
+        this.setGatewayMcps([])
       }
     }
     this.changed()

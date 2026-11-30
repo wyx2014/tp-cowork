@@ -100,6 +100,8 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     const key = 'sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     const upstreamToken = 'fixture-juyuan-upstream-token'
     const mcpPath = '/modelgw/api/mcp/my-servers/juyuan_api/direct-config'
+    const financePath = '/modelgw/api/mcp/my-servers/caihui_mcp/direct-config'
+    const financeSecret = 'fixture-finchina-secret'
     let authorized = true
     state.override = (request, response) => {
       if (request.url === '/tpcoworkapi/client-config') {
@@ -112,18 +114,30 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
         response.end(textEvents.map(event => `data: ${event}\n\n`).join(''))
         return true
       }
+      if (request.url === '/modelgw/api/mcp/my-servers') {
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({ success: true, data: authorized ? [
+          { name: 'juyuan_api', display_name: '聚源数据 API', protocol_type: 'streamableHttp', proxy_url: '/modelgw/mcp/juyuan_api' },
+          { name: 'caihui_mcp', display_name: '财汇数据助手', protocol_type: 'streamableHttp', proxy_url: '/modelgw/mcp/caihui_mcp' },
+          { name: 'legacy_sse', display_name: 'SSE', protocol_type: 'sse', proxy_url: '/modelgw/mcp/legacy_sse' },
+        ] : [] }))
+        return true
+      }
       if (request.url === mcpPath) {
         if (!authorized) { response.statusCode = 403; response.end(); return true }
         response.setHeader('Content-Type', 'application/json')
         response.end(JSON.stringify({ success: true, data: {
           name: 'juyuan_api', display_name: '聚源数据 API', endpoint: 'https://api.gildata.com/mcp-servers/aidata-assistant-srv-api',
-          token: upstreamToken, protocol_type: 'streamableHttp',
+          query: { token: upstreamToken }, headers: {}, token: upstreamToken, protocol_type: 'streamableHttp',
         } }))
         return true
       }
-      if (request.url === '/modelgw/api/mcp/my-servers/juyuan/direct-config') {
-        response.statusCode = 404
-        response.end()
+      if (request.url === financePath) {
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({ success: true, data: {
+          name: 'caihui_mcp', display_name: '财汇数据助手', endpoint: 'https://mcp.finchina.com/finchina-data-mcp-server/mcp',
+          query: {}, headers: { 'X-Api-Key': financeSecret }, protocol_type: 'streamableHttp',
+        } }))
         return true
       }
       return false
@@ -144,12 +158,16 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     expect(requests.find(row => row.path === '/tpcoworkapi/client-config')?.authorization).toBe(`Bearer ${secret}`)
     expect(requests.find(row => row.path === '/modelgw/v1/chat/completions')?.authorization).toBe(`Bearer ${key}`)
     await vi.waitFor(async () => expect((await ctx.toolboxMcp.inventory()).items).toMatchObject([
-      { id: 'juyuan', label: '聚源数据 API', managed: true, credentials: [] },
+      { id: 'juyuan_api', label: '聚源数据 API', managed: true, credentials: [] },
+      { id: 'caihui_mcp', label: '财汇数据助手', managed: true, credentials: [] },
     ]))
     expect(requests.find(row => row.path === mcpPath)?.authorization).toBe(`Bearer ${key}`)
-    const definition = await ctx.toolboxMcp.definition({ id: 'juyuan' })
+    expect(requests.find(row => row.path === financePath)?.authorization).toBe(`Bearer ${key}`)
+    expect(requests.some(row => row.path.endsWith('/legacy_sse/direct-config'))).toBe(false)
+    const definition = await ctx.toolboxMcp.definition({ id: 'juyuan_api' })
     expect(definition).toMatchObject({ endpoint: 'https://api.gildata.com/mcp-servers/aidata-assistant-srv-api', credentials: [] })
     expect(JSON.stringify(definition)).not.toContain(upstreamToken)
+    expect(JSON.stringify(await ctx.toolboxMcp.inventory())).not.toContain(financeSecret)
     // The shared account state and durable Hub session contain no model key.
     const connection = await readConnection() as NonNullable<Awaited<ReturnType<TpcoworkHubApi['modelConnection']>>>
     expect(connection).toEqual({ baseURL: endpoint + '/modelgw/v1', api: 'openai-completions', grantId: expect.any(String) })
@@ -175,14 +193,15 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     authorized = false
     await login()
     await vi.waitFor(async () => expect(await readConnection()).not.toBeNull())
-    await vi.waitFor(() => expect(requests.filter(row => row.path === mcpPath)).toHaveLength(2))
+    await vi.waitFor(() => expect(requests.filter(row => row.path === '/modelgw/api/mcp/my-servers')).toHaveLength(2))
     expect((await ctx.toolboxMcp.inventory()).items).toEqual([])
     await expect(reveal()).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
     await service.logout()
     authorized = true
     await login()
     await vi.waitFor(async () => expect((await ctx.toolboxMcp.inventory()).items).toMatchObject([
-      { id: 'juyuan', label: '聚源数据 API', managed: true },
+      { id: 'juyuan_api', label: '聚源数据 API', managed: true },
+      { id: 'caihui_mcp', label: '财汇数据助手', managed: true },
     ]))
     const restored = await readConnection() as typeof connection
     expect(restored).toMatchObject({ baseURL: endpoint + '/modelgw/v1', api: 'openai-completions' })
@@ -353,7 +372,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     const entered = deferred()
     const release = deferred()
     const mounted = vi.fn()
-    ctx.provide('toolboxMcpRuntime', { setGatewayMcp: mounted, openTask: vi.fn() })
+    ctx.provide('toolboxMcpRuntime', { setGatewayMcps: mounted, openTask: vi.fn() })
     state.override = (request, response) => {
       if (request.url === '/tpcoworkapi/client-config') {
         response.setHeader('Content-Type', 'application/json')
@@ -361,16 +380,15 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
           apiKey: 'sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', models: [{ id: 'qwen-chat' }] }))
         return true
       }
-      if (request.url !== '/modelgw/api/mcp/my-servers/juyuan_api/direct-config') return false
-      entered.resolve()
-      void release.promise.then(() => {
-        response.setHeader('Content-Type', 'application/json')
-        response.end(JSON.stringify({ success: true, data: {
-          name: 'juyuan_api', display_name: 'Juyuan', endpoint: 'https://api.gildata.com/mcp-servers/aidata-assistant-srv-api',
-          token: 'fixture-upstream-token', protocol_type: 'streamableHttp',
-        } }))
-      })
-      return true
+      if (request.url === '/modelgw/api/mcp/my-servers') {
+        entered.resolve()
+        void release.promise.then(() => {
+          response.setHeader('Content-Type', 'application/json')
+          response.end(JSON.stringify({ success: true, data: [] }))
+        })
+        return true
+      }
+      return false
     }
     await ctx.plugin(LlmRuntime).await()
     await ctx.plugin(HubModel).await()
@@ -380,7 +398,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     release.resolve()
     expect((await service.account()).state).toBe('signed_out')
     expect(ctx.llm.listProviders()).toEqual([])
-    expect(mounted.mock.calls.every(([connection]) => connection === undefined)).toBe(true)
+    expect(mounted.mock.calls.every(([connections]) => connections.length === 0)).toBe(true)
   })
   it('accepts accessToken/userInfo with a numeric internal user ID and stores only the access token and public profile', async () => {
     const { service, state, login, ctx, requests } = await hubFixture()

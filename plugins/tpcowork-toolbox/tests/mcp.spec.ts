@@ -56,11 +56,11 @@ describe('MCP profile management and native runtime', () => {
     const http = await startHttpMcpFixture()
     try {
       const { ctx, service, agent, call, write } = await setup([])
-      const gateway = { endpoint: http.url, label: '聚源', upstreamToken: 'test-upstream-token', expiresAt: Date.now() + 60_000 }
-      service.setGatewayMcp(gateway)
+      const gateway = { name: 'juyuan', endpoint: http.url, label: '聚源', query: { token: 'test-upstream-token' }, headers: {}, legacyNegotiation: true, expiresAt: Date.now() + 60_000 }
+      service.setGatewayMcps([gateway])
       const before = await service.inventory()
       expect(before.items).toMatchObject([{ id: 'juyuan', managed: true, credentials: [] }])
-      expect(JSON.stringify(before)).not.toContain(gateway.upstreamToken)
+      expect(JSON.stringify(before)).not.toContain(gateway.query.token)
       await expect(service.remove({ id: 'juyuan', expectedRevision: before.revision })).rejects.toThrow('gateway-managed')
       expect((await service.probe({ id: 'juyuan' }, new AbortController().signal)).toolCount).toBe(1)
       const a = agent('a')
@@ -68,10 +68,10 @@ describe('MCP profile management and native runtime', () => {
       expect((await call('mcp__juyuan__ping', a.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
       expect(http.authorization.every(value => value === undefined)).toBe(true)
       expect(http.urls.length).toBeGreaterThan(0)
-      expect(http.urls.every(value => new URL(value, http.url).searchParams.get('token') === gateway.upstreamToken)).toBe(true)
-      service.setGatewayMcp({ ...gateway })
+      expect(http.urls.every(value => new URL(value, http.url).searchParams.get('token') === gateway.query.token)).toBe(true)
+      service.setGatewayMcps([{ ...gateway }])
       expect(lease.signal.aborted).toBe(false)
-      service.setGatewayMcp()
+      service.setGatewayMcps([])
       expect((await service.inventory()).items).toEqual([])
       await vi.waitFor(() => expect(lease.signal.aborted).toBe(true))
       await lease.close()
@@ -79,6 +79,58 @@ describe('MCP profile management and native runtime', () => {
       expect(ctx.tools.schemas().some(tool => tool.name.startsWith('mcp__juyuan__'))).toBe(false)
       expect(write).not.toHaveBeenCalled()
     } finally { await http.close() }
+  })
+  it('mounts several gateway servers with their own query and headers and retracts only the removed one', async () => {
+    const juyuan = await startHttpMcpFixture()
+    const finance = await startHttpMcpFixture()
+    try {
+      const { service, agent, call, write } = await setup([])
+      const expiresAt = Date.now() + 60_000
+      const connections = [
+        { name: 'juyuan_api', endpoint: juyuan.url, label: '聚源', query: { token: 'juyuan-token' }, headers: {}, legacyNegotiation: true, expiresAt },
+        { name: 'caihui_mcp', endpoint: finance.url, label: '财汇', query: {}, headers: { Authorization: 'finance-header-secret' }, legacyNegotiation: false, expiresAt },
+      ]
+      service.setGatewayMcps(connections)
+      const before = await service.inventory()
+      expect(before.items).toMatchObject([
+        { id: 'juyuan_api', label: '聚源', managed: true, credentials: [] },
+        { id: 'caihui_mcp', label: '财汇', managed: true, credentials: [] },
+      ])
+      expect(JSON.stringify(before)).not.toContain('juyuan-token')
+      expect(JSON.stringify(before)).not.toContain('finance-header-secret')
+      expect(JSON.stringify(await service.definition({ id: 'caihui_mcp' }))).not.toContain('finance-header-secret')
+      const a = agent('a')
+      const lease = await service.openTask({ ...task('a'), mcp: before.items.map(item => ({ id: item.id, configRevision: item.configRevision })) }, a.scope.ctx, new AbortController().signal)
+      expect((await call('mcp__juyuan_api__ping', a.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+      expect((await call('mcp__caihui_mcp__ping', a.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+      expect(juyuan.urls.every(value => new URL(value, juyuan.url).searchParams.get('token') === 'juyuan-token')).toBe(true)
+      expect(juyuan.authorization.every(value => value === undefined)).toBe(true)
+      expect(finance.authorization.every(value => value === 'finance-header-secret')).toBe(true)
+      expect(finance.urls.every(value => new URL(value, finance.url).search === '')).toBe(true)
+      // Re-announcing an unchanged set keeps its revisions and leases.
+      service.setGatewayMcps(connections.map(row => ({ ...row })))
+      expect((await service.inventory()).items.map(item => item.configRevision)).toEqual(before.items.map(item => item.configRevision))
+      expect(lease.signal.aborted).toBe(false)
+      await expect(service.remove({ id: 'caihui_mcp', expectedRevision: (await service.inventory()).revision })).rejects.toThrow('gateway-managed')
+      service.setGatewayMcps([connections[1]!])
+      expect((await service.inventory()).items).toMatchObject([{ id: 'caihui_mcp' }])
+      await vi.waitFor(() => expect(lease.signal.aborted).toBe(true))
+      await lease.close()
+      service.setGatewayMcps([])
+      expect((await service.inventory()).items).toEqual([])
+      expect(write).not.toHaveBeenCalled()
+    } finally { await juyuan.close(); await finance.close() }
+  })
+  it('gives a gateway server an alias when a local server owns its name and ignores expired or unusable ones', async () => {
+    const { service } = await setup([{ ...stdio, id: 'caihui_mcp' }])
+    const base = { endpoint: 'https://mcp.example/x', label: '远程', query: {}, headers: {}, legacyNegotiation: false }
+    service.setGatewayMcps([
+      { ...base, name: 'caihui_mcp', expiresAt: Date.now() + 60_000 },
+      { ...base, name: 'expired_one', expiresAt: Date.now() - 1 },
+      { ...base, name: 'x'.repeat(33), expiresAt: Date.now() + 60_000 },
+    ])
+    expect((await service.inventory()).items.map(item => item.id)).toEqual(['caihui_mcp', 'caihui_mcp_newapi'])
+    service.setGatewayMcps([])
   })
   it('stores editor values in credentials, retains public references and rolls back new secrets when persistence fails', async () => {
     const secrets: Record<string, string> = {}

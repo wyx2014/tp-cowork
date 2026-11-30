@@ -57,7 +57,7 @@ Windows 产品安装包统一通过根目录 `npm run build:win` 准备工具箱
 
 `src/composition.ts` 将技能、统一安装器和 MCP 管理接在同一 Loader entry 下。升级时移除旧版随包注册的聚源、财汇、Playwright 等 MCP。用户自行创建的连接保存在 DSH settings。内置技能副本安装在当前 profile 的 `skills/`，个人技能复用旧 GUI 的系统应用数据目录。
 
-登录后，Host 用 SkillHub 下发的个人 New API Key 请求同一网关的 `/api/mcp/my-servers/:name/direct-config`，获取获授权的 `juyuan_api` 或 `juyuan` 直连配置。桌面 Host 直接用 Streamable HTTP 连接聚源，按任务使用连接。聚源令牌保留在 Host 内存中，工具箱公开目录只提供名称、状态等信息。退出、账号切换和登录过期会移除该连接并关闭工具会话。同名的自定义 `juyuan` 保留，受管聚源在该情况下使用 `juyuan_newapi`。
+登录后，Host 用 SkillHub 下发的个人 New API Key 请求同一网关的 `/api/mcp/my-servers` 获取该 Key 获授权的 MCP 列表，再对每个 Streamable HTTP 条目请求 `/api/mcp/my-servers/:name/direct-config`，拿到端点、上游 query 参数和 headers。桌面 Host 直接连接各 MCP（聚源、财汇、iFinD 等任意数量），按任务使用连接，不经 New API 代理。上游 query 与 headers 保留在 Host 内存中，工具箱公开目录只提供名称、状态等信息。某个条目取不到配置只跳过该条目；协议为 `sse` 的条目暂不显示。退出、账号切换和登录过期会移除全部受管连接并关闭工具会话。目录标识默认使用 New API 的服务名；与本地自定义项重名时受管项使用 `<name>_newapi`。
 
 技能和专家团队的「详情」在工具箱内打开面包屑页面，与技能编辑器共用页面布局。点击面包屑或「返回列表」回到原清单，保留搜索与技能来源筛选，并恢复列表位置和入口焦点。技能展示正文、资源文件和实际路径；团队展示封面、介绍、任务示例、可展开的报告结构案例、成员职责及协作阶段。任务示例、案例及「使用团队」均只准备独立聊天草稿，保留此前的草稿，由用户确认后发送。
 

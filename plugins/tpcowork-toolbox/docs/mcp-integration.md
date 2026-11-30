@@ -44,7 +44,20 @@ try {
 
 新版工具箱启动时清理旧版随包注册的 MCP，本地用户自建的连接继续由 DSH settings 管理。`defaultMcpDefinitions()` 仍可用于构造旧版定义以验证升级兼容。
 
-Host 根据 SkillHub 下发的模型地址找到 New API 的 `/api/mcp/my-servers/:name/direct-config`，以当前个人 Key 查询 `juyuan_api` 或 `juyuan` 的已授权配置。New API 和桌面 Host 都校验聚源的 HTTPS 端点与 Streamable HTTP 协议。桌面 Host 使用配置中的聚源令牌直接连接上游，执行探测、工具发现和任务中的工具调用。公开目录提供 `managed: true` 和连接状态，令牌保留在 Host 内存中。退出、账号切换和登录过期会撤下受管项并终止相关连接。New API 控制后续配置领取权限，聚源负责上游令牌的有效期与撤销。
+Host 根据 SkillHub 下发的模型地址找到 New API，先以当前个人 Key 请求 `/api/mcp/my-servers` 获取已授权的 MCP 列表（网关没有该接口时退回只查询 `juyuan_api` 与 `juyuan`），再并发请求每个 `protocol_type` 为 `streamableHttp` 的条目的 `/api/mcp/my-servers/:name/direct-config`。响应字段：
+
+| 字段 | 含义 |
+|---|---|
+| `name` / `display_name` / `protocol_type` | 服务标识、显示名、固定为 `streamableHttp` |
+| `endpoint` | 不含 query、用户信息和 fragment 的 HTTP(S) 地址 |
+| `query` | 上游 URL 上的 query 参数（如聚源的 `token`） |
+| `headers` | 上游 headers（如财汇的 `X-Api-Key`、iFinD 的 `Authorization`） |
+| `timeout` | 服务端配置的超时秒数 |
+| `token` | 仅聚源：兼容旧版桌面，与 `query.token` 相同 |
+
+New API 对持有授权的 Key 才下发配置，并拒绝非 `streamableHttp`、含用户信息或同名重复 query 的上游。桌面 Host 对端点再次校验，并拒绝非法 header 名或含换行的值。桌面 Host 用 `query` 和 `headers` 直接连接上游，执行探测、工具发现和任务中的工具调用。聚源沿用 legacy 版本协商，其余服务使用默认协商。公开目录提供 `managed: true` 和连接状态，query 与 headers 保留在 Host 内存中。
+
+多个受管服务同时存在，每个使用自己的目录标识（New API 服务名，须符合 `^[A-Za-z0-9_-]{1,32}$`，超长或不合法的会跳过）。本地自定义项占用同名时，受管项使用 `<name>_newapi`。重新下发配置时，未变化的服务保持原 `configRevision` 和已有任务连接，只有被移除或配置变化的服务会终止相关连接。单个服务的配置取不到时只跳过它，列表请求失败则撤下全部受管项。退出、账号切换和登录过期会撤下全部受管项并终止相关连接。New API 控制后续配置领取权限，上游负责令牌的有效期与撤销。直连不经过 New API 代理，因此不会扣减 `quota_per_call`。
 
 本地自定义项的凭证由 DSH credentials.resolve 读取，远端只收到 configured/writable 标志。query/header/env 实值及编码形式会从底层诊断错误移除。受管项和本地自定义项的解析后凭证均只在 Host 工具作用域使用。
 
