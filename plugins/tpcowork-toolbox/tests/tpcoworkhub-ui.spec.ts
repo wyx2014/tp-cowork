@@ -2,7 +2,9 @@
 import * as React from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '../../../../deepseek-harness/node_modules/@testing-library/react/dist/index.js'
-import { TpcoworkHub } from '../src/ui/tpcoworkhub/index.tsx'
+import { TpcoworkHub, resolveStoreSkillStatus } from '../src/ui/tpcoworkhub/index.tsx'
+import { failureKey } from '../src/ui/tpcoworkhub/operation.tsx'
+import { en, zh } from '../src/ui/locales.ts'
 import { actions, catalog, t } from './ui-fixture.ts'
 afterEach(cleanup)
 
@@ -96,7 +98,7 @@ it('downloads directly from a store row with a floating top toast without wiping
   expect(toast.textContent).toContain('/Research skill downloaded to My skills')
   expect(api.hubDetail).toHaveBeenCalledWith({ id: 'hub-1' }, expect.anything())
   expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({ scope: { kind: 'user' }, conflict: 'reject', source: { kind: 'tpcoworkhub', skillId: 'hub-1', versionId: 'v1', fingerprint: 'sha256:1' } }), expect.anything())
-  expect(screen.getByText('Installed')).toBeTruthy()
+  expect(screen.getByText('Installed · Up to date')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Update skill: /Research skill' })).toBeTruthy()
   expect(screen.queryByRole('heading', { name: 'Skill instructions' })).toBeNull()
   expect(api.refreshSkills).toHaveBeenCalledOnce()
@@ -105,14 +107,14 @@ it('downloads directly from a store row with a floating top toast without wiping
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss download notice' }))
   expect(screen.queryByRole('status')).toBeNull()
 })
-it('requires confirmation to update an installed personal skill and shows failures in a floating top toast', async () => {
+it('requires confirmation to update an installed same-source skill and shows failures in a floating top toast', async () => {
   const api = actions(), skills = catalog().skills
-  skills.items[0] = { ...skills.items[0]!, origin: 'user', name: 'research SKILL', installed: true }
+  skills.items[0] = { ...skills.items[0]!, origin: 'tpcoworkhub', hubSkillId: 'hub-1', version: 'v0', name: 'research SKILL', installed: true, managed: true }
   api.hubInstall = vi.fn(async () => ({ operationId: 'conflict', state: 'failed', error: { code: 'skills/user-modified', message: 'private remote body' } }))
   const { container } = render(React.createElement('section', { className: 'tp-toolbox' },
     React.createElement(TpcoworkHub, { available: true, epoch: 1, skills, t, query: '', actions: api })))
   fireEvent.click(await screen.findByRole('button', { name: 'Update skill: /Research skill' }))
-  expect(screen.getByText('Installed')).toBeTruthy()
+  expect(screen.getByText('Update available')).toBeTruthy()
   expect(api.hubInstall).not.toHaveBeenCalled()
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Update skill' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -120,6 +122,7 @@ it('requires confirmation to update an installed personal skill and shows failur
   expect(container.contains(alert)).toBe(false)
   expect(alert.getAttribute('data-state')).toBe('failure')
   expect(alert.textContent).toContain('Failed to update /Research skill:')
+  expect(alert.textContent).toContain(en.hubUserModified)
   expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({ conflict: 'replace-owned' }), expect.anything())
   expect(api.refreshSkills).not.toHaveBeenCalled()
   expect(screen.queryByText(/downloaded to My skills/i)).toBeNull()
@@ -176,14 +179,149 @@ it('recognizes an installed store skill by hubSkillId even when its store slug d
     skill: { id: 'hub-self-improving', name: 'self-improving-agent', description: 'Learn from errors', versionId: 'v2', version: '3.0.23' },
     fingerprint: 'sha256:2', content: '# Self improvement', files: [{ path: 'SKILL.md', size: 18, sha256: '2', contentType: 'text/markdown' }],
   }))
-  skills.items = [{ ...skills.items[0]!, origin: 'tpcoworkhub', name: 'self-improvement', hubSkillId: 'hub-self-improving', installed: true }]
+  skills.items = [{ ...skills.items[0]!, origin: 'tpcoworkhub', name: 'self-improvement', hubSkillId: 'hub-self-improving', version: 'v1', managed: true, installed: true }]
   render(React.createElement(TpcoworkHub, { available: true, epoch: 1, skills, t, query: '', actions: api }))
   const updateButton = await screen.findByRole('button', { name: 'Update skill: /self-improving-agent' })
-  expect(screen.getByText('Installed')).toBeTruthy()
+  expect(screen.getByText('Update available')).toBeTruthy()
   fireEvent.click(updateButton)
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Update skill' }))
   await waitFor(() => expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({
     conflict: 'replace-owned',
     source: { kind: 'tpcoworkhub', skillId: 'hub-self-improving', versionId: 'v2', fingerprint: 'sha256:2' },
   }), expect.anything()))
+})
+
+it('distinguishes same-source installed entries from different-source same-name conflicts, displays author/version, and uses replace-user on explicit confirmation', async () => {
+  const api = actions(), skills = catalog().skills
+  api.hubList = vi.fn(async () => ({ items: [
+    { id: 'hub-wang', name: 'self-improving-agent', skillName: 'self-improvement', ownerHandle: 'wangyb', description: 'Original entry', versionId: 'ver-1', version: '1.0.0' },
+    { id: 'hub-admin', name: 'self-improvement', skillName: 'self-improvement', ownerHandle: 'admin', description: 'Updated entry', versionId: 'ver-2', version: '1.0.2' },
+  ] }))
+  api.hubDetail = vi.fn(async ({ id }) => ({
+    skill: id === 'hub-wang'
+      ? { id: 'hub-wang', name: 'self-improving-agent', skillName: 'self-improvement', ownerHandle: 'wangyb', description: 'Original entry', versionId: 'ver-1', version: '1.0.0' }
+      : { id: 'hub-admin', name: 'self-improvement', skillName: 'self-improvement', ownerHandle: 'admin', description: 'Updated entry', versionId: 'ver-2', version: '1.0.2' },
+    fingerprint: 'sha256:2', content: '# Self improvement', files: [{ path: 'SKILL.md', size: 18, sha256: '2', contentType: 'text/markdown' }],
+  }))
+  skills.items = [{
+    ...skills.items[0]!,
+    origin: 'tpcoworkhub',
+    name: 'self-improvement',
+    hubSkillId: 'hub-wang',
+    version: 'ver-1',
+    managed: true,
+    installed: true,
+    path: '/Users/test/workspace/skills/self-improvement/SKILL.md',
+  }]
+  render(React.createElement('section', { className: 'tp-toolbox' },
+    React.createElement(TpcoworkHub, { available: true, epoch: 1, skills, t, query: '', actions: api })))
+
+  await screen.findByText('@wangyb · v1.0.0')
+  expect(screen.getByText('@admin · v1.0.2')).toBeTruthy()
+  expect(screen.getByText('Installed · Up to date')).toBeTruthy()
+  expect(screen.getByText('Same-name local skill')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Update skill: /self-improving-agent' })).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Replace local version: /self-improvement' }))
+  const dialog = screen.getByRole('dialog')
+  expect(dialog.textContent).toContain('another store entry or Hub environment')
+  expect(api.hubInstall).not.toHaveBeenCalled()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Replace local version' }))
+  await waitFor(() => expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({
+    conflict: 'replace-user',
+    source: { kind: 'tpcoworkhub', skillId: 'hub-admin', versionId: 'ver-2', fingerprint: 'sha256:2' },
+  }), expect.anything()))
+  await waitFor(() => expect(screen.getByRole('status').textContent).toContain('/self-improvement replaced with store version'))
+})
+
+it('warns loudly and offers Open skill folder before replacing a locally modified skill', async () => {
+  const api = actions(), skills = catalog().skills
+  api.hubList = vi.fn(async () => ({ items: [
+    { id: 'hub-1', name: 'self-improvement', ownerHandle: 'admin', description: 'Updated', versionId: 'v2', version: '1.0.2' },
+  ] }))
+  api.hubDetail = vi.fn(async () => ({
+    skill: { id: 'hub-1', name: 'self-improvement', ownerHandle: 'admin', description: 'Updated', versionId: 'v2', version: '1.0.2' },
+    fingerprint: 'sha256:2', content: '# Updated', files: [{ path: 'SKILL.md', size: 10, sha256: '2', contentType: 'text/markdown' }],
+  }))
+  skills.items = [{
+    ...skills.items[0]!,
+    origin: 'tpcoworkhub',
+    name: 'self-improvement',
+    hubSkillId: 'hub-1',
+    version: 'v1',
+    managed: false,
+    installed: true,
+    path: '/Users/test/workspace/skills/self-improvement/SKILL.md',
+  }]
+  render(React.createElement('section', { className: 'tp-toolbox' },
+    React.createElement(TpcoworkHub, { available: true, epoch: 1, skills, t, query: '', actions: api })))
+
+  await screen.findByText('Locally modified')
+  expect(screen.getByText('Update available')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Replace local version: /self-improvement' }))
+  const dialog = screen.getByRole('dialog')
+  expect(within(dialog).getByRole('alert').textContent).toContain(en.storeReplaceModifiedWarning)
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Open skill folder' }))
+  expect(api.openSkillDirectory).toHaveBeenCalledWith('/Users/test/workspace/skills/self-improvement/')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Replace local version' }))
+  await waitFor(() => expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({ conflict: 'replace-user' }), expect.anything()))
+})
+
+it('maps source-mismatch, not-owned, user-modified and name-conflict to distinct localized messages and resolves all 4 store states', () => {
+  const keys = [
+    failureKey({ code: 'skills/source-mismatch' }),
+    failureKey({ code: 'skills/not-owned' }),
+    failureKey({ code: 'skills/user-modified' }),
+    failureKey({ code: 'skills/name-conflict' }),
+  ]
+  expect(keys).toEqual(['hubSourceMismatch', 'hubNotOwned', 'hubUserModified', 'hubNameConflict'])
+  expect(new Set(keys.map(key => zh[key])).size).toBe(4)
+  expect(new Set(keys.map(key => en[key])).size).toBe(4)
+
+  const baseSkill = catalog().skills.items[0]!
+  const skills = {
+    revision: 1,
+    complete: true,
+    items: [
+      { ...baseSkill, origin: 'tpcoworkhub' as const, hubSkillId: 'id-current', version: 'v1', name: 'alpha', managed: true, installed: true },
+      { ...baseSkill, origin: 'tpcoworkhub' as const, hubSkillId: 'id-stale', version: 'v1', name: 'beta', managed: true, installed: true },
+      { ...baseSkill, origin: 'user' as const, name: 'gamma', managed: false, installed: true },
+      { ...baseSkill, origin: 'user' as const, name: 'delta', managed: true, installed: true },
+    ],
+  }
+  expect(resolveStoreSkillStatus({ id: 'id-current', name: 'alpha', description: '', versionId: 'v1', version: '1.0.0' }, skills).kind).toBe('installed-current')
+  expect(resolveStoreSkillStatus({ id: 'id-stale', name: 'beta', description: '', versionId: 'v2', version: '2.0.0' }, skills).kind).toBe('update-available')
+  expect(resolveStoreSkillStatus({ id: 'id-other', name: 'alpha-alias', skillName: 'alpha', description: '', versionId: 'v1', version: '1.0.0' }, skills)).toMatchObject({ kind: 'conflict-other-source', reason: 'other-hub', modified: false })
+  expect(resolveStoreSkillStatus({ id: 'id-gamma', name: 'gamma', description: '', versionId: 'v1', version: '1.0.0' }, skills)).toMatchObject({ kind: 'conflict-other-source', reason: 'unmanaged', modified: true })
+  expect(resolveStoreSkillStatus({ id: 'id-delta', name: 'delta', description: '', versionId: 'v1', version: '1.0.0' }, skills)).toMatchObject({ kind: 'conflict-other-source', reason: 'local-import', modified: false })
+  expect(resolveStoreSkillStatus({ id: 'id-fresh', name: 'epsilon', description: '', versionId: 'v1', version: '1.0.0' }, skills).kind).toBe('not-installed')
+})
+
+it('shows unmanaged legacy confirmation copy with warning and backup folder link before replacing', async () => {
+  const api = actions(), skills = catalog().skills
+  api.hubList = vi.fn(async () => ({ items: [
+    { id: 'hub-stock', name: 'a-stock-analysis', ownerHandle: 'admin', description: 'Stock analysis', versionId: 'v2', version: '2.0.0' },
+  ] }))
+  api.hubDetail = vi.fn(async () => ({
+    skill: { id: 'hub-stock', name: 'a-stock-analysis', ownerHandle: 'admin', description: 'Stock analysis', versionId: 'v2', version: '2.0.0' },
+    fingerprint: 'sha256:2', content: '# Stock', files: [{ path: 'SKILL.md', size: 10, sha256: '2', contentType: 'text/markdown' }],
+  }))
+  skills.items = [{
+    ...skills.items[0]!,
+    origin: 'user',
+    name: 'a-stock-analysis',
+    managed: false,
+    installed: true,
+    path: '/Users/test/workspace/skills/a-stock-analysis-1-0-0/SKILL.md',
+  }]
+  render(React.createElement('section', { className: 'tp-toolbox' },
+    React.createElement(TpcoworkHub, { available: true, epoch: 1, skills, t, query: '', actions: api })))
+
+  await screen.findByText('Same-name local skill')
+  fireEvent.click(screen.getByRole('button', { name: 'Replace local version: /a-stock-analysis' }))
+  const dialog = screen.getByRole('dialog')
+  expect(dialog.textContent).toContain('legacy or manually maintained folder')
+  expect(within(dialog).getByRole('alert').textContent).toContain(en.storeReplaceModifiedWarning)
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Open skill folder' }))
+  expect(api.openSkillDirectory).toHaveBeenCalledWith('/Users/test/workspace/skills/a-stock-analysis-1-0-0/')
 })

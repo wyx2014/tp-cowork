@@ -7,6 +7,11 @@ import { parseSkillFrontmatter, parseSkillInvocationPolicy } from '@deepseek-ai/
 import { z } from 'zod'
 
 export const markerName = '.toolbox-install.json'
+const ignoredEntryNames = new Set(['__pycache__', '.ds_store', 'thumbs.db', 'desktop.ini'])
+/** OS/runtime metadata entries excluded from skill trees and content fingerprints. */
+export function isIgnoredEntry(name: string): boolean {
+  return ignoredEntryNames.has(name.toLowerCase())
+}
 export const sha256 = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex')
 export interface SkillFile { path: string; bytes: Uint8Array; sha256: string }
 export const manifestSchema = z.object({
@@ -69,7 +74,7 @@ export async function readTree(root: string, maxBytes: number, maxFiles: number,
   let total = 0
   async function walk(directory: string, prefix: string): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
-      if (entry.name === '__pycache__' || entry.name === '.DS_Store') continue
+      if (isIgnoredEntry(entry.name)) continue
       if (owned && prefix === '' && entry.name === markerName) continue
       const path = safeResource(prefix + entry.name)
       const target = join(directory, entry.name)

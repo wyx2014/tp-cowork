@@ -3,7 +3,7 @@ import { readFile, lstat } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { crc32, inflateRawSync } from 'node:zlib'
 import { SkillError } from './errors.ts'
-import { readTree, safeResource, sha256, validateFiles, type SkillFile } from './files.ts'
+import { isIgnoredEntry, readTree, safeResource, sha256, validateFiles, type SkillFile } from './files.ts'
 
 /** Accept a complete directory, a Markdown entry, or a ZIP with one skill root. */
 export async function readPackage(path: string, maxBytes: number, maxFiles: number): Promise<SkillFile[]> {
@@ -74,7 +74,7 @@ function parseZip(archive: Buffer, maxBytes: number, maxFiles: number): SkillFil
     const compressed = archive.subarray(start, start + compressedSize)
     const content = method === 0 ? compressed : inflateRawSync(compressed, { maxOutputLength: Math.max(1, size) })
     if (content.length !== size || crc32(content) !== checksum || directory && size !== 0) throw new SkillError('skills/invalid-archive')
-    const ignored = path.split('/').some(part => ['__MACOSX', '__pycache__', '.DS_Store'].includes(part))
+    const ignored = path.split('/').some(part => part === '__MACOSX' || isIgnoredEntry(part))
     if (!directory && !ignored) {
       if (files.length >= maxFiles) throw new SkillError('skills/resource-count')
       files.push({ path, bytes: content, sha256: sha256(content) })

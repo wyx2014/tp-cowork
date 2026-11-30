@@ -18,7 +18,7 @@ export const installSchema = z.object({
     z.object({ kind: z.literal('local'), importId: z.string().min(1) }).strict(),
     z.object({ kind: z.literal('tpcoworkhub'), skillId: z.string().min(1), versionId: z.string().min(1), fingerprint: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
   ]), scope: z.discriminatedUnion('kind', [z.object({ kind: z.literal('user') }).strict(), z.object({ kind: z.literal('project'), sessionId: z.string() }).strict()]),
-  conflict: z.enum(['reject', 'replace-owned']),
+  conflict: z.enum(['reject', 'replace-owned', 'replace-user']),
 }).strict()
 const resultSchema = z.object({ operationId: z.string(), state: z.enum(['installed', 'unchanged', 'failed', 'cancelled']), skillId: z.string().optional(), fingerprint: z.string().optional(), error: z.object({ code: z.string(), message: z.string() }).strict().optional() }).strict()
 const catalogSchema = z.object({ revision: z.number().int().nonnegative(), complete: z.boolean(), items: z.array(skillSchema) }).strict()

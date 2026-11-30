@@ -34,7 +34,7 @@ export const Config = z.object({
   defaults: z.object({ skills: z.dict(z.string()).default({}).volatile(), mcp: z.dict(z.string()).default({}).volatile() }),
 })
 const excluded = new Set(['anysearch', ...['stock', 'fund', 'edb', 'news', 'bond', 'global-stock', 'index'].map(domain => `hexin-ifind-ds-${domain}-mcp`)])
-const preservedSkillErrors = new Set(['skills/not-owned', 'skills/user-modified', 'skills/name-conflict'])
+const preservedSkillErrors = new Set(['skills/not-owned', 'skills/user-modified', 'skills/name-conflict', 'skills/source-mismatch'])
 const retiredSkills = ['office-documents', 'xlsx', 'portfolio-analysis', 'corporate-ppt', 'docx', 'pdf', 'writing-plans', 'write-article', 'weekly-report', 'long-goal', 'memory', 'my', 'weather', 'cron', 'create-skill']
 
 /** Failures are contained per resource; only successful or preserved defaults get release hashes. */

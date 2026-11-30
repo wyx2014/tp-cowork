@@ -115,4 +115,285 @@ describe('unified installer', () => {
     expect(result).toMatchObject({ state: 'failed', error: { code: 'skills/incomplete-inventory' } })
     await expect(readFile(join(dir, 'skills/sample/SKILL.md'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
+  it('separates source-mismatch, not-owned, user-modified and name-conflict and supports explicit replace-user across all 6 legacy/conflict cases', async () => {
+    const { ctx, installer, userRoot } = await skillsFixture({ separateUserRoot: true })
+    const makeSkill = (name: string, body: string) => {
+      const bytes = Buffer.from(`---\nname: ${name}\ndescription: Test skill\n---\n${body}\n`)
+      return [{ path: 'SKILL.md', bytes, sha256: sha256(bytes) }]
+    }
+    const filesA = makeSkill('self-improvement', 'Version from wangyb')
+    const filesBv1 = makeSkill('self-improvement', 'Version 1.0.0 from admin')
+    const filesBv2 = makeSkill('self-improvement', 'Version 1.0.2 from admin')
+    const packages = new Map<string, { files: ReturnType<typeof makeSkill>; hubEndpoint: string; slug: string }>([
+      ['skill-a:v1', { files: filesA, hubEndpoint: 'http://localhost:8080', slug: 'self-improving-agent' }],
+      ['skill-b:v1', { files: filesBv1, hubEndpoint: 'http://localhost:8080', slug: 'self-improvement' }],
+      ['skill-b:v2', { files: filesBv2, hubEndpoint: 'http://localhost:8080', slug: 'self-improvement' }],
+    ])
+    installer.registerSource('tpcoworkhub', async source => {
+      if (source.kind !== 'tpcoworkhub') throw new Error('unexpected')
+      return packages.get(`${source.skillId}:${source.versionId}`)!
+    })
+
+    // Case 1: Different Hub skillId with same SKILL.md name (Issue #3)
+    const installA = await installer.install({
+      requestId: 'case1-a',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-a', versionId: 'v1', fingerprint: fingerprint(filesA) },
+      scope: { kind: 'user' },
+      conflict: 'reject',
+    })
+    expect(installA.state).toBe('installed')
+    expect(JSON.parse(await readFile(join(userRoot, 'self-improvement/.toolbox-install.json'), 'utf8'))).toMatchObject({
+      source: 'tpcoworkhub:skill-a',
+      hubEndpoint: 'http://localhost:8080',
+      slug: 'self-improving-agent',
+    })
+    const mismatch = await installer.install({
+      requestId: 'case1-b-owned',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-b', versionId: 'v2', fingerprint: fingerprint(filesBv2) },
+      scope: { kind: 'user' },
+      conflict: 'replace-owned',
+    })
+    expect(mismatch).toMatchObject({ state: 'failed', error: { code: 'skills/source-mismatch' } })
+    const switched = await installer.install({
+      requestId: 'case1-b-user',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-b', versionId: 'v2', fingerprint: fingerprint(filesBv2) },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })
+    expect(switched.state).toBe('installed')
+    expect(await readFile(join(userRoot, 'self-improvement/SKILL.md'), 'utf8')).toContain('Version 1.0.2 from admin')
+    expect(JSON.parse(await readFile(join(userRoot, 'self-improvement/.toolbox-install.json'), 'utf8'))).toMatchObject({
+      source: 'tpcoworkhub:skill-b',
+      version: 'v2',
+      hubEndpoint: 'http://localhost:8080',
+      slug: 'self-improvement',
+    })
+
+    // Case 2: Same skillId update succeeds with replace-owned, even with Windows/macOS OS metadata files present
+    await writeFile(join(userRoot, 'self-improvement/Thumbs.db'), 'win-thumb')
+    await writeFile(join(userRoot, 'self-improvement/desktop.ini'), '[.ShellClassInfo]')
+    await writeFile(join(userRoot, 'self-improvement/.DS_Store'), 'mac-ds')
+    const downgradeToV1 = await installer.install({
+      requestId: 'case2-same-id',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-b', versionId: 'v1', fingerprint: fingerprint(filesBv1) },
+      scope: { kind: 'user' },
+      conflict: 'replace-owned',
+    })
+    expect(downgradeToV1.state).toBe('installed')
+    expect(await readFile(join(userRoot, 'self-improvement/SKILL.md'), 'utf8')).toContain('Version 1.0.0 from admin')
+
+    // Case 3: Local modification rejected by replace-owned (user-modified), restored by explicit replace-user even for same fingerprint
+    await writeFile(join(userRoot, 'self-improvement/SKILL.md'), '---\nname: self-improvement\ndescription: Test\n---\nmanual edit\n')
+    const blockedEdit = await installer.install({
+      requestId: 'case3-blocked',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-b', versionId: 'v2', fingerprint: fingerprint(filesBv2) },
+      scope: { kind: 'user' },
+      conflict: 'replace-owned',
+    })
+    expect(blockedEdit).toMatchObject({ state: 'failed', error: { code: 'skills/user-modified' } })
+    const restoredSameVersion = await installer.install({
+      requestId: 'case3-restore',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-b', versionId: 'v1', fingerprint: fingerprint(filesBv1) },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })
+    expect(restoredSameVersion.state).toBe('installed')
+    expect(await readFile(join(userRoot, 'self-improvement/SKILL.md'), 'utf8')).toContain('Version 1.0.0 from admin')
+
+    // Case 4: Legacy unmanaged folder without .toolbox-install.json
+    const inv4 = await ctx.toolboxSkills.inventory({})
+    await ctx.toolboxSkills.remove({ id: inv4.items[0]!.id, expectedRevision: inv4.revision })
+    await mkdir(join(userRoot, 'self-improvement'), { recursive: true })
+    await writeFile(join(userRoot, 'self-improvement/SKILL.md'), '---\nname: self-improvement\ndescription: Legacy\n---\nold gui\n')
+    expect((await installer.install({
+      requestId: 'case4-owned',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-b', versionId: 'v2', fingerprint: fingerprint(filesBv2) },
+      scope: { kind: 'user' },
+      conflict: 'replace-owned',
+    })).error?.code).toBe('skills/not-owned')
+    expect((await installer.install({
+      requestId: 'case4-user',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-b', versionId: 'v2', fingerprint: fingerprint(filesBv2) },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })).state).toBe('installed')
+    expect(await readFile(join(userRoot, 'self-improvement/SKILL.md'), 'utf8')).toContain('Version 1.0.2 from admin')
+
+    // Case 5: Locally imported/manual skill replaced by Hub skill
+    const inv5 = await ctx.toolboxSkills.inventory({})
+    await ctx.toolboxSkills.remove({ id: inv5.items[0]!.id, expectedRevision: inv5.revision })
+    const manual = await installer.prepareSkill({ content: '---\nname: self-improvement\ndescription: Local\n---\nlocal draft\n' })
+    expect((await installer.install({ requestId: 'case5-local', source: { kind: 'local', importId: manual.importId }, scope: { kind: 'user' }, conflict: 'reject' })).state).toBe('installed')
+    expect((await installer.install({
+      requestId: 'case5-owned',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-b', versionId: 'v2', fingerprint: fingerprint(filesBv2) },
+      scope: { kind: 'user' },
+      conflict: 'replace-owned',
+    })).error?.code).toBe('skills/source-mismatch')
+    expect((await installer.install({
+      requestId: 'case5-user',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-b', versionId: 'v2', fingerprint: fingerprint(filesBv2) },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })).state).toBe('installed')
+
+    // Case 6: Legacy folder name != SKILL.md name (e.g. a-stock-analysis-1-0-0)
+    const filesStock = makeSkill('a-stock-analysis', 'Store stock analysis')
+    packages.set('stock:v1', { files: filesStock, hubEndpoint: 'http://localhost:8080', slug: 'a-stock-analysis-1-0-0' })
+    await mkdir(join(userRoot, 'a-stock-analysis-1-0-0'), { recursive: true })
+    await writeFile(join(userRoot, 'a-stock-analysis-1-0-0/SKILL.md'), '---\nname: a-stock-analysis\ndescription: Legacy\n---\nold folder\n')
+    expect((await installer.install({
+      requestId: 'case6-owned',
+      source: { kind: 'tpcoworkhub', skillId: 'stock', versionId: 'v1', fingerprint: fingerprint(filesStock) },
+      scope: { kind: 'user' },
+      conflict: 'replace-owned',
+    })).error?.code).toBe('skills/name-conflict')
+    expect((await installer.install({
+      requestId: 'case6-user',
+      source: { kind: 'tpcoworkhub', skillId: 'stock', versionId: 'v1', fingerprint: fingerprint(filesStock) },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })).state).toBe('installed')
+    await expect(readFile(join(userRoot, 'a-stock-analysis-1-0-0/SKILL.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(userRoot, 'a-stock-analysis/SKILL.md'), 'utf8')).toContain('Store stock analysis')
+  })
+  it('enforces replace-user security boundaries (symlinks, bundled, project, runtime, multi-conflict) and rolls back failed renames', async () => {
+    const { ctx, installer, userRoot, home, dir } = await skillsFixture({ separateUserRoot: true })
+    const makeSkill = (name: string, body: string) => {
+      const bytes = Buffer.from(`---\nname: ${name}\ndescription: Test\n---\n${body}\n`)
+      return [{ path: 'SKILL.md', bytes, sha256: sha256(bytes) }]
+    }
+    const filesMap = new Map<string, ReturnType<typeof makeSkill>>()
+    installer.registerSource('tpcoworkhub', async source => filesMap.get(source.kind === 'tpcoworkhub' ? source.skillId : '')!)
+
+    // 1. Symlink at target in userRoot must be rejected and external target untouched
+    await mkdir(userRoot, { recursive: true })
+    const outside = join(home, 'outside-skill')
+    await mkdir(outside, { recursive: true })
+    await writeFile(join(outside, 'SKILL.md'), '---\nname: linked-one\ndescription: Outside\n---\nkeep external\n')
+    await symlink(outside, join(userRoot, 'linked-one'))
+    const linkedFiles = makeSkill('linked-one', 'replacement')
+    filesMap.set('linked', linkedFiles)
+    expect((await installer.install({
+      requestId: 'sec-symlink',
+      source: { kind: 'tpcoworkhub', skillId: 'linked', versionId: 'v1', fingerprint: fingerprint(linkedFiles) },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })).error?.code).toBe('skills/not-owned')
+    expect(await readFile(join(outside, 'SKILL.md'), 'utf8')).toContain('keep external')
+
+    // 2. Symlink at mismatched folder name in userRoot must also be rejected
+    const outsideLegacy = join(home, 'outside-legacy')
+    await mkdir(outsideLegacy, { recursive: true })
+    await writeFile(join(outsideLegacy, 'SKILL.md'), '---\nname: linked-legacy\ndescription: Outside\n---\nkeep legacy external\n')
+    await symlink(outsideLegacy, join(userRoot, 'linked-legacy-1-0'))
+    const linkedLegacyFiles = makeSkill('linked-legacy', 'replacement')
+    filesMap.set('linked-legacy', linkedLegacyFiles)
+    expect((await installer.install({
+      requestId: 'sec-symlink-legacy',
+      source: { kind: 'tpcoworkhub', skillId: 'linked-legacy', versionId: 'v1', fingerprint: fingerprint(linkedLegacyFiles) },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })).error?.code).toBe('skills/not-owned')
+    expect(await readFile(join(outsideLegacy, 'SKILL.md'), 'utf8')).toContain('keep legacy external')
+
+    // 3. Bundled skill must never be overwritten by replace-user (nor may bundled use replace-user)
+    expect((await installer.install({ requestId: 'sec-bundled-install', source: { kind: 'bundled', resourceId: 'brainstorming' }, scope: { kind: 'user' }, conflict: 'reject' })).state).toBe('installed')
+    expect((await installer.install({ requestId: 'sec-bundled-replace-user', source: { kind: 'bundled', resourceId: 'brainstorming' }, scope: { kind: 'user' }, conflict: 'replace-user' })).error?.code).toBe('skills/name-conflict')
+    const fakeBrainstorm = makeSkill('brainstorming', 'store attempt')
+    filesMap.set('brainstorm', fakeBrainstorm)
+    expect((await installer.install({
+      requestId: 'sec-over-bundled',
+      source: { kind: 'tpcoworkhub', skillId: 'brainstorm', versionId: 'v1', fingerprint: fingerprint(fakeBrainstorm) },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })).error?.code).toBe('skills/name-conflict')
+    expect(await readFile(join(dir, 'skills/brainstorming/SKILL.md'), 'utf8')).not.toContain('store attempt')
+
+    // 4. Project skill and runtime skill must never be overwritten by replace-user
+    const projectDir = join(home, 'project-skill')
+    await mkdir(projectDir, { recursive: true })
+    await writeFile(join(projectDir, 'SKILL.md'), '---\nname: proj-skill\ndescription: Project\n---\nkeep project\n')
+    ctx.skills.registerProvider(() => ({
+      name: 'project-mock',
+      list: async () => [{
+        name: 'proj-skill', description: 'Project', invocation: { modelInvocable: true, userInvocable: true },
+        provider: 'project-mock', source: 'project-dsh', rank: 100, locator: {},
+        resourceBase: { kind: 'directory', path: projectDir }, path: join(projectDir, 'SKILL.md'),
+      }],
+      get: async () => undefined,
+    }))
+    const projFiles = makeSkill('proj-skill', 'store project')
+    filesMap.set('proj', projFiles)
+    expect((await installer.install({
+      requestId: 'sec-over-project',
+      source: { kind: 'tpcoworkhub', skillId: 'proj', versionId: 'v1', fingerprint: fingerprint(projFiles) },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })).error?.code).toBe('skills/name-conflict')
+    expect(await readFile(join(projectDir, 'SKILL.md'), 'utf8')).toContain('keep project')
+
+    ctx.skills.register({ name: 'runtime-skill', description: 'Runtime', source: 'runtime', content: 'Keep runtime' })
+    const runtimeFiles = makeSkill('runtime-skill', 'store runtime')
+    filesMap.set('runtime', runtimeFiles)
+    expect((await installer.install({
+      requestId: 'sec-over-runtime',
+      source: { kind: 'tpcoworkhub', skillId: 'runtime', versionId: 'v1', fingerprint: fingerprint(runtimeFiles) },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })).error?.code).toBe('skills/name-conflict')
+
+    // 5. Multiple conflicting directories in userRoot must be refused cleanly
+    await mkdir(join(userRoot, 'dup-a'), { recursive: true })
+    await mkdir(join(userRoot, 'dup-b'), { recursive: true })
+    await writeFile(join(userRoot, 'dup-a/SKILL.md'), '---\nname: dup-skill\ndescription: A\n---\nkeep a\n')
+    await writeFile(join(userRoot, 'dup-b/SKILL.md'), '---\nname: dup-skill\ndescription: B\n---\nkeep b\n')
+    const dupFiles = makeSkill('dup-skill', 'store dup')
+    filesMap.set('dup', dupFiles)
+    expect((await installer.install({
+      requestId: 'sec-multi-conflict',
+      source: { kind: 'tpcoworkhub', skillId: 'dup', versionId: 'v1', fingerprint: fingerprint(dupFiles) },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })).error?.code).toBe('skills/name-conflict')
+    expect(await readFile(join(userRoot, 'dup-a/SKILL.md'), 'utf8')).toContain('keep a')
+    expect(await readFile(join(userRoot, 'dup-b/SKILL.md'), 'utf8')).toContain('keep b')
+
+    // 6. Rollback restores original directory (both direct target and legacy mismatched folder) if commit rename fails
+    await mkdir(join(userRoot, 'rollback-legacy-1-0'), { recursive: true })
+    await writeFile(join(userRoot, 'rollback-legacy-1-0/SKILL.md'), '---\nname: rollback-skill\ndescription: Orig\n---\noriginal legacy\n')
+    const rollbackFiles = makeSkill('rollback-skill', 'new version')
+    filesMap.set('rollback', rollbackFiles)
+    await mkdir(join(userRoot, 'rollback-direct'), { recursive: true })
+    await writeFile(join(userRoot, 'rollback-direct/SKILL.md'), '---\nname: rollback-direct\ndescription: Orig\n---\noriginal direct\n')
+    const rollbackDirectFiles = makeSkill('rollback-direct', 'new direct')
+    filesMap.set('rollback-direct', rollbackDirectFiles)
+    const origMove = (installer as unknown as { move: (from: string, to: string) => Promise<void> }).move.bind(installer)
+    for (const [id, skillKey, origPath, origBody, targetPath] of [
+      ['sec-rollback-legacy', 'rollback', 'rollback-legacy-1-0/SKILL.md', 'original legacy', 'rollback-skill/SKILL.md'],
+      ['sec-rollback-direct', 'rollback-direct', 'rollback-direct/SKILL.md', 'original direct', 'rollback-direct/SKILL.md'],
+    ] as const) {
+      let calls = 0
+      const spy = vi.spyOn(installer as unknown as { move: (from: string, to: string) => Promise<void> }, 'move')
+        .mockImplementation(async (from, to) => {
+          calls++
+          if (calls === 2) throw Object.assign(new Error('disk fault'), { code: 'EIO' })
+          return origMove(from, to)
+        })
+      try {
+        const pkg = filesMap.get(skillKey)!
+        const failed = await installer.install({
+          requestId: id,
+          source: { kind: 'tpcoworkhub', skillId: skillKey, versionId: 'v1', fingerprint: fingerprint(pkg) },
+          scope: { kind: 'user' },
+          conflict: 'replace-user',
+        })
+        expect(failed).toMatchObject({ state: 'failed', error: { code: 'skills/filesystem-EIO' } })
+        expect(await readFile(join(userRoot, origPath), 'utf8')).toContain(origBody)
+        if (origPath !== targetPath) {
+          await expect(readFile(join(userRoot, targetPath))).rejects.toMatchObject({ code: 'ENOENT' })
+        }
+      } finally { spy.mockRestore() }
+    }
+  })
 })

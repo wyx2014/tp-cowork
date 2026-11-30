@@ -7,7 +7,7 @@ export interface InstallRequest {
   requestId: string
   source: InstallSource
   scope: { kind: 'user' } | { kind: 'project'; sessionId: string }
-  conflict: 'reject' | 'replace-owned'
+  conflict: 'reject' | 'replace-owned' | 'replace-user'
 }
 export interface InstallResult {
   operationId: string

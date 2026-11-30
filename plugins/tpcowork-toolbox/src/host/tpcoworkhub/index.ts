@@ -9,7 +9,7 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { randomUUID, webcrypto } from 'node:crypto'
 import type {} from '../../host.ts'
 import type { InstallSource, TpcoworkHubApi, TpcoworkHubFile, TpcoworkHubLoginChannel, TpcoworkHubSkill } from '../../contracts/index.ts'
-import type { SkillInstaller } from '../installer/index.ts'
+import type { ResolvedSourcePackage, SkillInstaller } from '../installer/index.ts'
 import { parseSkill, sha256, validateFiles, type SkillFile } from '../installer/files.ts'
 import { SkillError } from '../installer/errors.ts'
 import { parse, TpcoworkHubError } from './errors.ts'
@@ -657,7 +657,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         } while (cursor)
         items = [...records.values()].filter(item => {
           const visible = (!item.visibility && !item.approvalStatus) || (item.visibility === 'public' && item.approvalStatus === 'approved') || ['pending', 'rejected'].includes(item.approvalStatus ?? '')
-          return visible && [item.name, item.displayName, item.description, ...(item.tags ?? [])].some(value => value?.toLowerCase().includes(query))
+          return visible && [item.name, item.displayName, item.skillName, item.ownerHandle, item.description, ...(item.tags ?? [])].some(value => value?.toLowerCase().includes(query))
         })
         key = randomUUID()
         if (this.pages.size >= 16) this.pages.delete(this.pages.keys().next().value!)
@@ -673,7 +673,15 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       const snapshot = await this.readDetail(input.id, active, token, input.preview)
       if (!input.preview || !snapshot.skill.versionId) return snapshot
       const file = await this.readFile(snapshot.files.find(file => file.path === 'SKILL.md')!, snapshot.skill.versionId, active, token)
-      return { ...snapshot, content: new TextDecoder('utf-8', { fatal: true }).decode(file.bytes) }
+      let parsedSkillName: string | undefined
+      if (!snapshot.skill.skillName) {
+        try { parsedSkillName = parseSkill(file.bytes).name } catch { /* Preview tolerates draft SKILL.md */ }
+      }
+      return {
+        ...snapshot,
+        skill: { ...snapshot.skill, ...(parsedSkillName ? { skillName: parsedSkillName } : {}) },
+        content: new TextDecoder('utf-8', { fatal: true }).decode(file.bytes),
+      }
     })
   }
   private async readDetail(id: string, signal: AbortSignal, token: string, allowUnversioned = false) {
@@ -686,7 +694,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     if (raw.path !== meta.path || raw.size !== meta.size || raw.sha256 !== meta.sha256 || bytes.byteLength !== meta.size || sha256(bytes) !== meta.sha256) throw new TpcoworkHubError('invalid-package')
     return { path: meta.path, bytes, sha256: meta.sha256 }
   }
-  private async download(source: InstallSource, signal: AbortSignal): Promise<SkillFile[]> {
+  private async download(source: InstallSource, signal: AbortSignal): Promise<ResolvedSourcePackage> {
     if (source.kind !== 'tpcoworkhub') throw new TpcoworkHubError('invalid-request')
     const token = await this.token()
     const snapshot = await this.readDetail(source.skillId, signal, token)
@@ -699,7 +707,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       validateFiles(files, this.installer.options.maxBytes, this.installer.options.maxFiles)
     } catch { throw new TpcoworkHubError('invalid-package') }
     signal.throwIfAborted()
-    return files
+    return { files, hubEndpoint: this.endpoint(), slug: snapshot.skill.name }
   }
   install(request: Parameters<TpcoworkHubApi['install']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['install']> {
     return this.run(signal, async active => {

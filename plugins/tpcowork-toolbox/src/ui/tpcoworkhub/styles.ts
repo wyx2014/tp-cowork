@@ -9,13 +9,17 @@ export const storeStyles = `
 .tp-store-card-body { display:flex; flex:1; flex-direction:column; min-width:0; gap:3px; }
 .tp-store-card-title { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; }
 .tp-store-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; font-size:14px; line-height:22px; font-weight:500; }
-.tp-store-description,.tp-store-tags { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-secondary); font-size:12px; line-height:20px; }
-.tp-store-tags { color:var(--dsw-alias-label-tertiary); font-size:11px; line-height:18px; }
+.tp-store-description,.tp-store-meta,.tp-store-tags { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-secondary); font-size:12px; line-height:20px; }
+.tp-store-meta,.tp-store-tags { color:var(--dsw-alias-label-tertiary); font-size:11px; line-height:18px; }
 .tp-store-badge { flex-shrink:0; border:1px solid color-mix(in srgb,currentColor 16%,transparent); border-radius:4px; padding:0 5px; font-size:10px; line-height:17px; font-weight:400; white-space:nowrap; }
 .tp-store-badge[data-tone=store] { color:light-dark(#aa531a,#edaa73); background:light-dark(#fff4e9,#38291d); }
 .tp-store-badge[data-tone=installed] { color:light-dark(#287653,#78c9a4); background:light-dark(#edf8f1,#1c332b); }
+.tp-store-badge[data-tone=update] { color:light-dark(#1d5fa7,#7bb5f5); background:light-dark(#edf5ff,#1c2a3a); }
+.tp-store-badge[data-tone=conflict] { color:light-dark(#94701d,#d9bc6c); background:light-dark(#fff9e6,#352f1d); }
+.tp-store-badge[data-tone=modified] { color:var(--dsw-alias-state-error-primary); background:color-mix(in srgb,currentColor 8%,transparent); }
 .tp-store-badge[data-tone=pending] { color:light-dark(#94701d,#d9bc6c); background:light-dark(#fff9e6,#352f1d); }
 .tp-store-badge[data-tone=rejected] { color:var(--dsw-alias-state-error-primary); background:color-mix(in srgb,currentColor 6%,transparent); }
+.tp-store-replace-warning { margin:12px 0 0; padding:8px 10px; border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 28%,transparent); border-radius:6px; background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 6%,transparent); color:var(--dsw-alias-state-error-primary); font-size:12px; line-height:18px; }
 .tp-toolbox .tp-store-download { flex-shrink:0; width:32px; height:32px; min-height:32px; padding:0; color:var(--dsw-alias-label-secondary); opacity:0; transition:opacity .15s,color .15s; }
 .tp-store-card:hover .tp-store-download,.tp-store-card:focus-within .tp-store-download,.tp-store-download:disabled { opacity:1; }
 .tp-toolbox .tp-store-download:hover:not(:disabled) { color:light-dark(#aa531a,#edaa73); background:color-mix(in srgb,currentColor 8%,transparent); }

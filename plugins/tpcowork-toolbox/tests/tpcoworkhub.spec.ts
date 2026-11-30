@@ -1073,4 +1073,124 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     await vi.waitFor(() => expect(expiredFixture.received.some(row => row.path === '/tpcoworkapi/client/heartbeat')).toBe(true))
     await vi.waitFor(async () => expect(await expiredFixture.service.account()).toMatchObject({ state: 'expired' }))
   })
+
+  it('parses ownerHandle and skillName, falls back to SKILL.md on preview, and handles separateUserRoot same-source update vs cross-source replace-user', async () => {
+    const { ctx, endpoint, userRoot, dir, service, state, login } = await hubFixture({ separateUserRoot: true })
+    await login()
+    const makeSkill = (body: string) => [
+      ['SKILL.md', Buffer.from(`---\nname: self-improvement\ndescription: Learn continuously\n---\n${body}\n`)],
+      ['scripts/helper.py', Buffer.from('print("ok")\n')],
+    ].map(([path, bytes]) => ({ path: path as string, bytes: bytes as Buffer, sha256: sha256(bytes as Buffer) }))
+    const filesWang = makeSkill('Wang v1')
+    const filesAdminV1 = makeSkill('Admin v1')
+    const filesAdminV2 = makeSkill('Admin v2')
+    let adminVersion: 'v1' | 'v2' = 'v1'
+    state.override = (req, res) => {
+      const send = (data: unknown) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(data)); return true }
+      const env = (data: unknown) => send({ code: 200, message: 'ok', data })
+      if (req.url === '/tpcoworkapi/convex/query') {
+        return false
+      }
+      if (req.url === '/tpcoworkapi/skills/skill-wang') {
+        return env({
+          skill: { id: 'skill-wang', slug: 'self-improving-agent', description: 'Wang skill' },
+          ownerHandle: 'wangyb',
+          latestVersion: { id: 'ver-wang-1', version: '1.0.0' },
+          files: filesWang.map(file => ({ path: file.path, size: file.bytes.byteLength, sha256: file.sha256, contentType: 'text/plain' })),
+        })
+      }
+      if (req.url === '/tpcoworkapi/skills/skill-admin') {
+        const current = adminVersion === 'v1' ? filesAdminV1 : filesAdminV2
+        return env({
+          skill: { id: 'skill-admin', slug: 'self-improvement', skillName: 'self-improvement', description: 'Admin skill' },
+          ownerHandle: 'admin',
+          latestVersion: { id: adminVersion === 'v1' ? 'ver-admin-1' : 'ver-admin-2', version: adminVersion === 'v1' ? '1.0.0' : '1.0.2' },
+          files: current.map(file => ({ path: file.path, size: file.bytes.byteLength, sha256: file.sha256, contentType: 'text/plain' })),
+        })
+      }
+      if (req.url?.startsWith('/tpcoworkapi/skill-versions/files?')) {
+        const params = new URL(req.url, 'http://fixture').searchParams
+        const versionId = params.get('versionId')
+        const path = params.get('path')
+        const pool = versionId === 'ver-wang-1' ? filesWang : versionId === 'ver-admin-1' ? filesAdminV1 : filesAdminV2
+        const file = pool.find(item => item.path === path)!
+        return env({ path: file.path, size: file.bytes.byteLength, sha256: file.sha256, contentType: 'text/plain', encoding: 'utf8', content: Buffer.from(file.bytes).toString('utf8') })
+      }
+      return false
+    }
+
+    // List parses ownerHandle & skillName and searches across both
+    const prevOverride = state.override
+    state.override = (req, res) => {
+      if (req.url === '/tpcoworkapi/convex/query') {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({
+          isDone: true,
+          page: [
+            { skill: { _id: 'skill-wang', slug: 'self-improving-agent', latestVersionId: 'ver-wang-1', visibility: 'public', approvalStatus: 'approved' }, latestVersion: { version: '1.0.0' }, ownerHandle: 'wangyb' },
+            { skill: { _id: 'skill-admin', slug: 'self-improvement', skillName: 'self-improvement', latestVersionId: 'ver-admin-2', visibility: 'public', approvalStatus: 'approved' }, latestVersion: { version: '1.0.2' }, owner: { username: 'admin' } },
+          ],
+        }))
+        return true
+      }
+      return prevOverride(req, res)
+    }
+    const listed = await service.list({})
+    expect(listed.items).toEqual([
+      expect.objectContaining({ id: 'skill-wang', name: 'self-improving-agent', ownerHandle: 'wangyb', versionId: 'ver-wang-1', version: '1.0.0' }),
+      expect.objectContaining({ id: 'skill-admin', name: 'self-improvement', ownerHandle: 'admin', skillName: 'self-improvement', versionId: 'ver-admin-2', version: '1.0.2' }),
+    ])
+    expect((await service.list({ query: 'wangyb' })).items.map(item => item.id)).toEqual(['skill-wang'])
+
+    // Detail preview infers skillName from SKILL.md when older server omits skillName
+    const wangPreview = await service.detail({ id: 'skill-wang', preview: true })
+    expect(wangPreview.skill).toMatchObject({ id: 'skill-wang', ownerHandle: 'wangyb', skillName: 'self-improvement' })
+
+    // Install wangyb/self-improving-agent into userRoot (not profile root)
+    const installedWang = await service.install({
+      requestId: 'hub-sep-wang',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-wang', versionId: 'ver-wang-1', fingerprint: wangPreview.fingerprint },
+      scope: { kind: 'user' },
+      conflict: 'reject',
+    })
+    expect(installedWang.state).toBe('installed')
+    await expect(readFile(join(dir, 'skills/self-improvement/SKILL.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const wangMarker = JSON.parse(await readFile(join(userRoot, 'self-improvement/.toolbox-install.json'), 'utf8'))
+    expect(wangMarker).toMatchObject({ source: 'tpcoworkhub:skill-wang', version: 'ver-wang-1', hubEndpoint: endpoint, slug: 'self-improving-agent' })
+
+    // Updating with admin/self-improvement under replace-owned fails with skills/source-mismatch
+    const adminV1 = await service.detail({ id: 'skill-admin' })
+    expect((await service.install({
+      requestId: 'hub-sep-mismatch',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-admin', versionId: 'ver-admin-1', fingerprint: adminV1.fingerprint },
+      scope: { kind: 'user' },
+      conflict: 'replace-owned',
+    })).error?.code).toBe('skills/source-mismatch')
+
+    // Explicit replace-user switches ownership to admin/self-improvement
+    expect((await service.install({
+      requestId: 'hub-sep-replace-user',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-admin', versionId: 'ver-admin-1', fingerprint: adminV1.fingerprint },
+      scope: { kind: 'user' },
+      conflict: 'replace-user',
+    })).state).toBe('installed')
+    expect((await ctx.skills.get('self-improvement'))?.content).toContain('Admin v1')
+    expect(JSON.parse(await readFile(join(userRoot, 'self-improvement/.toolbox-install.json'), 'utf8'))).toMatchObject({
+      source: 'tpcoworkhub:skill-admin',
+      version: 'ver-admin-1',
+      hubEndpoint: endpoint,
+      slug: 'self-improvement',
+    })
+
+    // Subsequent same-source update to admin v2 succeeds under replace-owned in separateUserRoot
+    adminVersion = 'v2'
+    const adminV2 = await service.detail({ id: 'skill-admin' })
+    expect((await service.install({
+      requestId: 'hub-sep-admin-v2',
+      source: { kind: 'tpcoworkhub', skillId: 'skill-admin', versionId: 'ver-admin-2', fingerprint: adminV2.fingerprint },
+      scope: { kind: 'user' },
+      conflict: 'replace-owned',
+    })).state).toBe('installed')
+    expect((await ctx.skills.get('self-improvement'))?.content).toContain('Admin v2')
+  })
 })
