@@ -63,18 +63,28 @@ async function verifyLinuxInstallers(source, product, env, variant) {
       .map(name => join(extracted, 'opt', name))
       .filter(path => existsSync(join(path, product.artifactPrefix)) && existsSync(join(path, 'resources/app.asar')))
     if (applications.length !== 1) throw new Error('TP Cowork: DEB must contain exactly one application')
+    if (!existsSync(join(applications[0], 'resources/icon.png'))) {
+      throw new Error(`${product.productName}: DEB lacks the packaged runtime window/tray icon`)
+    }
     if (variant !== 'full') {
-      const menuDirectory = join(extracted, 'usr/share/applications')
-      const entries = await Promise.all((await readdir(menuDirectory)).filter(name => name.endsWith('.desktop'))
-        .map(name => readFile(join(menuDirectory, name), 'utf8')))
-      const entry = entries.find(text => text.includes(`Name=${product.displayName ?? product.productName}\n`))
-      const command = entry?.match(/^Exec=(?:"([^"]+)"|(\S+))/mu)
+      const desktopEntryPath = join(extracted, 'usr/share/applications', `${product.artifactPrefix}.desktop`)
+      if (!existsSync(desktopEntryPath)) {
+        throw new Error(`${product.productName}: DEB lacks /usr/share/applications/${product.artifactPrefix}.desktop`)
+      }
+      const entry = await readFile(desktopEntryPath, 'utf8')
+      if (!entry.includes(`Name=${product.displayName ?? product.productName}\n`)) {
+        throw new Error(`${product.productName}: desktop menu has unexpected Name`)
+      }
+      const command = entry.match(/^Exec=(?:"([^"]+)"|(\S+))/mu)
       const executable = command?.[1] ?? command?.[2]
       const expected = `/opt/${basename(applications[0])}/${product.artifactPrefix}`
       if (executable !== expected && executable !== product.artifactPrefix) {
         throw new Error(`${product.productName}: desktop menu does not point to ${expected}`)
       }
       if (!entry.includes(`\nIcon=${product.artifactPrefix}\n`)) throw new Error(`${product.productName}: desktop menu has no product icon`)
+      if (!entry.includes(`\nStartupWMClass=${product.artifactPrefix}\n`)) {
+        throw new Error(`${product.productName}: desktop menu StartupWMClass must match ${product.artifactPrefix}`)
+      }
       for (const size of [48, 128, 256]) {
         if (!existsSync(join(extracted, `usr/share/icons/hicolor/${size}x${size}/apps/${product.artifactPrefix}.png`))) {
           throw new Error(`${product.productName}: DEB lacks the ${size}px menu icon`)
