@@ -93,3 +93,31 @@ it('renders the reference About TP CoWork card with dynamic product version, App
   fireEvent.keyDown(enDialog, { key: 'Enter' })
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'About TP CoWork' })).toBeNull())
 })
+
+it('shows 需求许愿池 in the Chinese help menu and feature request dialog title', async () => {
+  const HelpMenu = createHelpMenu(React, createPortal, primitives, 'data:image/png;base64,AA==', 'frame', {
+    FloatingToastStack: () => null,
+    successDuration: 3500,
+  }, productVersion)
+  const snapshot = { status: 'signed_in', phase: 'idle', user: { id: 'u1' } }
+  const account = {
+    subscribe: () => () => {},
+    getSnapshot: () => snapshot,
+  }
+
+  render(React.createElement(HelpMenu, {
+    t: translator(zh.ui),
+    submitFeedback: vi.fn(),
+    attachFeedbackIssue: vi.fn(),
+    listFeedbackIssues: vi.fn(),
+    account,
+    desktop: {},
+    workspace: false,
+  }))
+
+  fireEvent.click(screen.getByRole('button', { name: '帮助' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: '需求许愿池' }))
+
+  const dialog = await screen.findByRole('dialog', { name: '需求许愿池' })
+  expect(within(dialog).getByRole('button', { name: '提交需求' })).toBeTruthy()
+})
