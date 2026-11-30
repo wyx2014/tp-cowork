@@ -46,7 +46,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
   const TaskDock = createTaskDock(React, ReactDOM.createPortal);
   const SettingsLauncher = createSettingsLauncher(React, primitives);
   const LoginGate = createLoginGate(React, primitives, brandIcon);
-  const FirstRunGuide = createFirstRunGuide(React, primitives, appVersion);
+  const FirstRunGuide = createFirstRunGuide(React, primitives, appVersion, brandIcon);
   const SettingsSidebarChrome = createSettingsSidebarChrome(React, ReactDOM, primitives, SettingsLauncher, classes.settings);
   const generalPreferences = createGeneralPreferences();
   const ShortcutSettings = createShortcutSettings(React, primitives);
@@ -79,27 +79,20 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
       ctx.effect(() => ctx.theme.overrideTokens(id, tokens), 'tpcowork: theme overrides');
       ctx.effect(() => ctx.locale.register('tpcowork', locales), 'tpcowork: localized labels');
       installGeneralSettings(ctx, React, primitives, generalPreferences);
-      // DSH Desktop's first-run setup wizard, with TP Cowork's choices: language, theme and 界面字号. It shows once per
-      // device and can be reopened from General settings.
+      // First-run setup wizard: language, theme, 界面字号, and chat work process. Shows once per device and can be
+      // reopened from General settings.
       const guide = createFirstRunGuideState();
-      // DSH's onboarding choices over the same stores it writes: 代码与开发 shows the detailed usage readout,
-      // 办公与创作 keeps it compact; Developer mode stays off, and the work process is the chat transcript view.
       const chatForm = ctx.configForms.get('ui-chat');
       let workSnapshot;
       const readWork = () => {
-        const { user, value } = chatForm.getSnapshot();
-        // The native chat default is detailed. Keep Office selected until the user expresses a preference.
-        const purpose = user?.performanceUsage === 'detailed' ? 'development' : 'office';
+        const { value } = chatForm.getSnapshot();
         const process = value?.transcriptView ?? 'detailed';
-        if (workSnapshot?.purpose !== purpose || workSnapshot.process !== process) workSnapshot = { purpose, process };
+        if (workSnapshot?.process !== process) workSnapshot = { process };
         return workSnapshot;
       };
       const guideWork = {
         subscribe: listener => chatForm.subscribe(listener),
         get: readWork,
-        choosePurpose: purpose => {
-          void chatForm.set('performanceUsage', purpose === 'development' ? 'detailed' : 'compact');
-        },
         chooseProcess: mode => { void chatForm.set('transcriptView', mode); },
       };
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
