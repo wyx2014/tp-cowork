@@ -8,7 +8,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildMoreBranch, isSleepAllowedAction, readMenuItems } from './tree.ts';
+import { buildMoreBranch, closePetMenuLeaf, isSleepAllowedAction, readMenuItems } from './tree.ts';
 
 describe('isSleepAllowedAction —— 睡着时仍然放行的动作', () => {
   test('睡觉 / 起来 / 维护类 / 第三方菜单项放行', () => {
@@ -23,6 +23,12 @@ describe('isSleepAllowedAction —— 睡着时仍然放行的动作', () => {
     }
     // 点播动画的叶子只有 anim、没有 action
     assert.equal(isSleepAllowedAction(undefined), false);
+  });
+
+  test('关闭桌宠项使用 set-display(none) 且在睡着时放行', () => {
+    const leaf = closePetMenuLeaf();
+    assert.deepEqual(leaf, { label: '关闭桌宠', action: 'set-display', display: 'none' });
+    assert.equal(isSleepAllowedAction(leaf.action), true);
   });
 });
 

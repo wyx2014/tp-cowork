@@ -8,7 +8,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createMenuActions, type MenuActionDeps } from './menu-actions.ts';
-import type { MenuLeaf } from '../../shared/menu.ts';
+import { closePetMenuLeaf, type MenuLeaf } from '../../shared/menu.ts';
 import type { Animations } from '../../shared/types.ts';
 
 const animations = {
@@ -159,6 +159,27 @@ describe('createMenuActions —— 宿主请求', () => {
     assert.equal(captured.urls.length, 1, '一次点击只该发一次请求');
     const url = captured.urls[0] ?? '';
     assert.match(url, /\/environment\?pet=pet-1&surface=any&fresh=1$/, '必须强制刷新：' + url);
+  });
+
+  test('关闭桌宠：POST /pet-display 写 display=none，并将返回配置交给 applyMerged（睡着时同样生效）', async () => {
+    const requests: { url: string; method?: string; body?: string }[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      requests.push({ url: String(input), method: init?.method, body: String(init?.body ?? '') });
+      return new Response(JSON.stringify({ main: { pets: [{ id: 'pet-1', display: 'none' }] } }), { status: 200 });
+    }) as typeof globalThis.fetch;
+    const { actions, calls } = harness({ sleeping: () => true, say: () => calls.push('say') });
+    try {
+      actions.run(closePetMenuLeaf());
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      globalThis.fetch = original;
+    }
+    assert.equal(requests.length, 1);
+    assert.match(requests[0]!.url, /\/pet-display$/);
+    assert.equal(requests[0]!.method, 'POST');
+    assert.deepEqual(JSON.parse(requests[0]!.body!), { id: 'pet-1', display: 'none' });
+    assert.deepEqual(calls, ['applyMerged']);
   });
 });
 

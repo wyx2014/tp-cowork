@@ -40,6 +40,13 @@ export const displayMenuBranch = (): MenuBranch => ({
   })),
 });
 
+/** 「关闭桌宠」一级菜单项：把这只宠物的 display 设为 none，两端复用 set-display 动作，睡着时同样放行。 */
+export const closePetMenuLeaf = (): MenuLeaf => ({
+  label: '关闭桌宠',
+  action: 'set-display',
+  display: 'none',
+});
+
 /** 第三方菜单项统一收在这个一级菜单下（宿主自己的菜单项不进这里）。 */
 export const MORE_MENU_LABEL = '更多';
 

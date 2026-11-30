@@ -21,6 +21,7 @@ import { registerPetChatHandle } from './registry.ts';
 import {
   buildMenuTree,
   buildMoreBranch,
+  closePetMenuLeaf,
   displayMenuBranch,
   mountContextMenu,
   type MenuNode,
@@ -349,6 +350,7 @@ export function createCardEntry(rt: CardEntryRuntime) {
         ...buildMenuTree(cfgRef.current.animations, cfgRef.current.assetRoot === 'main'),
         ...tail,
         ...(more ? [more] : []),
+        closePetMenuLeaf(),
       ];
       if (!tree.length) return;
       e.preventDefault();
