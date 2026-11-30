@@ -901,7 +901,7 @@ html[data-windows-titlebar] .tpcowork-guide { top:var(--dsh-frame-chrome-top, 0p
   .tpcowork-guide-page { grid-template-columns:minmax(0, 1fr); grid-template-areas:"copy" "options" "actions"; row-gap:26px; max-width:500px; }
   .tpcowork-guide-actions { margin-top:0; }
 }
-/* ZCode's Zai Light / Zai Dark welcome surface, with one TP CoWork account action. */
+/* ZCode's Zai Light / Zai Dark welcome surface, with one TP Cowork account action. */
 body[data-tpcowork-ui] .tpcowork-login-modal {
   position: fixed;
   inset: 0;

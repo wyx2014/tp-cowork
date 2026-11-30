@@ -21,7 +21,7 @@ TP Cowork (`wyx2014/tp-cowork`) is a desktop office assistant built as external 
   kylin-linux.yml              Ubuntu 22.04 x64 DEB build (standard/basic/full), GUI smoke, prerelease
 branding/                      Source PNG icons (icon.png, icon-macos.png) for desktop-branding.mjs
 desktop-product.json           Windows / Linux full bundle manifest (12 bundles, appId com.tparuyi.tpcowork.dsh)
-desktop-product.linux.json     Linux standard bundle manifest (12 bundles, displayName "TP CoWork")
+desktop-product.linux.json     Linux standard bundle manifest (12 bundles, displayName "TP Cowork")
 desktop-product.linux-basic.json  Linux basic manifest (0 bundles, Harness defaults only)
 docs/                          Product and CI guides (login, navigation, suggestions, skill API relay, packaging)
 plugins/                       External Cordis plugins (@tpcowork/dsh-* plus locally maintained dsh-pet)
