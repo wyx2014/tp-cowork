@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mkdir, readFile, writeFile, symlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { chmod, mkdir, readFile, writeFile, symlink } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { skillsFixture } from './skills-fixture.ts'
 import { fingerprint, readTree, sha256, validateFiles } from '../src/host/installer/files.ts'
 import { ownerPeer } from '../../../../deepseek-harness/packages/api/gateway/tests/peer.ts'
+const { zipSync } = createRequire(resolve(import.meta.dirname, '../../../../deepseek-harness/package.json'))('fflate') as {
+  zipSync(files: Record<string, Uint8Array>): Uint8Array
+}
 const text = (body: string) => `---\nname: sample\ndescription: A sample\n---\n${body}\n`
 async function draft(home: string, body = 'first') {
   const path = join(home, 'draft')
@@ -394,6 +398,72 @@ describe('unified installer', () => {
           await expect(readFile(join(userRoot, targetPath))).rejects.toMatchObject({ code: 'ENOENT' })
         }
       } finally { spy.mockRestore() }
+    }
+  })
+
+  it('classifies modified checksummed installs as user-modified, allows replace-user, propagates OS errors, and still rejects corrupt incoming sources', async () => {
+    const { installer, userRoot, home } = await skillsFixture({ separateUserRoot: true })
+    const entryV1 = text('checked v1')
+    const validMeta = JSON.stringify({ requiredFiles: ['SKILL.md'], checksums: { 'SKILL.md': sha256(entryV1) } })
+
+    // 1. Incoming sources (local folder, ZIP archive, and bundled tree) still strictly enforce toolbox.json checksums.
+    const corruptLocal = join(home, 'corrupt-local')
+    await mkdir(corruptLocal, { recursive: true })
+    await writeFile(join(corruptLocal, 'SKILL.md'), text('tampered content'))
+    await writeFile(join(corruptLocal, 'toolbox.json'), validMeta)
+    await expect(installer.prepareLocalImport({ path: corruptLocal })).rejects.toMatchObject({ code: 'skills/resource-hash' })
+
+    const corruptZip = zipSync({ 'SKILL.md': Buffer.from(text('tampered zip')), 'toolbox.json': Buffer.from(validMeta) })
+    await expect(installer.prepareArchive({ contentBase64: Buffer.from(corruptZip).toString('base64') })).rejects.toMatchObject({ code: 'skills/resource-hash' })
+
+    const bundledTampered = await skillsFixture({ separateUserRoot: true })
+    const tamperedBundled = join(bundledTampered.home, 'bad-bundled')
+    await mkdir(join(tamperedBundled, 'sample'), { recursive: true })
+    await writeFile(join(tamperedBundled, 'sample/SKILL.md'), text('tampered bundled'))
+    await writeFile(join(tamperedBundled, 'sample/toolbox.json'), validMeta)
+    ;(bundledTampered.installer.options as { bundledRoot: string }).bundledRoot = tamperedBundled
+    expect((await bundledTampered.installer.install({
+      requestId: 'tampered-bundled',
+      source: { kind: 'bundled', resourceId: 'sample' },
+      scope: { kind: 'user' },
+      conflict: 'replace-owned',
+    }))).toMatchObject({ state: 'failed', error: { code: 'skills/resource-hash' } })
+
+    // 2. Installed skill with toolbox.json checksums modified on disk -> owned() & replace-owned return skills/user-modified, while replace-user succeeds.
+    const cleanSource = join(home, 'clean-checked')
+    await mkdir(cleanSource, { recursive: true })
+    await writeFile(join(cleanSource, 'SKILL.md'), entryV1)
+    await writeFile(join(cleanSource, 'toolbox.json'), validMeta)
+    const preparedV1 = await installer.prepareLocalImport({ path: cleanSource })
+    expect((await installer.install({ requestId: 'checked-v1', source: { kind: 'local', importId: preparedV1.importId }, scope: { kind: 'user' }, conflict: 'reject' })).state).toBe('installed')
+
+    const installedTarget = join(userRoot, 'sample')
+    await writeFile(join(installedTarget, 'SKILL.md'), entryV1.replace(/\n/g, '\r\n'))
+    await expect(installer.owned(installedTarget)).rejects.toMatchObject({ code: 'skills/user-modified' })
+
+    const preparedV2 = await installer.prepareSkill({ content: text('checked v2') })
+    expect((await installer.install({ requestId: 'checked-v2-owned', source: { kind: 'local', importId: preparedV2.importId }, scope: { kind: 'user' }, conflict: 'replace-owned' })))
+      .toMatchObject({ state: 'failed', error: { code: 'skills/user-modified' } })
+    expect((await installer.install({ requestId: 'checked-v2-user', source: { kind: 'local', importId: preparedV2.importId }, scope: { kind: 'user' }, conflict: 'replace-user' })).state).toBe('installed')
+    expect(await readFile(join(installedTarget, 'SKILL.md'), 'utf8')).toContain('checked v2')
+
+    // 3. Structural change inside installed directory (e.g. user adds a symlink) conservatively maps to skills/user-modified.
+    const external = join(home, 'outside.txt')
+    await writeFile(external, 'external')
+    await symlink(external, join(installedTarget, 'user-link.txt'))
+    await expect(installer.owned(installedTarget)).rejects.toMatchObject({ code: 'skills/user-modified' })
+
+    // 4. Real OS permission errors inside installed directory propagate unchanged (never masked as user-modified).
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const preparedV3 = await installer.prepareSkill({ content: text('checked v3') })
+      expect((await installer.install({ requestId: 'checked-v3-user', source: { kind: 'local', importId: preparedV3.importId }, scope: { kind: 'user' }, conflict: 'replace-user' })).state).toBe('installed')
+      const skillFile = join(installedTarget, 'SKILL.md')
+      await chmod(skillFile, 0o000)
+      try {
+        await expect(installer.owned(installedTarget)).rejects.toMatchObject({ code: 'EACCES' })
+      } finally {
+        await chmod(skillFile, 0o600)
+      }
     }
   })
 })

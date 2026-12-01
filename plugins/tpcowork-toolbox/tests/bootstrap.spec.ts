@@ -17,7 +17,7 @@ import Prompt from '@deepseek-ai/dsh-system-prompt'
 import * as toolbox from '../src/host.ts'
 import { skillId } from '../src/host/installer/index.ts'
 import { requireInstaller } from '../src/host/skills/index.ts'
-import { markerName } from '../src/host/installer/files.ts'
+import { markerName, sha256 } from '../src/host/installer/files.ts'
 import { defaultMcpDefinitions } from '../src/host/mcp/defaults.ts'
 
 async function fixture(initial: object = {}) {
@@ -44,15 +44,17 @@ async function fixture(initial: object = {}) {
   writeFileSync(join(dir, 'cordis.yml'), '[]\n')
   const profile: ProfileContext = { name: 'test', startedBundles: ['test-bundle'], dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: join(home, 'package.json'), cwd: home, home, overlays: [], telemetryDisabledEnv: undefined }
   const contexts: Context[] = []
-  const start = async () => {
+  const start = async (setup?: (ctx: Context) => void) => {
     const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), ctx => {
       ctx.provide('profileContext', profile)
       Object.assign(ctx.loader.builtins, { editor: Editor, settings: Settings, typert: Typert, remoteAccess: RemoteAccess, gateway: Gateway, skills: Skills, tools: Tools, prompt: Prompt, toolbox,
         credentials: { apply(inner: Context) { inner.provide('credentials', {
           describe: async () => ({ configured: false, writable: false }), readRecord: async () => undefined,
           describeRecord: async () => ({ configured: false, writable: false }),
+          resolve: async () => undefined,
         } as never) } },
       })
+      setup?.(ctx)
     })
     contexts.push(ctx)
     await vi.waitFor(async () => {
@@ -189,3 +191,97 @@ it('keeps management available with a missing release directory and initializes 
   expect(results.every(result => result.initialization.state === 'ready')).toBe(true)
   expect((await ctx.skills.get('sample'))?.content).toContain('restored')
 })
+
+it('preserves user-modified bundled and retired skills carrying toolbox.json checksums without failing initialization or inventory', async () => {
+  const { start, home, dir } = await fixture()
+  const writeCheckedSkill = async (name: string, body: string, extra?: Record<string, string>) => {
+    const folder = join(home, 'release', name)
+    await mkdir(folder, { recursive: true })
+    const entry = `---\nname: ${name}\ndescription: Bundled ${name}\n---\n${body}\n`
+    await writeFile(join(folder, 'SKILL.md'), entry)
+    const checksums: Record<string, string> = { 'SKILL.md': sha256(entry) }
+    const requiredFiles = ['SKILL.md']
+    for (const [rel, content] of Object.entries(extra ?? {})) {
+      const target = join(folder, rel)
+      await mkdir(join(target, '..'), { recursive: true })
+      await writeFile(target, content)
+      checksums[rel] = sha256(content)
+      requiredFiles.push(rel)
+    }
+    await writeFile(join(folder, 'toolbox.json'), JSON.stringify({ requiredFiles, checksums, tools: [], pythonModules: [], limitations: [] }, null, 2))
+  }
+  await writeCheckedSkill('call', 'v1 call instructions')
+  await writeCheckedSkill('call-crlf', 'v1 line one\nv1 line two')
+  await writeCheckedSkill('office-pdf', 'v1 pdf instructions', { 'scripts/create.mjs': 'export const version = 1\n' })
+
+  const initial = await start()
+  expect((await initial.toolbox.describe()).initialization).toEqual({ state: 'ready', issues: [] })
+
+  // Seed a retired skill with toolbox.json checksums so upgrade cleanup exercises owned().
+  await writeCheckedSkill('xlsx', 'v1 legacy spreadsheet')
+  const seeded = await requireInstaller(initial).install({ requestId: 'seed-xlsx', source: { kind: 'bundled', resourceId: 'xlsx' }, scope: { kind: 'user' }, conflict: 'reject' })
+  expect(seeded.state).toBe('installed')
+  await initial.fiber.dispose()
+
+  // Simulate local edits on disk: content edit, pure LF->CRLF save, multi-file script edit, and retired skill edit.
+  await writeFile(join(dir, 'skills/call/SKILL.md'), '---\nname: call\ndescription: Bundled call\n---\nuser edited call\n')
+  const crlfOrig = await readFile(join(dir, 'skills/call-crlf/SKILL.md'), 'utf8')
+  await writeFile(join(dir, 'skills/call-crlf/SKILL.md'), crlfOrig.replace(/\n/g, '\r\n'))
+  await writeFile(join(dir, 'skills/office-pdf/scripts/create.mjs'), 'export const version = "custom"\n')
+  await writeFile(join(dir, 'skills/xlsx/SKILL.md'), '---\nname: xlsx\ndescription: Bundled xlsx\n---\nuser custom xlsx\n')
+
+  // Release updates all three bundled skills.
+  await writeCheckedSkill('call', 'v2 call instructions')
+  await writeCheckedSkill('call-crlf', 'v2 line one\nv2 line two')
+  await writeCheckedSkill('office-pdf', 'v2 pdf instructions', { 'scripts/create.mjs': 'export const version = 2\n' })
+
+  const upgraded = await start()
+  expect((await upgraded.toolbox.describe()).initialization).toEqual({ state: 'ready', issues: [] })
+  expect(await readFile(join(dir, 'skills/call/SKILL.md'), 'utf8')).toContain('user edited call')
+  expect(await readFile(join(dir, 'skills/call-crlf/SKILL.md'), 'utf8')).toContain('\r\n')
+  expect(await readFile(join(dir, 'skills/office-pdf/scripts/create.mjs'), 'utf8')).toContain('custom')
+  expect(await readFile(join(dir, 'skills/xlsx/SKILL.md'), 'utf8')).toContain('user custom xlsx')
+
+  const inventory = await upgraded.toolboxSkills.inventory({})
+  for (const name of ['call', 'call-crlf', 'office-pdf']) {
+    const item = inventory.items.find(entry => entry.name === name)
+    expect(item, name).toMatchObject({ origin: 'bundled', managed: false })
+    expect(item?.resources, name).toContain('SKILL.md')
+    expect(item?.readiness.reasons.some(reason => reason.code === 'invalid-resources'), name).toBe(false)
+  }
+
+  // Re-running initialization remains ready and keeps user copies intact.
+  expect((await upgraded.toolbox.retryInitialization()).initialization).toEqual({ state: 'ready', issues: [] })
+}, 30000)
+
+it('coalesces repeated incomplete-inventory failures into one resources issue with a diagnostic warning and recovers on retry', async () => {
+  const { start } = await fixture()
+  let complete = false
+  const warnings: string[] = []
+  const ctx = await start(root => {
+    const warn = root.logger.warn.bind(root.logger)
+    vi.spyOn(root.logger, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+      return warn(...args as [string])
+    })
+    root.inject(['skills'], inner => {
+      inner.skills.registerProvider(() => ({
+        name: 'flaky-provider',
+        list: async () => ({ candidates: [], complete }),
+        get: async () => undefined,
+      }))
+    })
+  })
+  const failed = (await ctx.toolbox.describe()).initialization
+  expect(failed).toEqual({
+    state: 'failed',
+    issues: [{ kind: 'resources', resourceId: 'bundled-skills', code: 'skills/incomplete-inventory' }],
+  })
+  expect(warnings.some(line => line.includes('incomplete skill inventory') && line.includes('3 skill(s)'))).toBe(true)
+
+  complete = true
+  const recovered = await ctx.toolbox.retryInitialization()
+  expect(recovered.initialization).toEqual({ state: 'ready', issues: [] })
+  expect((await ctx.skills.get('sample'))?.content).toContain('v1')
+  expect((await ctx.skills.get('override'))?.content).toContain('v1')
+}, 30000)

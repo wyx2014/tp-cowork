@@ -68,7 +68,8 @@ export function validateFiles(files: readonly SkillFile[], maxBytes: number, max
     for (const [path, hash] of Object.entries(meta.checksums ?? {})) if (files.find(file => file.path === safeResource(path))?.sha256 !== hash) throw new SkillError('skills/resource-hash')
   }
 }
-export async function readTree(root: string, maxBytes: number, maxFiles: number, owned = false): Promise<SkillFile[]> {
+/** Read an on-disk skill tree without following links or enforcing package-import checksums. */
+export async function collectTree(root: string, maxBytes: number, maxFiles: number, owned = false): Promise<SkillFile[]> {
   if ((await lstat(root)).isSymbolicLink()) throw new SkillError('skills/symlink')
   const files: SkillFile[] = []
   let total = 0
@@ -89,6 +90,10 @@ export async function readTree(root: string, maxBytes: number, maxFiles: number,
     }
   }
   await walk(root, '')
+  return files
+}
+export async function readTree(root: string, maxBytes: number, maxFiles: number, owned = false): Promise<SkillFile[]> {
+  const files = await collectTree(root, maxBytes, maxFiles, owned)
   validateFiles(files, maxBytes, maxFiles)
   return files
 }

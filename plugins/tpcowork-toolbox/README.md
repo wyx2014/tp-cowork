@@ -15,7 +15,7 @@ npm run test:artifact
 
 构建使用 `../../deepseek-harness` 已安装的 TypeScript、esbuild、React 和 DSH 声明，不修改该工作区或自动化插件。Host 产物为 `lib/host.js`，浏览器 ModuleLoader 入口为 `lib/client.js`，类型入口为 `lib/types/`。依赖版本与当前 DSH `0.2.1-alpha.2` 对齐。
 
-默认资源初始化按技能隔离失败，MCP、专家团队及技能商店按各自依赖启动。`toolbox/describe` 返回 `initialization` 状态和失败资源标识、安全错误码；工具箱显示具体失败项，可通过「重试初始化」调用 `toolbox/retryInitialization`，普通刷新只重新读取状态。重试合并并发请求，停止时取消并等待初始化；只记录成功安装或明确保留的默认版本，保留用户删除、禁用及修改。安装目录访问错误保留 OS 错误码，不返回原始路径或凭据。
+默认资源初始化按技能隔离失败，MCP、专家团队及技能商店按各自依赖启动。`toolbox/describe` 返回 `initialization` 状态和失败资源标识、安全错误码；工具箱显示具体失败项，可通过「重试初始化」调用 `toolbox/retryInitialization`，普通刷新只重新读取状态。重试合并并发请求，停止时取消并等待初始化；只记录成功安装或明确保留的默认版本，保留用户删除、禁用及修改（包括对含 `toolbox.json` `checksums` 的已安装内置技能所做的本地编辑，不误报 `skills/resource-hash`）。若技能来源目录读取不完整（`skills/incomplete-inventory`），内置技能初始化会去重合并为单条 `resources/bundled-skills` 失败提示并在 Host 日志记录待查目录。安装目录访问错误保留 OS 错误码，不返回原始路径或凭据。
 
 内置技能由 `resources/skills/` 随包交付。已移除 `office-documents`、`xlsx`、`portfolio-analysis`、`corporate-ppt`、`docx`、`pdf`、`writing-plans`、`write-article`、`weekly-report`、`long-goal`、`memory`、`my`、`weather`、`cron` 和 `create-skill`；升级只清理未经用户修改的产品副本，保留用户自建或编辑的同名技能。技能编写统一使用 `skill-creator`（技能创建与优化），不再提供重复的内置入口。
 
