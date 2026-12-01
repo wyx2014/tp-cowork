@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createRequire } from 'node:module'
-import { chmod, mkdir, readFile, writeFile, symlink } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, writeFile, symlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { skillsFixture } from './skills-fixture.ts'
 import { fingerprint, readTree, sha256, validateFiles } from '../src/host/installer/files.ts'
@@ -465,5 +465,30 @@ describe('unified installer', () => {
         await chmod(skillFile, 0o600)
       }
     }
+  })
+
+  it('validates all bundled resources/skills/*/toolbox.json manifests and checksums match disk', async () => {
+    const bundledRoot = resolve(import.meta.dirname, '../resources/skills')
+    const entries = (await readdir(bundledRoot, { withFileTypes: true }))
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name)
+      .sort()
+    expect(entries.length).toBeGreaterThan(0)
+    let manifestsChecked = 0
+    for (const id of entries) {
+      const folder = join(bundledRoot, id)
+      const files = await readTree(folder, 16 * 1024 * 1024, 512)
+      const byPath = new Map(files.map(file => [file.path, file]))
+      expect(byPath.has('SKILL.md'), `${id} must contain SKILL.md`).toBe(true)
+      const manifest = byPath.get('toolbox.json')
+      if (!manifest) continue
+      manifestsChecked += 1
+      const meta = JSON.parse(Buffer.from(manifest.bytes).toString('utf8')) as { checksums?: Record<string, string> }
+      for (const [rel, expected] of Object.entries(meta.checksums ?? {})) {
+        const bytes = await readFile(join(folder, rel))
+        expect(sha256(bytes), `${id}/${rel} checksum must match toolbox.json`).toBe(expected)
+      }
+    }
+    expect(manifestsChecked).toBe(entries.length)
   })
 })
