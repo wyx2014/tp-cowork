@@ -40,12 +40,20 @@ const retiredSkills = ['office-documents', 'xlsx', 'portfolio-analysis', 'corpor
 /** Failures are contained per resource; only successful or preserved defaults get release hashes. */
 export async function initializeDefaults(ctx: Context, config: Config, signal: AbortSignal): Promise<InitializationIssue[]> {
   const issues: InitializationIssue[] = []
+  const incompleteInventorySkills: string[] = []
+  const recordIssue = (kind: InitializationIssue['kind'], resourceId: string, code: string) => {
+    if (kind === 'skill' && code === 'skills/incomplete-inventory') {
+      incompleteInventorySkills.push(resourceId)
+      return
+    }
+    issues.push({ kind, resourceId, code })
+  }
   const attempt = async (kind: InitializationIssue['kind'], resourceId: string, work: () => Promise<void>) => {
     signal.throwIfAborted()
     try { await work() }
     catch (error) {
       signal.throwIfAborted()
-      issues.push({ kind, resourceId, code: initializationCode(error) })
+      recordIssue(kind, resourceId, initializationCode(error))
     }
   }
   const installer = requireInstaller(ctx)
@@ -86,7 +94,7 @@ export async function initializeDefaults(ctx: Context, config: Config, signal: A
         try {
           const result = await installer.install({ requestId, source: { kind: 'bundled', resourceId: id }, scope: { kind: 'user' }, conflict: 'replace-owned' })
           if (result.state !== 'installed' && result.state !== 'unchanged' && !preservedSkillErrors.has(result.error?.code ?? '')) {
-            issues.push({ kind: 'skill', resourceId: id, code: result.error?.code ?? 'skills/installation-failed' })
+            recordIssue('skill', id, result.error?.code ?? 'skills/installation-failed')
             return
           }
           skillVersions[id] = hash
@@ -94,6 +102,15 @@ export async function initializeDefaults(ctx: Context, config: Config, signal: A
       })
     }
   })
+  if (incompleteInventorySkills.length > 0) {
+    issues.push({ kind: 'resources', resourceId: 'bundled-skills', code: 'skills/incomplete-inventory' })
+    const sample = incompleteInventorySkills.slice(0, 5).join(', ')
+    const suffix = incompleteInventorySkills.length > 5 ? ', …' : ''
+    const roots = [...new Set([installer.options.userRoot, installer.options.root].filter(Boolean))].join(', ')
+    ctx.logger.warn(
+      `tpcowork-toolbox: default skill initialization skipped ${incompleteInventorySkills.length} skill(s) due to incomplete skill inventory (${sample}${suffix}); check directory permissions and file-watch limits for: ${roots}`,
+    )
+  }
   await attempt('settings', 'skills', async () => {
     if (JSON.stringify(skillVersions) === JSON.stringify(config.defaults.skills.get())) return
     const descriptor = ctx.settings.describe().find(row => row.ns === config.settingsEntry)

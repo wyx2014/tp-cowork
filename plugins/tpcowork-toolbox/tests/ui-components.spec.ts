@@ -575,3 +575,39 @@ it('shows failed default resources and offers one explicit initialization retry'
   view.rerender(React.createElement(InitializationNotice, { value: { state: 'ready', issues: [] }, retry, t }))
   expect(screen.queryByRole('alert')).toBeNull()
 })
+
+it('renders specific zh/en copy for resource-hash and consolidated incomplete-inventory notices and maps all resource validation codes', async () => {
+  const { InitializationNotice } = await import('../src/ui/InitializationNotice.tsx')
+  const { operationFailure } = await import('../src/ui/shared.tsx')
+  const { zh, en } = await import('../src/ui/locales.ts')
+  const tZh = (key: keyof typeof zh, params?: Record<string, unknown>) => zh[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
+
+  expect(operationFailure({ code: 'skills/resource-hash' })).toBe('skillResourceHash')
+  expect(operationFailure({ code: 'skills/package-hash' })).toBe('skillPackageHash')
+  expect(operationFailure({ code: 'skills/symlink' })).toBe('skillSymlink')
+  expect(operationFailure({ code: 'skills/special-file' })).toBe('skillSpecialFile')
+  expect(operationFailure({ code: 'skills/resource-conflict' })).toBe('skillResourceConflict')
+  expect(operationFailure({ code: 'skills/unsafe-resource-path' })).toBe('skillUnsafeResourcePath')
+
+  const retry = vi.fn(async () => {})
+  const hashValue = { state: 'failed' as const, issues: [{ kind: 'skill' as const, resourceId: 'call', code: 'skills/resource-hash' }] }
+  const view = render(React.createElement(InitializationNotice, { value: hashValue, retry, t: tZh }))
+  const zhAlert = screen.getByRole('alert').textContent ?? ''
+  expect(zhAlert).toContain('call')
+  expect(zhAlert).toContain(zh.skillResourceHash)
+  expect(zhAlert).not.toContain(zh.failed)
+
+  view.rerender(React.createElement(InitializationNotice, { value: hashValue, retry, t }))
+  const enAlert = screen.getByRole('alert').textContent ?? ''
+  expect(enAlert).toContain(en.skillResourceHash)
+  expect(enAlert).not.toContain(en.failed)
+
+  const inventoryValue = { state: 'failed' as const, issues: [{ kind: 'resources' as const, resourceId: 'bundled-skills', code: 'skills/incomplete-inventory' }] }
+  view.rerender(React.createElement(InitializationNotice, { value: inventoryValue, retry, t: tZh }))
+  expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  expect(screen.getByRole('alert').textContent).toContain(`${zh.initializationResources}: bundled-skills — ${zh.initializationInventory}`)
+
+  view.rerender(React.createElement(InitializationNotice, { value: inventoryValue, retry, t }))
+  expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  expect(screen.getByRole('alert').textContent).toContain(`${en.initializationResources}: bundled-skills — ${en.initializationInventory}`)
+})
