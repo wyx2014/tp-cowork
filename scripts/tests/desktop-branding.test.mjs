@@ -152,10 +152,10 @@ test('brands the welcome flow, native menus, developer application and browser b
   assert.equal(JSON.parse(await readFile(join(harness, 'apps/desktop/package.json'), 'utf8')).productName, 'TP Cowork Linux')
   assert.match(await readFile(join(harness, 'apps/desktop/src/main.ts'), 'utf8'), /process\.env\.DSH_HOME = join\(app\.getPath\('userData'\), 'harness'\)/u)
   // Visible text uses the display name; the package keeps productName, which names the data folder.
-  assert.match(await readFile(join(harness, 'apps/web/index.html'), 'utf8'), /<title>TP CoWork<\/title>/u)
+  assert.match(await readFile(join(harness, 'apps/web/index.html'), 'utf8'), /<title>TP Cowork<\/title>/u)
   const linuxLocale = await readFile(join(harness, 'apps/desktop/src/locale.ts'), 'utf8')
-  assert.match(linuxLocale, /openApplication: 'Open TP CoWork'/u)
-  assert.match(linuxLocale, /quitApplication: '退出 TP CoWork'/u)
+  assert.match(linuxLocale, /openApplication: 'Open TP Cowork'/u)
+  assert.match(linuxLocale, /quitApplication: '退出 TP Cowork'/u)
   assert.doesNotMatch(linuxLocale, /TP Cowork Linux/u)
   assert.match(await readFile(join(harness, 'apps/desktop/scripts/electron-builder-config.mjs'), 'utf8'), /DSH_DESKTOP_PRODUCT_NAME \?\? 'TP Cowork Linux'/u)
   const linuxFirst = await Promise.all(files.map(file => readFile(join(harness, file))))

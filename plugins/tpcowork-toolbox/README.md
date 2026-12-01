@@ -21,7 +21,7 @@ npm run test:artifact
 
 `call` 在“工具箱 → 技能 → 办公电话 → 设置电话”选择 Cisco 或 Yealink。新配置默认 Cisco，已有 Yealink 配置沿用当前类型。切换到 Cisco 后，已保存的 Yealink 配置可在切回时恢复。Cisco 支持直接拨打 `1121xxxx` 分机，或按姓名、邮箱查到唯一分机后拨打。只有 Yealink 支持挂断。
 
-Cisco 在 Host 内使用当前 TP CoWork 账号会话请求查号和拨号 MCP。用户只需登录 TP CoWork，设置页仅保存电话类型。构建时读取本插件目录中被 Git 忽略的 `cisco-call.local.json`（`ciscoQueryUrl`、`ciscoDialUrl`），或通过环境变量 `TPCOWORK_CISCO_QUERY_URL`、`TPCOWORK_CISCO_DIAL_URL`（GitHub Actions 使用同名 Repository Secrets）写入随插件打包的 `lib/cisco-call.local.json`（仅 Host 读取，不进入前端或 Git）；运行时仍可通过工具箱 `skills.ciscoQueryUrl`、`skills.ciscoDialUrl` 或同名环境变量覆盖（配置优先）。两项均须指向受信任的 HTTPS 或内网私网 HTTP MCP 入口。如果代理需要 URL 查询参数，随部署地址提供。缺少地址或地址无效时技能报告配置问题。账号切换或登出会取消正在等待的请求，拨号请求超时后提示通过话机确认，避免重复拨号。
+Cisco 在 Host 内使用当前 TP Cowork 账号会话请求查号和拨号 MCP。用户只需登录 TP Cowork，设置页仅保存电话类型。构建时读取本插件目录中被 Git 忽略的 `cisco-call.local.json`（`ciscoQueryUrl`、`ciscoDialUrl`），或通过环境变量 `TPCOWORK_CISCO_QUERY_URL`、`TPCOWORK_CISCO_DIAL_URL`（GitHub Actions 使用同名 Repository Secrets）写入随插件打包的 `lib/cisco-call.local.json`（仅 Host 读取，不进入前端或 Git）；运行时仍可通过工具箱 `skills.ciscoQueryUrl`、`skills.ciscoDialUrl` 或同名环境变量覆盖（配置优先）。两项均须指向受信任的 HTTPS 或内网私网 HTTP MCP 入口。如果代理需要 URL 查询参数，随部署地址提供。缺少地址或地址无效时技能报告配置问题。账号切换或登出会取消正在等待的请求，拨号请求超时后提示通过话机确认，避免重复拨号。
 
 选择 Yealink 后，填写自己的四位办公分机号，软件从旧版个人技能目录下的 `call/内部分机信息表.md` 精确匹配话机 IP；重复或缺失分机不会自动选设备。可读取同目录 `config.json` 中同一主叫的 `caller`、`phone_ip`、`pbx_ip`、`scheme`、`outgoing_prefix` 和登录凭据；仅确认保存后才导入凭据。没有旧配置时，首次填写话机登录账号和密码；匹配不到 IP 时，在“话机与分机表设置”填写话机 HTTP(S) 地址。电话服务器与外线前缀沿用参考实现默认值 `12.100.10.9`、`9`，可在同一页面修改。
 

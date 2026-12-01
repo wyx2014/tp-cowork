@@ -72,7 +72,7 @@ sha256sum -c tpcowork-实际文件名.deb.sha256
 sudo apt install ./tpcowork-实际文件名.deb
 ```
 
-DEB 安装后，应用菜单显示 **TP CoWork** 及应用图标（各标准尺寸的 hicolor 图标），`.desktop` 文件名、`Icon`、`StartupWMClass` 与运行时 `desktopName` 均统一为 `tpcowork-linux`，且窗口显式设置 256×256 Linux 窗口图标（`_NET_WM_ICON`），避免 UKUI 任务栏图标空白或无法聚合；同时为 `/home` 下已有桌面文件夹的用户各放一个桌面快捷方式（按 `xdg-user-dir DESKTOP`，否则用 `Desktop` 或 `桌面`）。快捷方式以该用户身份创建；用户删除后，升级不会再放回；卸载时一并删除。应用数据目录仍按产品名 `~/.config/TP Cowork Linux`，菜单改名不影响已有数据。
+DEB 安装后，应用菜单显示 **TP Cowork** 及应用图标（各标准尺寸的 hicolor 图标），`.desktop` 文件名、`Icon`、`StartupWMClass` 与运行时 `desktopName` 均统一为 `tpcowork-linux`，且窗口显式设置 256×256 Linux 窗口图标（`_NET_WM_ICON`），避免 UKUI 任务栏图标空白或无法聚合；同时为 `/home` 下已有桌面文件夹的用户各放一个桌面快捷方式（按 `xdg-user-dir DESKTOP`，否则用 `Desktop` 或 `桌面`）。快捷方式以该用户身份创建；用户删除后，升级不会再放回；卸载时一并删除。应用数据目录仍按产品名 `~/.config/TP Cowork Linux`，菜单改名不影响已有数据。
 
 实机验收至少检查应用启动、任务栏与系统托盘图标显示（可用 `xprop WM_CLASS _NET_WM_ICON` 核对）、登录、浏览器打开、工具箱文档处理和退出重启。
 
