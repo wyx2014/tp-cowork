@@ -40,7 +40,7 @@ const observe = window => {
   })
 }
 const nativeState = () => app.evaluate(({ app, BrowserWindow }) => ({
-  name: app.name, userData: app.getPath('userData'), home: process.env.DSH_HOME, argv: process.argv,
+  name: app.name, desktopName: process.env.CHROME_DESKTOP, userData: app.getPath('userData'), home: process.env.DSH_HOME, argv: process.argv,
   visibleWindows: BrowserWindow.getAllWindows().filter(window => window.isVisible()).length,
   windows: BrowserWindow.getAllWindows().map(window => ({ url: window.webContents.getURL(), visible: window.isVisible() })),
   versions: process.versions,
@@ -119,6 +119,8 @@ try {
   await page.getByRole('button').first().waitFor({ state: 'visible', timeout: 30_000 })
   const native = await nativeState()
   assert.equal(native.name, config.productName)
+  assert.equal(native.desktopName, `${config.artifactPrefix}.desktop`,
+    'Linux package must align CHROME_DESKTOP / WM_CLASS with its .desktop entry')
   assert.equal(native.home, join(native.userData, 'harness'), 'Linux variants must isolate their Harness profile')
   assert.equal(native.argv.includes('--no-sandbox'), false, 'GUI check must exercise the normal Chromium sandbox')
   assert.ok(native.visibleWindows > 0, 'Linux package must show a real window')

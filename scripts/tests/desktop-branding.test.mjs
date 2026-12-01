@@ -106,9 +106,17 @@ test('brands the welcome flow, native menus, developer application and browser b
     const oldInput = join(harness, 'old-input.png')
     await cp(join(productRoot, product.icon), oldInput)
     await assert.rejects(convertIcon({ ...options, sources: [oldInput] }), /Icons tool not found/u)
-    // The Linux package installs the generated renditions as they are, one hicolor size each.
-    const linux = createElectronBuilderConfig({ DSH_DESKTOP_APP_ID: product.appId, DSH_DESKTOP_UNSIGNED: '1',
-      DSH_DESKTOP_STANDALONE: '1', DSH_DESKTOP_PRODUCT_CONFIG: join(productRoot, 'desktop-product.json') }, 'linux', 'x64')
+    // The Linux package installs the generated renditions as they are, one hicolor size each,
+    // and aligns desktopName, StartupWMClass and the .desktop filename with artifactPrefix.
+    const linuxProduct = JSON.parse(await readFile(join(productRoot, 'desktop-product.linux.json'), 'utf8'))
+    const linux = createElectronBuilderConfig({ DSH_DESKTOP_APP_ID: linuxProduct.appId, DSH_DESKTOP_UNSIGNED: '1',
+      DSH_DESKTOP_STANDALONE: '1', DSH_DESKTOP_PRODUCT_CONFIG: join(productRoot, 'desktop-product.linux.json'),
+      DSH_DESKTOP_PRODUCT_NAME: linuxProduct.productName, DSH_DESKTOP_DISPLAY_NAME: linuxProduct.displayName,
+      DSH_DESKTOP_ARTIFACT_PREFIX: linuxProduct.artifactPrefix }, 'linux', 'x64')
+    assert.equal(linux.extraMetadata.desktopName, `${linuxProduct.artifactPrefix}.desktop`)
+    assert.equal(linux.linux.syncDesktopName, true)
+    assert.equal(linux.linux.desktop.entry.StartupWMClass, linuxProduct.artifactPrefix)
+    assert.equal(linux.linux.desktop.entry.Name, linuxProduct.displayName)
     const set = await convertIcon({ ...options, format: 'set', sources: [linux.linux.icon] })
     assert.deepEqual(set.icons.map(icon => icon.size).sort((a, b) => a - b), [16, 24, 32, 48, 64, 128, 256, 512])
   } finally {
