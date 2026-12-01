@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { lstat, readFile, rename, rm, mkdtemp } from 'node:fs/promises'
 import type { Catalog, InstallRequest, SkillItem, SkillScope, SkillsApi } from '../../contracts/index.ts'
 import { SkillInstaller, skillId } from '../installer/index.ts'
-import { contained, fingerprint, markerName, parseSkill, readTree, sha256 } from '../installer/files.ts'
+import { collectTree, contained, fingerprint, markerName, parseSkill, sha256 } from '../installer/files.ts'
 import { PythonModuleChecks, readiness } from './readiness.ts'
 import { hostContribution } from './remote.ts'
 import { applyNativeTools, type NativeOptions } from './native.ts'
@@ -98,7 +98,7 @@ export class ToolboxSkills extends TypertRemoteService implements SkillsApi {
         try {
           const flat = candidate.path && !directoryEntry
           let files = candidate.resourceBase?.kind === 'directory' && !flat
-            ? await readTree(candidate.resourceBase.path, this.config.maxBytes, this.config.maxFiles, true) : []
+            ? await collectTree(candidate.resourceBase.path, this.config.maxBytes, this.config.maxFiles, true) : []
           // Flat-file providers may share their root with unrelated skills.
           if (candidate.path && candidate.resourceBase?.kind === 'directory' && dirname(candidate.path) === candidate.resourceBase.path && !directoryEntry) {
             const bytes = await readFile(candidate.path)

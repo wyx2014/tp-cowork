@@ -7,7 +7,7 @@ import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { InstallRequest, InstallResult, InstallSource, InstallerApi } from '../../contracts/index.ts'
-import { contained, fingerprint, markerName, parseSkill, readTree, sha256, validateFiles, type SkillFile } from './files.ts'
+import { collectTree, contained, fingerprint, markerName, parseSkill, readTree, sha256, validateFiles, type SkillFile } from './files.ts'
 import { readPackage, readZip } from './archive.ts'
 
 const markerSchema = z.object({
@@ -243,7 +243,15 @@ export class SkillInstaller extends TypertRemoteService implements InstallerApi 
     let marker: InstallMarker
     try { marker = markerSchema.parse(JSON.parse(await readFile(join(target, markerName), 'utf8'))) }
     catch { throw new SkillError('skills/not-owned') }
-    if (fingerprint(await readTree(target, this.options.maxBytes, this.options.maxFiles, true)) !== marker.fingerprint) throw new SkillError('skills/user-modified')
+    let files: SkillFile[]
+    try { files = await collectTree(target, this.options.maxBytes, this.options.maxFiles, true) }
+    catch (error) {
+      // Structural changes on disk (e.g. symlinks, special files, extra size) mean the tree was modified;
+      // real OS I/O or permission errors must propagate without being masked as user edits.
+      if (error instanceof SkillError) throw new SkillError('skills/user-modified')
+      throw error
+    }
+    if (fingerprint(files) !== marker.fingerprint) throw new SkillError('skills/user-modified')
     return marker
   }
   private async tryOwned(target: string): Promise<InstallMarker | undefined> {
