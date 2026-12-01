@@ -40,38 +40,38 @@ export function createFirstRunGuideState(storage = globalThis.localStorage) {
 }
 
 /**
- * First-run setup wizard rendered in `shell.overlay`: progress track and "n / N" header, editorial copy and primary
- * CTA on the left, visual choice cards on the right, restrained Back / Skip controls along the bottom, skip
- * confirmation dialog, and a completion summary page. Choices apply immediately through the same stores as Settings,
- * so the guide previews them live and skipping keeps them.
+ * First-run setup wizard modeled on ZCode's calm single-column onboarding (`OccupationOnboarding`, `OnboardingHeader`,
+ * `OnboardingOccupationGrid`, and `OnboardingFinishStep`) over Zai Light / Zai Dark tokens: a fixed top header with
+ * Back, slim segmented progress bars and step counter, a centered `max-w-lg` column with monochrome hairline cards,
+ * full-width primary action and subtle centered Skip link underneath, plus skip confirmation and completion summary.
+ * Choices apply immediately through the same stores as Settings, so the guide previews them live and skipping keeps them.
  */
 export function createFirstRunGuide(React, primitives, appVersion = '', brandIcon = '') {
   const h = React.createElement;
   const { useEffect, useRef, useState, useSyncExternalStore } = React;
-  // Lucide icons (ISC) for wizard navigation, overview items, and completion state.
-  const icon = (name, paths, size = 16, strokeWidth = size > 24 ? 1.5 : 1.85) => h('svg', {
+  // Lucide icons (ISC) matching ZCode's stroke-1.5 operational iconography.
+  const icon = (name, paths, size = 18, strokeWidth = 1.6) => h('svg', {
     width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
     strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, 'data-icon': name,
   }, ...paths.map(d => h('path', { key: d, d })));
-  const arrowRight = () => icon('arrow-right', ['M5 12h14', 'm12 5 7 7-7 7'], 16, 2);
-  const arrowLeft = () => icon('arrow-left', ['m12 19-7-7 7-7', 'M19 12H5'], 16, 2);
+  const arrowLeft = () => icon('arrow-left', ['m12 19-7-7 7-7', 'M19 12H5'], 16, 1.8);
+  const checkSmall = () => icon('check', ['M20 6 9 17l-5-5'], 11, 2.5);
+  const checkDone = () => icon('check', ['M20 6 9 17l-5-5'], 26, 2.2);
   const globeIcon = (size = 18) => icon('globe', [
     'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z',
     'M2 12h20',
     'M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z',
-  ], size);
-  const paletteIcon = (size = 18) => icon('sun-moon', [
-    'M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4',
-    'M12 2v2', 'M12 20v2', 'm4.9 4.9 1.4 1.4', 'm17.7 17.7 1.4 1.4',
-    'M2 12h2', 'M20 12h2', 'm6.3 17.7-1.4 1.4', 'm19.1 4.9-1.4 1.4',
-  ], size);
-  const typeIcon = (size = 18) => icon('type', ['M4 7V4h16v3', 'M9 20h6', 'M12 4v16'], size);
+  ], size, 1.5);
+  const themeIcon = (size = 18) => icon('contrast', [
+    'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z',
+    'M12 18a6 6 0 0 0 0-12v12z',
+  ], size, 1.5);
+  const typeIcon = (size = 18) => icon('type', ['M4 7V4h16v3', 'M9 20h6', 'M12 4v16'], size, 1.5);
   const layersIcon = (size = 18) => icon('layers', [
     'm12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z',
     'm22 12.5-8.97 4.08a2 2 0 0 1-1.66 0L2 12.5',
     'm22 17.5-8.97 4.08a2 2 0 0 1-1.66 0L2 17.5',
-  ], size);
-  const checkMark = () => icon('check', ['M20 6 9 17l-5-5'], 34, 2.2);
+  ], size, 1.5);
 
   const localeBadge = id => {
     const lower = String(id ?? '').toLowerCase();
@@ -114,20 +114,20 @@ export function createFirstRunGuide(React, primitives, appVersion = '', brandIco
   h('span', { className: 'tpcowork-guide-choice-copy' },
     h('span', { className: 'tpcowork-guide-choice-title' }, title),
     body ? h('span', { className: 'tpcowork-guide-choice-body' }, body) : null),
-  h('input', { type: 'radio', name, value, checked: selected, onChange: () => onSelect(value) }));
+  h('span', { className: 'tpcowork-guide-check', 'data-selected': String(selected) },
+    h('input', { type: 'radio', name, value, checked: selected, onChange: () => onSelect(value) }),
+    selected ? h('span', { className: 'tpcowork-guide-check-mark', 'aria-hidden': true }, checkSmall()) : null));
 
-  const Page = ({ step, eyebrow, title, subtitle, badge, children, action }) => h('div', {
+  const Page = ({ step, emblem, badge, title, subtitle, children, primary, skip }) => h('section', {
     key: step, className: 'tpcowork-guide-page', 'data-guide-step': step, 'data-testid': `guide-step-${step}`,
   },
   h('header', { className: 'tpcowork-guide-copy' },
-    eyebrow || badge ? h('div', { className: 'tpcowork-guide-eyebrow' },
-      eyebrow ?? null,
-      badge ? h('span', { className: 'tpcowork-guide-badge' }, badge) : null) : null,
-    h('div', { className: 'tpcowork-guide-heading' },
-      h('h1', { tabIndex: -1 }, title)),
+    emblem ? h('div', { className: 'tpcowork-guide-emblem' }, emblem) : null,
+    h('h1', { tabIndex: -1 }, title),
+    badge ? h('span', { className: 'tpcowork-guide-badge' }, badge) : null,
     h('p', null, subtitle)),
   h('div', { className: 'tpcowork-guide-options' }, children),
-  action ? h('div', { className: 'tpcowork-guide-actions' }, action) : null);
+  h('footer', { className: 'tpcowork-guide-actions' }, primary, skip ?? null));
 
   return function FirstRunGuide({ t, useGuide, finish, theme, preferences, locale, work }) {
     const open = useGuide(value => value);
@@ -152,9 +152,12 @@ export function createFirstRunGuide(React, primitives, appVersion = '', brandIco
     if (!open) return null;
     const index = FIRST_RUN_STEPS.indexOf(step);
     const go = offset => setStep(FIRST_RUN_STEPS[Math.max(0, Math.min(FIRST_RUN_STEPS.length - 1, index + offset))]);
-    const next = h(primitives.Button, {
-      variant: 'primary', size: 'md', className: 'tpcowork-guide-primary', onClick: () => go(1),
-    }, t('guideNext'), arrowRight());
+    const primaryButton = (label, onClick) => h(primitives.Button, {
+      variant: 'primary', size: 'md', className: 'tpcowork-guide-primary', onClick,
+    }, label);
+    const skipButton = h('button', {
+      type: 'button', className: 'tpcowork-guide-skip', onClick: () => setConfirmSkip(true),
+    }, t('guideSkip'));
     const fallbackVersion = t('aboutVersionValue');
     const version = (typeof appVersion === 'string' ? appVersion.trim() : '')
       || (typeof fallbackVersion === 'string' && fallbackVersion !== 'aboutVersionValue' ? fallbackVersion.trim() : '');
@@ -176,24 +179,25 @@ export function createFirstRunGuide(React, primitives, appVersion = '', brandIco
     if (step === 'welcome') {
       const overviewItems = [
         { id: 'language', label: t('interfaceLanguage'), glyph: globeIcon(16) },
-        { id: 'theme', label: t('interfaceTheme'), glyph: paletteIcon(16) },
+        { id: 'theme', label: t('interfaceTheme'), glyph: themeIcon(16) },
         { id: 'fontSize', label: t('appearanceTextSize'), glyph: typeIcon(16) },
         { id: 'process', label: t('guideProcessShort'), glyph: layersIcon(16) },
       ];
       page = h(Page, {
         step,
-        eyebrow: brandIcon
-          ? h('span', { className: 'tpcowork-guide-logo' }, h('img', { src: brandIcon, alt: '', width: 44, height: 44, draggable: false }))
+        emblem: brandIcon
+          ? h('span', { className: 'tpcowork-guide-logo', 'aria-hidden': true },
+            h('img', { src: brandIcon, alt: '', width: 56, height: 56, draggable: false }))
           : null,
+        badge: version ? `${t('preview')} · v${version}` : t('preview'),
         title: t('guideWelcomeTitle'),
         subtitle: t('guideWelcomeBody'),
-        badge: version ? `${t('preview')} · v${version}` : t('preview'),
-        action: h(primitives.Button, {
-          variant: 'primary', size: 'md', className: 'tpcowork-guide-primary', onClick: () => go(1),
-        }, t('guideStart'), arrowRight()),
+        primary: primaryButton(t('guideStart'), () => go(1)),
+        skip: skipButton,
       },
       h('div', { className: 'tpcowork-guide-card' },
-        h('span', { className: 'tpcowork-guide-card-label' }, t('guideContents')),
+        h('div', { className: 'tpcowork-guide-card-head' },
+          h('span', { className: 'tpcowork-guide-card-label' }, t('guideContents'))),
         h('ul', { className: 'tpcowork-guide-overview', 'data-testid': 'guide-overview-items' },
           overviewItems.map((item, itemIndex) => h('li', { key: item.id, className: 'tpcowork-guide-overview-item' },
             h('span', { className: 'tpcowork-guide-overview-icon', 'aria-hidden': true }, item.glyph),
@@ -203,29 +207,29 @@ export function createFirstRunGuide(React, primitives, appVersion = '', brandIco
     } else if (step === 'language') {
       page = h(Page, {
         step,
-        eyebrow: h('span', { className: 'tpcowork-guide-step-icon', 'aria-hidden': true }, globeIcon(18)),
         title: t('guideLanguageTitle'),
         subtitle: t('guideLanguageBody'),
-        action: next,
+        primary: primaryButton(t('guideNext'), () => go(1)),
+        skip: skipButton,
       },
       h('div', { role: 'radiogroup', 'aria-label': t('guideLanguageTitle') },
         h(Choice, {
           name: 'tpcowork-guide-language', value: 'system', title: t('languageSystem'), body: t('guideLanguageSystemBody'),
-          visual: h('span', { className: 'tpcowork-guide-glyph-badge' }, globeIcon(18)),
+          visual: h('span', { className: 'tpcowork-guide-icon-slot' }, globeIcon(18)),
           selected: selectedLanguage === 'system', onSelect: locale.choose,
         }),
         ...language.locales.map(row => h(Choice, {
           key: row.id, name: 'tpcowork-guide-language', value: row.id, title: row.label,
-          visual: h('span', { className: 'tpcowork-guide-glyph-badge tpcowork-guide-locale-badge', 'data-glyph': localeBadge(row.id) }),
+          visual: h('span', { className: 'tpcowork-guide-locale-badge', 'data-glyph': localeBadge(row.id) }),
           selected: selectedLanguage === row.id, onSelect: locale.choose,
         }))));
     } else if (step === 'theme') {
       page = h(Page, {
         step,
-        eyebrow: h('span', { className: 'tpcowork-guide-step-icon', 'aria-hidden': true }, paletteIcon(18)),
         title: t('guideThemeTitle'),
         subtitle: t('guideThemeBody'),
-        action: next,
+        primary: primaryButton(t('guideNext'), () => go(1)),
+        skip: skipButton,
       },
       h('div', { role: 'radiogroup', 'aria-label': t('guideThemeTitle') },
         ...['light', 'dark', 'system'].map(mode => h(Choice, {
@@ -237,10 +241,10 @@ export function createFirstRunGuide(React, primitives, appVersion = '', brandIco
     } else if (step === 'fontSize') {
       page = h(Page, {
         step,
-        eyebrow: h('span', { className: 'tpcowork-guide-step-icon', 'aria-hidden': true }, typeIcon(18)),
         title: t('guideFontTitle'),
         subtitle: t('guideFontBody'),
-        action: next,
+        primary: primaryButton(t('guideNext'), () => go(1)),
+        skip: skipButton,
       },
       h('div', { role: 'radiogroup', 'aria-label': t('guideFontTitle') },
         ...FIRST_RUN_FONT_SIZES.map(px => h(Choice, {
@@ -253,10 +257,10 @@ export function createFirstRunGuide(React, primitives, appVersion = '', brandIco
     } else if (step === 'process') {
       page = h(Page, {
         step,
-        eyebrow: h('span', { className: 'tpcowork-guide-step-icon', 'aria-hidden': true }, layersIcon(18)),
         title: t('guideProcessTitle'),
         subtitle: t('guideProcessBody'),
-        action: next,
+        primary: primaryButton(t('guideNext'), () => go(1)),
+        skip: skipButton,
       },
       h('div', { role: 'radiogroup', 'aria-label': t('guideProcessTitle') },
         ...FIRST_RUN_PROCESSES.map(mode => h(Choice, {
@@ -274,15 +278,12 @@ export function createFirstRunGuide(React, primitives, appVersion = '', brandIco
       ];
       page = h(Page, {
         step,
+        emblem: h('span', { className: 'tpcowork-guide-success-badge', 'aria-hidden': true }, checkDone()),
         title: t('guideDoneTitle'),
         subtitle: t('guideDoneBody'),
-        action: h(primitives.Button, {
-          variant: 'primary', size: 'md', className: 'tpcowork-guide-primary', onClick: () => finish('done'),
-        }, t('guideStartUsing'), arrowRight()),
+        primary: primaryButton(t('guideStartUsing'), () => finish('done')),
       },
-      h('div', { className: 'tpcowork-guide-success-card', 'data-testid': 'guide-summary-card' },
-        h('div', { className: 'tpcowork-guide-success', 'aria-hidden': true },
-          h('span', { className: 'tpcowork-guide-success-ring' }, checkMark())),
+      h('div', { className: 'tpcowork-guide-card', 'data-testid': 'guide-summary-card' },
         h('dl', { className: 'tpcowork-guide-summary' },
           summaryRows.map(([label, value]) => h('div', { key: label, className: 'tpcowork-guide-summary-row' },
             h('dt', null, label),
@@ -292,10 +293,11 @@ export function createFirstRunGuide(React, primitives, appVersion = '', brandIco
       ref: root, className: 'tpcowork-guide', role: 'dialog', 'aria-modal': true, 'aria-label': t('guideTitle'),
       lang: language.active, 'data-testid': 'first-run-guide',
     },
+    h('div', { className: 'tpcowork-guide-drag', 'aria-hidden': true }),
     h('header', { className: 'tpcowork-guide-progress' },
-      h('div', { className: 'tpcowork-guide-brand', 'aria-hidden': true },
-        brandIcon ? h('img', { src: brandIcon, alt: '', width: 20, height: 20, draggable: false }) : null,
-        h('span', null, t('brand'))),
+      step === 'welcome'
+        ? h('div', { className: 'tpcowork-guide-nav-slot', 'aria-hidden': true })
+        : h('button', { type: 'button', className: 'tpcowork-guide-nav-back', onClick: () => go(-1) }, arrowLeft(), t('guideBack')),
       h('ol', { 'aria-label': t('guideProgress') }, FIRST_RUN_STEPS.map((item, at) => h('li', {
         key: item,
         'aria-current': item === step ? 'step' : undefined,
@@ -303,13 +305,6 @@ export function createFirstRunGuide(React, primitives, appVersion = '', brandIco
       }, h('span', { className: 'tpcowork-guide-sr' }, at + 1)))),
       h('span', { className: 'tpcowork-guide-step-counter' }, `${index + 1} / ${FIRST_RUN_STEPS.length}`)),
     h('main', { className: 'tpcowork-guide-main' }, page),
-    h('nav', { className: 'tpcowork-guide-navigation', 'aria-label': t('guideNavigation') },
-      step === 'welcome'
-        ? h('span')
-        : h('button', { type: 'button', className: 'tpcowork-guide-nav-back', onClick: () => go(-1) }, arrowLeft(), t('guideBack')),
-      step === 'success'
-        ? h('span')
-        : h('button', { type: 'button', className: 'tpcowork-guide-nav-skip', onClick: () => setConfirmSkip(true) }, t('guideSkip'))),
     h(primitives.Modal, {
       open: confirmSkip, title: t('guideSkipTitle'), closeLabel: t('guideContinue'), onClose: () => setConfirmSkip(false),
       // As the reference confirmation: its two footer buttons are the only ways out (Escape still continues).

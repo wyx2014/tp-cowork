@@ -37,7 +37,17 @@ it('walks a fresh install through the 6-step setup once, applies each choice, an
   await guide.waitFor()
   expect(await guide.getAttribute('aria-label')).toBe('设置 TP Cowork')
   const progress = () => guide.locator('.tpcowork-guide-progress > span').textContent()
-  const shot = name => page.screenshot({ path: join(artifacts, `${name}.png`) })
+  const shot = async name => {
+    await page.evaluate(() => Promise.race([
+      Promise.all(
+        document.getAnimations()
+          .filter(anim => Number.isFinite(anim.effect?.getComputedTiming?.().iterations ?? 1))
+          .map(anim => anim.finished.catch(() => {})),
+      ),
+      new Promise(resolve => setTimeout(resolve, 400)),
+    ]))
+    await page.screenshot({ path: join(artifacts, `${name}.png`) })
+  }
 
   expect(await guide.getByRole('heading', { level: 1 }).textContent()).toBe('欢迎使用 TP Cowork')
   expect(await guide.locator('.tpcowork-guide-badge').textContent()).toMatch(/^预览版 · v/)
@@ -59,6 +69,7 @@ it('walks a fresh install through the 6-step setup once, applies each choice, an
   await shot('2-language-en-light')
   await guide.locator(`input[value="${chinese}"]`).check()
   await expect.poll(() => guide.getByRole('heading', { level: 1 }).textContent()).toBe('选择界面语言')
+  await shot('2-language-zh-light')
   await guide.getByRole('button', { name: '下一步' }).click()
 
   // Theme applies at once; 上一步 returns with the choice kept.
@@ -69,8 +80,27 @@ it('walks a fresh install through the 6-step setup once, applies each choice, an
   await shot('3-theme-dark')
   await guide.getByRole('button', { name: '上一步' }).click()
   expect(await guide.locator(`input[value="${chinese}"]`).isChecked()).toBe(true)
+  await shot('2-language-zh-dark')
   await guide.getByRole('button', { name: '下一步' }).click()
   expect(await guide.locator('input[value="dark"]').isChecked()).toBe(true)
+  // Capture remaining steps in light mode first, then switch back to dark for the main flow.
+  await guide.getByText('浅色', { exact: true }).click()
+  await page.waitForFunction(() => !document.body.hasAttribute('data-ds-dark-theme'))
+  await guide.getByRole('button', { name: '下一步' }).click()
+  expect(await progress()).toBe('4 / 6')
+  await shot('4-font-light')
+  await guide.getByRole('button', { name: '下一步' }).click()
+  expect(await progress()).toBe('5 / 6')
+  await shot('5-process-light')
+  await guide.getByRole('button', { name: '下一步' }).click()
+  expect(await progress()).toBe('6 / 6')
+  await shot('6-done-light')
+  await guide.getByRole('button', { name: '上一步' }).click()
+  await guide.getByRole('button', { name: '上一步' }).click()
+  await guide.getByRole('button', { name: '上一步' }).click()
+  expect(await progress()).toBe('3 / 6')
+  await guide.getByText('深色', { exact: true }).click()
+  await page.waitForFunction(() => document.body.hasAttribute('data-ds-dark-theme'))
   await guide.getByRole('button', { name: '下一步' }).click()
 
   // 界面字号 moves all interface text, the guide included.
@@ -123,7 +153,20 @@ it('walks a fresh install through the 6-step setup once, applies each choice, an
   await page.setViewportSize({ width: 720, height: 760 })
   expect(await guide.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   await shot('8-welcome-narrow-dark')
+  await guide.getByRole('button', { name: '开始设置' }).click()
+  await guide.getByRole('button', { name: '下一步' }).click()
+  await guide.getByText('浅色', { exact: true }).click()
+  await page.waitForFunction(() => !document.body.hasAttribute('data-ds-dark-theme'))
+  await shot('8-theme-narrow-light')
   await page.setViewportSize({ width: 1280, height: 820 })
+  await guide.getByRole('button', { name: '跳过设置' }).click()
+  const confirmLight = page.getByRole('dialog', { name: '跳过设置？' })
+  await confirmLight.waitFor()
+  await page.waitForTimeout(300)
+  await shot('7-skip-confirm-light')
+  await confirmLight.getByRole('button', { name: '继续设置' }).click()
+  await guide.getByText('深色', { exact: true }).click()
+  await page.waitForFunction(() => document.body.hasAttribute('data-ds-dark-theme'))
   await guide.getByRole('button', { name: '跳过设置' }).click()
   const confirm = page.getByRole('dialog', { name: '跳过设置？' })
   await confirm.waitFor()
