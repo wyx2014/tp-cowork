@@ -1,8 +1,85 @@
-import { expect, it, onTestFinished } from 'vitest'
-import { Context } from '@deepseek-ai/cordis'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { Context, Service } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { MemoryCredentials } from '../../../../deepseek-harness/packages/credentials/credentials/tests/memory.ts'
+import { buildModelCatalog } from '../../../../deepseek-harness/packages/api/session-controller/src/catalog.ts'
+import { ModelCatalogDirectory } from '../../../../deepseek-harness/packages/client/ui-model-selection/src/client/catalog.ts'
 import * as HubModel from '../src/hub-model.ts'
+
+const configuration = {
+  quotaStatus: 'active', apiKey: 'fixture-personal-gateway-key', baseURL: 'https://gateway.example/v1',
+  models: [{ id: 'first', name: 'First model' }, { id: 'second', name: 'Second model' }],
+}
+
+async function fixture() {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(LlmRuntime).await()
+  await ctx.plugin(MemoryCredentials).await()
+  const defaults = { current: { provider: 'deepseek-official', model: 'deepseek-flash' } }
+  const save = vi.fn(async (next: typeof defaults.current) => {
+    // Profile persistence settles after the adapter registration notification.
+    await Promise.resolve()
+    defaults.current = { ...next }
+  })
+  const mountDefaults = async () => {
+    class Defaults extends Service {
+      constructor(scope: Context) { super(scope, 'agentDefaultModel' as never) }
+      currentSelection() { return { ...defaults.current } }
+      saveSelection = save
+    }
+    await ctx.plugin({ name: 'fixture-defaults', apply(scope: Context) { new Defaults(scope) } }).await()
+  }
+  const catalog = new ModelCatalogDirectory({ remote: { session: {
+    modelCatalog: async () => ({ ok: true, value: await buildModelCatalog(ctx, defaults.current) }),
+  } } } as never)
+  ctx.on('llm/adapters-updated', () => catalog.refresh())
+  await ctx.plugin(HubModel).await()
+  await catalog.load()
+  return { ctx, defaults, save, catalog, mountDefaults }
+}
+
+it('refreshes the composer catalog after saving the first login model without opening the picker', async () => {
+  const { ctx, defaults, catalog, mountDefaults } = await fixture()
+  await mountDefaults()
+  expect(catalog.store.getSnapshot().value?.groups).toEqual([])
+  await ctx.tpcoworkGateway.configure(configuration)
+  expect(defaults.current).toEqual({ provider: HubModel.providerId, model: 'first' })
+  await vi.waitFor(() => {
+    const value = catalog.store.getSnapshot().value!
+    expect(value.default).toEqual(defaults.current)
+    expect(value.groups.find(group => group.id === value.default.provider)?.models[0]?.id).toBe('first')
+  })
+})
+
+it('selects the first returned model and refreshes an already loaded catalog when defaults mount after login', async () => {
+  const { ctx, catalog, mountDefaults } = await fixture()
+  await ctx.tpcoworkGateway.configure({ ...configuration, defaultModel: 'second' })
+  await vi.waitFor(() => expect(catalog.store.getSnapshot().value?.groups).toHaveLength(1))
+  await mountDefaults()
+  await vi.waitFor(() => expect(catalog.store.getSnapshot().value?.default)
+    .toEqual({ provider: HubModel.providerId, model: 'first' }))
+})
+
+it('keeps a saved manual model through refresh and login restoration and replaces a removed gateway model', async () => {
+  const { ctx, defaults, save, catalog, mountDefaults } = await fixture()
+  await mountDefaults()
+  await ctx.tpcoworkGateway.configure(configuration)
+  defaults.current = { provider: HubModel.providerId, model: 'second' }
+  save.mockClear()
+  await ctx.tpcoworkGateway.configure(configuration)
+  ctx.tpcoworkGateway.clear()
+  await ctx.tpcoworkGateway.configure(configuration)
+  expect(save).not.toHaveBeenCalled()
+  await vi.waitFor(() => expect(catalog.store.getSnapshot().value?.default).toEqual(defaults.current))
+  defaults.current = { provider: 'custom-provider', model: 'manual' }
+  await ctx.tpcoworkGateway.configure({ ...configuration, apiKey: 'refreshed-fixture-key' })
+  expect(save).not.toHaveBeenCalled()
+  defaults.current = { provider: HubModel.providerId, model: 'removed' }
+  await ctx.tpcoworkGateway.configure({ ...configuration, apiKey: 'another-fixture-key' })
+  await vi.waitFor(() => expect(catalog.store.getSnapshot().value?.default)
+    .toEqual({ provider: HubModel.providerId, model: 'first' }))
+})
 
 it('keeps the gateway adapter owned by the model plugin when a configuration caller unloads', async () => {
   const ctx = new Context()

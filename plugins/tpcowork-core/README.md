@@ -16,6 +16,12 @@
 
 界面品牌、主题、布局和首页问候属于 [tpcowork-ui](../tpcowork-ui/README.md)。内置浏览器的选择和调用规则属于 [tpcowork-browser](../tpcowork-browser/README.md)，随其工具可用性生效。Office 工作流、专家角色与记忆规则由对应业务插件或 preset 拥有；core 不接管这些执行服务，也不增加第二套 Agent loop。
 
+## SkillHub 登录模型
+
+默认使用 `src/hub-model.ts` 注册的 SkillHub 个人网关。首次登录获取模型列表后，按接口返回顺序选中第一个模型并保存为默认；保存完成后主动刷新模型目录，当前输入框直接显示选中的模型，无需打开选择菜单。默认模型服务晚于登录配置加载时，同样补齐选择和刷新。
+
+后续登录、重启恢复或配置刷新时，保留仍在 SkillHub 列表中的已选模型及用户自定义来源；旧版“资产DeepSeek”、官方 DeepSeek 默认值或已下线的 SkillHub 默认模型改用返回的第一个模型。模型列表为空、账号无模型权限或配置获取失败时，沿用现有状态提示，不选择不可用模型。账号授权、密钥和有效期仍由 Host 校验。
+
 ## 提示词规则
 
 插件通过 `system-prompt/assemble` 在会话预设解析后移除 `harness:identity` 开场，将空白或已知的 DSH 默认角色替换为 `persona.md`。当前适配 DSH `0.2.1-alpha.2` 的全局默认角色及 Standard、Cordis、PTC 预设。`{{model}}` 由 DSH 按实际模型填入；工具、变量、运行上下文、其他指导和自定义角色的正文及后缀继续由原贡献者维护。

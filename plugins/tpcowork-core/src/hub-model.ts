@@ -174,7 +174,7 @@ export class GatewayModels extends Service {
       if (typeof model.id !== 'string' || !model.id.trim() || model.id.length > 256) { this.clear(); throw new Error('Invalid model configuration') }
       return { id: model.id, name: typeof model.name === 'string' ? model.name : model.id, input: ['text'], reasoningEfforts: false }
     })
-    const preferred = models.some(model => model.id === config.defaultModel) ? config.defaultModel as string : models[0]!.id
+    const preferred = models[0]!.id
     const signature = JSON.stringify({ baseURL: config.baseURL, models, preferred })
     if (this.status === 'active' && this.key === config.apiKey && this.profileSignature === signature && this.profiles.has(providerId)) {
       this.expiresAt = expiresAt
@@ -208,6 +208,8 @@ export class GatewayModels extends Service {
     if (defaults && (!current || ['asset-deepseek', 'deepseek-official'].includes(current.provider)
       || current.provider === providerId && !this.modelIds.includes(current.model))) {
       await defaults.saveSelection({ provider: providerId, model: this.preferred })
+      // The initial registry notification can precede persistence; refresh cached composer catalogs after it settles.
+      if (this.status === 'active') this.registration?.replace([providerId])
     }
   }
 }
