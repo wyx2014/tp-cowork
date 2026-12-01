@@ -6,6 +6,61 @@ import type { McpConnectionStatus, Config as NativeConfig } from '@deepseek-ai/d
 import type { McpDefinition } from '../../contracts/mcp.ts'
 import type { GatewayMcpConnection } from './gateway.ts'
 
+export interface McpFailureReason {
+  code: 'probe_timeout' | 'probe_auth_failed' | 'probe_protocol_incompatible' | 'probe_failed'
+  message: string
+}
+
+export const DEFAULT_PROBE_FAILURE: McpFailureReason = {
+  code: 'probe_failed',
+  message: '请检查网络、服务与凭证后重新探测。',
+}
+
+/** Structured, credential-free connection failure surfaced from Host MCP probing. */
+export class McpConnectError extends Error {
+  constructor(readonly reason: McpFailureReason) {
+    super(`toolbox/mcp-connect-failed: ${reason.message}`)
+  }
+}
+
+const TIMEOUT_PATTERN = /\b(?:Request timed out|timed out|timeout|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT)\b/i
+const AUTH_PATTERN = /\b(?:HTTP\s*40[13]|status(?:\s+code)?\s*[:=]?\s*40[13]|returned\s+40[13]|Unauthorized|Forbidden|requires authorization|denied access|insufficient_scope|Failed to authorize|re-authentication)\b/i
+const PROTOCOL_PATTERN = /\b(?:Invalid result for|Server sent invalid initialize result|protocol version is not supported|UnsupportedProtocolVersion|Unsupported protocol version|EraNegotiationFailed|not supported by the negotiated protocol version|Cannot run the initialize handshake|invalid tool list|server instructions exceed maxInstructionBytes)\b|Version negotiation failed: (?:the server did not offer|the server gave no modern evidence)/i
+
+/** Map sanitized MCP client/transport failures into fixed, credential-free diagnostics. */
+export function classifyMcpFailure(error: unknown, timedOut = false): McpFailureReason {
+  if (timedOut) return { code: 'probe_timeout', message: '连接超时，请检查网络或调大连接超时时间。' }
+  const messages: string[] = []
+  let timeoutDetected = false
+  let authStatus = false
+  let cursor: unknown = error
+  for (let depth = 0; depth < 6 && cursor !== undefined && cursor !== null; depth++) {
+    if (cursor instanceof McpConnectError) return cursor.reason
+    if (cursor instanceof Error) {
+      if (cursor.name === 'TimeoutError' || cursor.name === 'AbortError') timeoutDetected = true
+      if (cursor.name === 'UnauthorizedError') authStatus = true
+      messages.push(`${cursor.name}: ${cursor.message}`)
+      const data = (cursor as Error & { data?: { status?: unknown } }).data
+      if (data?.status === 401 || data?.status === 403) authStatus = true
+      cursor = cursor.cause
+    } else {
+      messages.push(String(cursor))
+      break
+    }
+  }
+  const combined = messages.join('\n')
+  if (timeoutDetected || TIMEOUT_PATTERN.test(combined)) {
+    return { code: 'probe_timeout', message: '连接超时，请检查网络或调大连接超时时间。' }
+  }
+  if (authStatus || AUTH_PATTERN.test(combined)) {
+    return { code: 'probe_auth_failed', message: '认证失败，请检查凭证或访问权限。' }
+  }
+  if (PROTOCOL_PATTERN.test(combined)) {
+    return { code: 'probe_protocol_incompatible', message: '服务端 MCP 协议响应不兼容，请联系服务提供方或检查协议版本。' }
+  }
+  return DEFAULT_PROBE_FAILURE
+}
+
 /** Resolve only inside Host memory, once per operation; never persist the native config. */
 async function nativeConfig(ctx: Context, definition: McpDefinition, secretValues: Record<string, string>, managed?: GatewayMcpConnection): Promise<NativeConfig> {
   const env: Record<string, string> = {}; const headers: Record<string, string> = {}
@@ -27,11 +82,7 @@ async function nativeConfig(ctx: Context, definition: McpDefinition, secretValue
   const base = { serverName: definition.id, toolCallTimeoutMs: (definition.toolTimeout ?? 60) * 1000, failOnStartupError: true, reconnect: { enabled: false } }
   return definition.transport === 'stdio'
     ? { ...base, transport: 'stdio', command: definition.command, args: [...definition.args], cwd: definition.cwd ?? '', env }
-    : {
-        ...base, transport: 'streamable-http', url: url!.toString(), headers,
-        // Juyuan omits required tool-list metadata when the modern protocol is negotiated.
-        ...(managed?.legacyNegotiation ? { versionNegotiation: 'legacy' as const } : {}),
-      }
+    : { ...base, transport: 'streamable-http', url: url!.toString(), headers }
 }
 
 /** A disposable native DSH connection in an explicit registration scope. */
@@ -56,10 +107,11 @@ export async function connect(ctx: Context, definition: McpDefinition, signal: A
   })
   try {
     await scope.ctx.plugin(McpClient, config)
-    if (signal.aborted || stopping || timedOut) throw new Error('cancelled')
+    if (signal.aborted || stopping || timedOut) throw new Error(timedOut ? 'Request timed out' : 'cancelled')
     return { close }
-  } catch {
+  } catch (error) {
     await close()
-    throw new Error(signal.aborted ? 'toolbox/mcp-cancelled: 连接已取消。' : 'toolbox/mcp-connect-failed: 请检查服务器、网络、传输和 TP Cowork 凭证，然后重新探测。')
+    if (signal.aborted) throw new Error('toolbox/mcp-cancelled: 连接已取消。')
+    throw new McpConnectError(classifyMcpFailure(error, timedOut))
   } finally { clearTimeout(timeout) }
 }

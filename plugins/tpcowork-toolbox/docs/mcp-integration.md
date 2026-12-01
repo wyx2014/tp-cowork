@@ -55,7 +55,7 @@ Host 根据 SkillHub 下发的模型地址找到 New API，先以当前个人 Ke
 | `timeout` | 服务端配置的超时秒数 |
 | `token` | 仅聚源：兼容旧版桌面，与 `query.token` 相同 |
 
-New API 对持有授权的 Key 才下发配置，并拒绝非 `streamableHttp`、含用户信息或同名重复 query 的上游。桌面 Host 对端点再次校验，并拒绝非法 header 名或含换行的值。桌面 Host 用 `query` 和 `headers` 直接连接上游，执行探测、工具发现和任务中的工具调用。聚源沿用 legacy 版本协商，其余服务使用默认协商。公开目录提供 `managed: true` 和连接状态，query 与 headers 保留在 Host 内存中。
+New API 对持有授权的 Key 才下发配置，并拒绝非 `streamableHttp`、含用户信息或同名重复 query 的上游。桌面 Host 对端点再次校验，并拒绝非法 header 名或含换行的值。桌面 Host 用 `query` 和 `headers` 直接连接上游，执行探测、工具发现和任务中的工具调用。所有 Streamable HTTP 服务统一使用默认自动协议协商（若现代 2026-07-28 握手后工具列表响应不兼容，由底层 `dsh-mcp-client` 自动降级至 legacy 握手）。公开目录提供 `managed: true` 和连接状态，query 与 headers 保留在 Host 内存中。
 
 多个受管服务同时存在，每个使用自己的目录标识（New API 服务名，须符合 `^[A-Za-z0-9_-]{1,32}$`，超长或不合法的会跳过）。本地自定义项占用同名时，受管项使用 `<name>_newapi`。重新下发配置时，未变化的服务保持原 `configRevision` 和已有任务连接，只有被移除或配置变化的服务会终止相关连接。单个服务的配置取不到时只跳过它，列表请求失败则撤下全部受管项。退出、账号切换和登录过期会撤下全部受管项并终止相关连接。New API 控制后续配置领取权限，上游负责令牌的有效期与撤销。直连不经过 New API 代理，因此不会扣减 `quota_per_call`。
 

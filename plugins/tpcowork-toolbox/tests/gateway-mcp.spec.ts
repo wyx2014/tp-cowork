@@ -25,18 +25,20 @@ describe('gateway MCP discovery', () => {
   it('loads every authorized streamableHttp server directly with its query and headers', async () => {
     const seen = mockGateway({
       'my-servers': () => json({ success: true, data: [
-        { name: 'juyuan_api', protocol_type: 'streamableHttp' }, { name: 'caihui_mcp', protocol_type: 'streamableHttp' },
-        { name: 'ifind', protocol_type: 'streamableHttp' }, { name: 'legacy_sse', protocol_type: 'sse' },
+        { name: 'juyuan_api', protocol_type: 'streamableHttp' }, { name: 'gildata-aidata-all-mcp', protocol_type: 'streamableHttp' },
+        { name: 'caihui_mcp', protocol_type: 'streamableHttp' }, { name: 'ifind', protocol_type: 'streamableHttp' }, { name: 'legacy_sse', protocol_type: 'sse' },
       ] }),
       'my-servers/juyuan_api/direct-config': () => config('juyuan_api', { query: { token: 'q1' } }),
+      'my-servers/gildata-aidata-all-mcp/direct-config': () => config('gildata-aidata-all-mcp', { query: { token: 'q2' } }),
       'my-servers/caihui_mcp/direct-config': () => config('caihui_mcp', { headers: { 'X-Api-Key': 'k1' } }),
       'my-servers/ifind/direct-config': () => config('ifind', { headers: { Authorization: 'k2' }, query: { region: 'cn' } }),
     })
     const result = await loadGatewayMcps(base, 'sk-key', expiresAt, new AbortController().signal)
     expect(result).toEqual([
-      { name: 'juyuan_api', endpoint: 'https://juyuan_api.example/mcp', label: 'juyuan_api', query: { token: 'q1' }, headers: {}, legacyNegotiation: true, expiresAt },
-      { name: 'caihui_mcp', endpoint: 'https://caihui_mcp.example/mcp', label: 'caihui_mcp', query: {}, headers: { 'X-Api-Key': 'k1' }, legacyNegotiation: false, expiresAt },
-      { name: 'ifind', endpoint: 'https://ifind.example/mcp', label: 'ifind', query: { region: 'cn' }, headers: { Authorization: 'k2' }, legacyNegotiation: false, expiresAt },
+      { name: 'juyuan_api', endpoint: 'https://juyuan_api.example/mcp', label: 'juyuan_api', query: { token: 'q1' }, headers: {}, expiresAt },
+      { name: 'gildata-aidata-all-mcp', endpoint: 'https://gildata-aidata-all-mcp.example/mcp', label: 'gildata-aidata-all-mcp', query: { token: 'q2' }, headers: {}, expiresAt },
+      { name: 'caihui_mcp', endpoint: 'https://caihui_mcp.example/mcp', label: 'caihui_mcp', query: {}, headers: { 'X-Api-Key': 'k1' }, expiresAt },
+      { name: 'ifind', endpoint: 'https://ifind.example/mcp', label: 'ifind', query: { region: 'cn' }, headers: { Authorization: 'k2' }, expiresAt },
     ])
     expect(seen).not.toContain('my-servers/legacy_sse/direct-config')
   })
@@ -58,7 +60,7 @@ describe('gateway MCP discovery', () => {
   it('accepts the legacy Juyuan-only response and falls back when the listing endpoint is absent', async () => {
     mockGateway({ 'my-servers/juyuan/direct-config': () => config('juyuan', { token: 'legacy-token' }) })
     expect(await loadGatewayMcps(base, 'sk-key', expiresAt, new AbortController().signal)).toMatchObject([
-      { name: 'juyuan', query: { token: 'legacy-token' }, headers: {}, legacyNegotiation: true },
+      { name: 'juyuan', query: { token: 'legacy-token' }, headers: {} },
     ])
   })
 

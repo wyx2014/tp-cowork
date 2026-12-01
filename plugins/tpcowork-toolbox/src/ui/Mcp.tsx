@@ -35,7 +35,8 @@ export function Mcp({ load, available, t, query, actions }: SectionProps & { loa
       if (result.readiness.state === 'ready') {
         probeToast.show('success', t('mcpProbePassed', { name: item.label, count: result.toolCount }))
       } else {
-        const reason = result.readiness.reasons[0]?.message?.trim()
+        const rawReason = result.readiness.reasons[0]?.message?.trim()
+        const reason = rawReason?.replace(/^(?:连接失败[：:，,\s]*|connection failed[:,\s]*)/i, '').trim() || rawReason
         probeToast.show('failure', reason ? t('mcpProbeFailedReason', { name: item.label, reason }) : t('mcpProbeFailed', { name: item.label }))
       }
     } catch {

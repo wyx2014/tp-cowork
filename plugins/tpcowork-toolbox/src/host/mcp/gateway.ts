@@ -12,8 +12,6 @@ export interface GatewayMcpConnection {
   label: string
   query: Readonly<Record<string, string>>
   headers: Readonly<Record<string, string>>
-  /** Juyuan omits required tool-list metadata under modern protocol negotiation. */
-  legacyNegotiation: boolean
   expiresAt: number
 }
 
@@ -71,7 +69,7 @@ async function loadOne(root: URL, name: string, apiKey: string, expiresAt: numbe
   const url = new URL(data.endpoint)
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Gateway MCP endpoint was unsupported')
   const query = data.query ?? (data.token && JUYUAN.has(name) ? { token: data.token } : {})
-  return { name, endpoint: url.toString(), label: data.display_name, query, headers: data.headers ?? {}, legacyNegotiation: JUYUAN.has(name), expiresAt }
+  return { name, endpoint: url.toString(), label: data.display_name, query, headers: data.headers ?? {}, expiresAt }
 }
 
 /**

@@ -56,7 +56,7 @@ describe('MCP profile management and native runtime', () => {
     const http = await startHttpMcpFixture()
     try {
       const { ctx, service, agent, call, write } = await setup([])
-      const gateway = { name: 'juyuan', endpoint: http.url, label: '聚源', query: { token: 'test-upstream-token' }, headers: {}, legacyNegotiation: true, expiresAt: Date.now() + 60_000 }
+      const gateway = { name: 'juyuan', endpoint: http.url, label: '聚源', query: { token: 'test-upstream-token' }, headers: {}, expiresAt: Date.now() + 60_000 }
       service.setGatewayMcps([gateway])
       const before = await service.inventory()
       expect(before.items).toMatchObject([{ id: 'juyuan', managed: true, credentials: [] }])
@@ -87,8 +87,8 @@ describe('MCP profile management and native runtime', () => {
       const { service, agent, call, write } = await setup([])
       const expiresAt = Date.now() + 60_000
       const connections = [
-        { name: 'juyuan_api', endpoint: juyuan.url, label: '聚源', query: { token: 'juyuan-token' }, headers: {}, legacyNegotiation: true, expiresAt },
-        { name: 'caihui_mcp', endpoint: finance.url, label: '财汇', query: {}, headers: { Authorization: 'finance-header-secret' }, legacyNegotiation: false, expiresAt },
+        { name: 'juyuan_api', endpoint: juyuan.url, label: '聚源', query: { token: 'juyuan-token' }, headers: {}, expiresAt },
+        { name: 'caihui_mcp', endpoint: finance.url, label: '财汇', query: {}, headers: { Authorization: 'finance-header-secret' }, expiresAt },
       ]
       service.setGatewayMcps(connections)
       const before = await service.inventory()
@@ -123,7 +123,7 @@ describe('MCP profile management and native runtime', () => {
   })
   it('gives a gateway server an alias when a local server owns its name and ignores expired or unusable ones', async () => {
     const { service } = await setup([{ ...stdio, id: 'caihui_mcp' }])
-    const base = { endpoint: 'https://mcp.example/x', label: '远程', query: {}, headers: {}, legacyNegotiation: false }
+    const base = { endpoint: 'https://mcp.example/x', label: '远程', query: {}, headers: {} }
     service.setGatewayMcps([
       { ...base, name: 'caihui_mcp', expiresAt: Date.now() + 60_000 },
       { ...base, name: 'expired_one', expiresAt: Date.now() - 1 },
@@ -346,5 +346,240 @@ describe('MCP profile management and native runtime', () => {
     const config = { transport: 'streamable-http' as const, serverName: 'test', url: 'https://example.invalid/mcp?token=fixture%2Btoken', headers: { 'x-api-key': 'fixture-header' }, toolCallTimeoutMs: 1000, failOnStartupError: true }
     const error = sanitizeMcpError(new Error('fixture+token fixture%2Btoken fixture-header https://example.invalid/mcp?token=fixture%2Btoken'), config)
     expect(error).not.toContain('fixture')
+  })
+  it('auto-falls back to legacy negotiation for pre-SEP-2549 2026-07-28 servers across probe, probeDraft, and openTask without gateway name allowlists', async () => {
+    const seenMethods: string[] = []
+    const server = createServer((req, res) => {
+      if (req.method === 'DELETE' || req.method === 'GET') { res.writeHead(200).end(); return }
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => {
+        const msg = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          id?: string | number
+          method: string
+          params?: { _meta?: Record<string, unknown> }
+        }
+        seenMethods.push(msg.method)
+        if (msg.method === 'notifications/initialized') { res.writeHead(202).end(); return }
+        if (msg.method === 'server/discover') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { resultType: 'complete', supportedVersions: ['2026-07-28', '2025-11-25'], capabilities: { tools: {} } },
+          }))
+          return
+        }
+        if (msg.method === 'initialize') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'gildata-aidata-all-mcp', version: '1.0.0' } },
+          }))
+          return
+        }
+        if (msg.method === 'tools/list') {
+          const modern = msg.params?._meta?.['io.modelcontextprotocol/protocolVersion'] === '2026-07-28'
+          // Pre-SEP-2549 modern server omits ttlMs/cacheScope, triggering automatic fallback to legacy initialize.
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: {
+              ...(modern ? { resultType: 'complete' } : {}),
+              tools: [{ name: 'query_financial_data', description: 'Query financial data', inputSchema: { type: 'object', properties: {} } }],
+            },
+          }))
+          return
+        }
+        if (msg.method === 'tools/call') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { content: [{ type: 'text', text: 'gildata-ok' }] },
+          }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' },
+        }))
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address() as { port: number }
+    const url = `http://127.0.0.1:${address.port}/mcp`
+    try {
+      const { ctx, service, agent, call } = await setup([])
+      const LoggerProto = Object.getPrototypeOf(ctx.logger) as { error: (...args: unknown[]) => void }
+      const errorSpy = vi.spyOn(LoggerProto, 'error')
+      try {
+        service.setGatewayMcps([{
+          name: 'gildata-aidata-all-mcp',
+          endpoint: url,
+          label: '聚源金融数据',
+          query: { token: 'gildata-secret' },
+          headers: {},
+          expiresAt: Date.now() + 60_000,
+        }])
+        // 1. Gateway-managed non-juyuan server probe via real TypertGateway RPC with McpResources + SystemPrompt mounted.
+        const probed = await ctx.typertGateway.invoke({
+          peer: ownerPeer(ctx),
+          namespace: 'toolboxMcp',
+          method: 'probe',
+          args: { request: { id: 'gildata-aidata-all-mcp' } },
+        }) as Awaited<ReturnType<mcp.ToolboxMcp['probe']>>
+        expect(probed.readiness.state).toBe('ready')
+        expect(probed.readiness.reasons).toEqual([])
+        expect(probed.toolCount).toBe(1)
+        expect(seenMethods).toEqual(['server/discover', 'tools/list', 'initialize', 'notifications/initialized', 'tools/list'])
+        // Owner context + Cordis fiber shadow stripping ensure zero without-inject or startup errors.
+        expect(errorSpy).not.toHaveBeenCalled()
+
+        // 2. Runtime openTask for gildata-aidata-all-mcp registers and executes tools cleanly.
+        const a = agent('gildata-task')
+        const lease = await service.openTask(
+          { ...task('gildata-task'), mcp: [{ id: 'gildata-aidata-all-mcp', configRevision: probed.configRevision }] },
+          a.scope.ctx,
+          new AbortController().signal,
+        )
+        expect((await call('mcp__gildata-aidata-all-mcp__query_financial_data', a.key)).value).toMatchObject({
+          content: [{ type: 'text', text: 'gildata-ok' }],
+        })
+        await lease.close()
+
+        // 3. Custom Streamable HTTP MCP against the same server passes probeDraft (via RPC), probe, and openTask.
+        const customDef: McpDefinition = {
+          id: 'custom-gildata',
+          label: '自定义聚源',
+          origin: 'custom',
+          enabled: true,
+          credentials: [],
+          transport: 'streamable-http',
+          endpoint: url,
+        }
+        const draft = await ctx.typertGateway.invoke({
+          peer: ownerPeer(ctx),
+          namespace: 'toolboxMcp',
+          method: 'probeDraft',
+          args: { request: { definition: customDef } },
+        }) as { ok: boolean; toolCount: number }
+        expect(draft).toEqual({ ok: true, toolCount: 1 })
+        const created = await service.create({ expectedRevision: (await service.inventory()).revision, definition: customDef })
+        const customProbed = await ctx.typertGateway.invoke({
+          peer: ownerPeer(ctx),
+          namespace: 'toolboxMcp',
+          method: 'probe',
+          args: { request: { id: 'custom-gildata' } },
+        }) as Awaited<ReturnType<mcp.ToolboxMcp['probe']>>
+        expect(customProbed.readiness.state).toBe('ready')
+        expect(customProbed.toolCount).toBe(1)
+        const b = agent('custom-gildata-task')
+        const customLease = await service.openTask(
+          { ...task('custom-gildata-task'), mcp: [{ id: 'custom-gildata', configRevision: created.configRevision }] },
+          b.scope.ctx,
+          new AbortController().signal,
+        )
+        expect((await call('mcp__custom-gildata__query_financial_data', b.key)).value).toMatchObject({
+          content: [{ type: 'text', text: 'gildata-ok' }],
+        })
+        await customLease.close()
+        expect(errorSpy).not.toHaveBeenCalled()
+      } finally {
+        errorSpy.mockRestore()
+      }
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+  it('classifies probe failures into timeout, auth, protocol, and generic reasons without leaking secrets or repeating prefixes', async () => {
+    let mode: 'timeout' | 'auth401' | 'auth403' | 'protocol' | 'generic' | 'healthy' = 'timeout'
+    const server = createServer((req, res) => {
+      if (mode === 'timeout') return
+      if (mode === 'auth401') { res.writeHead(401, { 'Content-Type': 'text/plain' }).end('Unauthorized token=SECRET_VALUE'); return }
+      if (mode === 'auth403') { res.writeHead(403, { 'Content-Type': 'text/plain' }).end('Forbidden key=SECRET_VALUE'); return }
+      if (mode === 'generic') { res.writeHead(500, { 'Content-Type': 'text/plain' }).end('Internal Server Error SECRET_VALUE'); return }
+      if (req.method === 'DELETE' || req.method === 'GET') { res.writeHead(200).end(); return }
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8')
+        if (!raw) { res.writeHead(200).end(); return }
+        const msg = JSON.parse(raw) as { id?: string | number; method: string }
+        if (msg.method === 'notifications/initialized') { res.writeHead(202).end(); return }
+        if (mode === 'protocol') {
+          if (msg.method === 'server/discover') {
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+              jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' },
+            }))
+            return
+          }
+          if (msg.method === 'initialize') {
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+              jsonrpc: '2.0', id: msg.id,
+              result: { protocolVersion: '2099-01-01', capabilities: { tools: {} }, serverInfo: { name: 'incompatible', version: '1.0.0' } },
+            }))
+            return
+          }
+        }
+        if (msg.method === 'server/discover') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' },
+          }))
+          return
+        }
+        if (msg.method === 'initialize') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'recovered', version: '1.0.0' } },
+          }))
+          return
+        }
+        if (msg.method === 'tools/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { tools: [{ name: 'ok', description: 'ok', inputSchema: { type: 'object', properties: {} } }] },
+          }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' },
+        }))
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address() as { port: number }
+    const url = `http://127.0.0.1:${address.port}/mcp`
+    try {
+      const { service } = await setup([], {}, 120)
+      service.setGatewayMcps([{
+        name: 'classified-mcp',
+        endpoint: url,
+        label: '分类探测测试',
+        query: { token: 'SECRET_VALUE' },
+        headers: { Authorization: 'Bearer SECRET_VALUE' },
+        expiresAt: Date.now() + 60_000,
+      }])
+
+      const cases: Array<[typeof mode, string, string]> = [
+        ['timeout', 'probe_timeout', '连接超时，请检查网络或调大连接超时时间。'],
+        ['auth401', 'probe_auth_failed', '认证失败，请检查凭证或访问权限。'],
+        ['auth403', 'probe_auth_failed', '认证失败，请检查凭证或访问权限。'],
+        ['protocol', 'probe_protocol_incompatible', '服务端 MCP 协议响应不兼容，请联系服务提供方或检查协议版本。'],
+        ['generic', 'probe_failed', '请检查网络、服务与凭证后重新探测。'],
+      ]
+      for (const [nextMode, code, message] of cases) {
+        mode = nextMode
+        const result = await service.probe({ id: 'classified-mcp' }, new AbortController().signal)
+        expect(result.readiness.state).toBe('error')
+        expect(result.readiness.reasons).toEqual([{ code, message }])
+        expect(message.startsWith('连接失败')).toBe(false)
+        expect(JSON.stringify(result)).not.toContain('SECRET_VALUE')
+      }
+
+      // Recovering clears lastFailure so readiness returns cleanly to ready.
+      mode = 'healthy'
+      const recovered = await service.probe({ id: 'classified-mcp' }, new AbortController().signal)
+      expect(recovered.readiness.state).toBe('ready')
+      expect(recovered.readiness.reasons).toEqual([])
+      expect(recovered.toolCount).toBe(1)
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
   })
 })

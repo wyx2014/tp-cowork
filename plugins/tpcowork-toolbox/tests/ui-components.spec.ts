@@ -7,6 +7,9 @@ import { Mcp } from '../src/ui/Mcp.tsx'
 import { Teams } from '../src/ui/teams/index.tsx'
 import { TpcoworkHub } from '../src/ui/tpcoworkhub/index.tsx'
 import { actions, catalog, t } from './ui-fixture.ts'
+import { zh, type UiKey } from '../src/ui/locales.ts'
+
+const tZh = (key: UiKey, params?: Record<string, unknown>): string => zh[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
 
 afterEach(cleanup)
 describe('toolbox user paths', () => {
@@ -301,6 +304,33 @@ describe('toolbox user paths', () => {
     expect(alert.getAttribute('data-state')).toBe('failure')
     expect(alert.textContent).toContain('Upstream timeout')
     expect(screen.queryByText('Probe finished. Review the connection status.')).toBeNull()
+  })
+  it('renders categorized probe failure toasts without duplicate failure prefixes in Chinese and English', async () => {
+    const cases = [
+      { code: 'probe_timeout', message: '连接超时，请检查网络或调大连接超时时间。' },
+      { code: 'probe_auth_failed', message: '认证失败，请检查凭证或访问权限。' },
+      { code: 'probe_protocol_incompatible', message: '服务端 MCP 协议响应不兼容，请联系服务提供方或检查协议版本。' },
+      { code: 'probe_failed', message: '请检查网络、服务与凭证后重新探测。' },
+      { code: 'probe_failed', message: '连接失败，请检查网络、服务与凭证后重新探测。' },
+    ]
+    for (const reason of cases) {
+      const api = actions(), current = catalog()
+      api.mcpProbe = vi.fn(async () => ({ ...current.mcp.items[0]!, readiness: { state: 'error', reasons: [reason] } }))
+      const view = render(React.createElement(Mcp, { load: { value: current.mcp, failed: false, loading: false }, available: true, query: '', t: tZh, actions: api }))
+      fireEvent.click(screen.getByRole('button', { name: '探测连接' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert.textContent).not.toContain('连接失败：连接失败')
+      expect(alert.textContent).toContain(reason.message.replace(/^连接失败，/, ''))
+      view.unmount()
+      cleanup()
+    }
+    const api = actions(), current = catalog()
+    api.mcpProbe = vi.fn(async () => ({ ...current.mcp.items[0]!, readiness: { state: 'error', reasons: [{ code: 'probe_failed', message: 'Connection failed: network unreachable' }] } }))
+    render(React.createElement(Mcp, { load: { value: current.mcp, failed: false, loading: false }, available: true, query: '', t, actions: api }))
+    fireEvent.click(screen.getByRole('button', { name: 'Probe connection' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent?.toLowerCase()).not.toContain('connection failed: connection failed')
+    expect(alert.textContent).toContain('network unreachable')
   })
   it('disables a team detail action when the team is removed from the live catalog', () => {
     const api = actions(), current = catalog()
