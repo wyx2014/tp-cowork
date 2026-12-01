@@ -23,7 +23,7 @@ function translator(messages: Record<string, string>) {
     (messages[key] ?? key).replace(/\{(\w+)\}/gu, (_match, name: string) => String(params?.[name] ?? ''))
 }
 
-it('renders the reference About TP CoWork card with dynamic product version, Apple Silicon note, copyright and OK dismissal', async () => {
+it('renders the reference About TP Cowork card with dynamic product version, Apple Silicon note, copyright and OK dismissal', async () => {
   expect((zh.ui as Record<string, unknown>).aboutVersionValue).toBeUndefined()
   expect((en.ui as Record<string, unknown>).aboutVersionValue).toBeUndefined()
   const HelpMenu = createHelpMenu(React, createPortal, primitives, 'data:image/png;base64,AA==', 'frame', {
@@ -58,19 +58,19 @@ it('renders the reference About TP CoWork card with dynamic product version, App
 
   await waitFor(() => expect(desktop.deviceInfo).toHaveBeenCalledOnce())
   fireEvent.click(screen.getByRole('button', { name: '帮助' }))
-  fireEvent.click(await screen.findByRole('menuitem', { name: '关于 TP CoWork' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: '关于 TP Cowork' }))
 
-  const dialog = await screen.findByRole('dialog', { name: '关于 TP CoWork' })
+  const dialog = await screen.findByRole('dialog', { name: '关于 TP Cowork' })
   expect(dialog.getAttribute('data-dsh-modal')).toBe('headless')
   expect(dialog.classList.contains('tpcowork-about-dialog')).toBe(true)
   expect(getComputedStyle(dialog).getPropertyValue('--dsh-modal-width').trim()).toBe('256px')
   expect(getComputedStyle(dialog).maxWidth).toBe('256px')
-  expect(within(dialog).getByRole('heading', { level: 2 }).textContent).toBe(`TP CoWork版本 ${productVersion}`)
+  expect(within(dialog).getByRole('heading', { level: 2 }).textContent).toBe(`TP Cowork版本 ${productVersion}`)
   expect(within(dialog).getByText('已针对 Apple Silicon 优化。')).toBeTruthy()
-  expect(within(dialog).getByText(`版权所有 © ${year} TP CoWork。`)).toBeTruthy()
+  expect(within(dialog).getByText(`版权所有 © ${year} TP Cowork。`)).toBeTruthy()
 
   fireEvent.click(within(dialog).getByRole('button', { name: '确定' }))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: '关于 TP CoWork' })).toBeNull())
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '关于 TP Cowork' })).toBeNull())
 
   // English locale without Apple Silicon omits the optimization line and closes on Enter.
   view.rerender(React.createElement(HelpMenu, {
@@ -83,15 +83,15 @@ it('renders the reference About TP CoWork card with dynamic product version, App
     workspace: false,
   }))
   fireEvent.click(screen.getByRole('button', { name: 'Help' }))
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'About TP CoWork' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'About TP Cowork' }))
 
-  const enDialog = await screen.findByRole('dialog', { name: 'About TP CoWork' })
-  expect(within(enDialog).getByRole('heading', { level: 2 }).textContent).toBe(`TP CoWorkversion ${productVersion}`)
+  const enDialog = await screen.findByRole('dialog', { name: 'About TP Cowork' })
+  expect(within(enDialog).getByRole('heading', { level: 2 }).textContent).toBe(`TP Coworkversion ${productVersion}`)
   expect(within(enDialog).queryByText('Optimized for Apple Silicon.')).toBeNull()
-  expect(within(enDialog).getByText(`Copyright © ${year} TP CoWork.`)).toBeTruthy()
+  expect(within(enDialog).getByText(`Copyright © ${year} TP Cowork.`)).toBeTruthy()
   expect(within(enDialog).getByRole('button', { name: 'OK' })).toBeTruthy()
   fireEvent.keyDown(enDialog, { key: 'Enter' })
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'About TP CoWork' })).toBeNull())
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'About TP Cowork' })).toBeNull())
 })
 
 it('shows 需求许愿池 in the Chinese help menu and feature request dialog title', async () => {

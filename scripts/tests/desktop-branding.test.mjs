@@ -106,9 +106,17 @@ test('brands the welcome flow, native menus, developer application and browser b
     const oldInput = join(harness, 'old-input.png')
     await cp(join(productRoot, product.icon), oldInput)
     await assert.rejects(convertIcon({ ...options, sources: [oldInput] }), /Icons tool not found/u)
-    // The Linux package installs the generated renditions as they are, one hicolor size each.
-    const linux = createElectronBuilderConfig({ DSH_DESKTOP_APP_ID: product.appId, DSH_DESKTOP_UNSIGNED: '1',
-      DSH_DESKTOP_STANDALONE: '1', DSH_DESKTOP_PRODUCT_CONFIG: join(productRoot, 'desktop-product.json') }, 'linux', 'x64')
+    // The Linux package installs the generated renditions as they are, one hicolor size each,
+    // and aligns desktopName, StartupWMClass and the .desktop filename with artifactPrefix.
+    const linuxProduct = JSON.parse(await readFile(join(productRoot, 'desktop-product.linux.json'), 'utf8'))
+    const linux = createElectronBuilderConfig({ DSH_DESKTOP_APP_ID: linuxProduct.appId, DSH_DESKTOP_UNSIGNED: '1',
+      DSH_DESKTOP_STANDALONE: '1', DSH_DESKTOP_PRODUCT_CONFIG: join(productRoot, 'desktop-product.linux.json'),
+      DSH_DESKTOP_PRODUCT_NAME: linuxProduct.productName, DSH_DESKTOP_DISPLAY_NAME: linuxProduct.displayName,
+      DSH_DESKTOP_ARTIFACT_PREFIX: linuxProduct.artifactPrefix }, 'linux', 'x64')
+    assert.equal(linux.extraMetadata.desktopName, `${linuxProduct.artifactPrefix}.desktop`)
+    assert.equal(linux.linux.syncDesktopName, true)
+    assert.equal(linux.linux.desktop.entry.StartupWMClass, linuxProduct.artifactPrefix)
+    assert.equal(linux.linux.desktop.entry.Name, linuxProduct.displayName)
     const set = await convertIcon({ ...options, format: 'set', sources: [linux.linux.icon] })
     assert.deepEqual(set.icons.map(icon => icon.size).sort((a, b) => a - b), [16, 24, 32, 48, 64, 128, 256, 512])
   } finally {
@@ -144,10 +152,10 @@ test('brands the welcome flow, native menus, developer application and browser b
   assert.equal(JSON.parse(await readFile(join(harness, 'apps/desktop/package.json'), 'utf8')).productName, 'TP Cowork Linux')
   assert.match(await readFile(join(harness, 'apps/desktop/src/main.ts'), 'utf8'), /process\.env\.DSH_HOME = join\(app\.getPath\('userData'\), 'harness'\)/u)
   // Visible text uses the display name; the package keeps productName, which names the data folder.
-  assert.match(await readFile(join(harness, 'apps/web/index.html'), 'utf8'), /<title>TP CoWork<\/title>/u)
+  assert.match(await readFile(join(harness, 'apps/web/index.html'), 'utf8'), /<title>TP Cowork<\/title>/u)
   const linuxLocale = await readFile(join(harness, 'apps/desktop/src/locale.ts'), 'utf8')
-  assert.match(linuxLocale, /openApplication: 'Open TP CoWork'/u)
-  assert.match(linuxLocale, /quitApplication: '退出 TP CoWork'/u)
+  assert.match(linuxLocale, /openApplication: 'Open TP Cowork'/u)
+  assert.match(linuxLocale, /quitApplication: '退出 TP Cowork'/u)
   assert.doesNotMatch(linuxLocale, /TP Cowork Linux/u)
   assert.match(await readFile(join(harness, 'apps/desktop/scripts/electron-builder-config.mjs'), 'utf8'), /DSH_DESKTOP_PRODUCT_NAME \?\? 'TP Cowork Linux'/u)
   const linuxFirst = await Promise.all(files.map(file => readFile(join(harness, file))))

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "productName": "TP Cowork Linux",
-  "displayName": "TP CoWork",
+  "displayName": "TP Cowork",
   "artifactPrefix": "tpcowork-linux",
   "appId": "com.tparuyi.tpcowork.dsh.linux",
   "icon": "branding/icon.png",

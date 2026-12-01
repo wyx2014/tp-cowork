@@ -1477,7 +1477,7 @@ body[data-tpcowork-ui] .tpcowork-guide-dialog-body {
   body[data-tpcowork-ui] .tpcowork-guide-nav-back,
   body[data-tpcowork-ui] .tpcowork-guide-skip { transition: none; }
 }
-/* ZCode's Zai Light / Zai Dark welcome surface, with one TP CoWork account action. */
+/* ZCode's Zai Light / Zai Dark welcome surface, with one TP Cowork account action. */
 body[data-tpcowork-ui] .tpcowork-login-modal {
   position: fixed;
   inset: 0;
