@@ -491,4 +491,64 @@ describe('unified installer', () => {
     }
     expect(manifestsChecked).toBe(entries.length)
   })
+
+  it('ignores relative links inside Markdown code blocks and inline code, keeps outside links strict, and rejects malformed percent-encoding', () => {
+    const file = (path: string, content: string) => {
+      const bytes = Buffer.from(content, 'utf8')
+      return { path, bytes, sha256: sha256(bytes) }
+    }
+
+    // Fenced backtick/tilde blocks, nested fences, blockquote fences, and inline code spans should not require files.
+    const codeExamples = [
+      'Example usage:',
+      '```markdown',
+      'See [demo](scripts/example.py) and [asset](assets/sample.bin).',
+      '```',
+      '',
+      '~~~md',
+      'Also [guide](references/nonexistent.md).',
+      '~~~',
+      '',
+      '````markdown',
+      '```',
+      '[nested](scripts/nested.py)',
+      '```',
+      '````',
+      '',
+      '> ```python',
+      '> # [quoted](scripts/quoted.py)',
+      '> ```',
+      '',
+      'Inline `[demo](scripts/inline.py)` and double ``use `ticks` [demo](assets/inline.bin)`` and ```[triple](references/inline.md)```.',
+    ].join('\n')
+    expect(() => validateFiles([file('SKILL.md', text(codeExamples))], 99999, 100)).not.toThrow()
+
+    // Real links outside code blocks/spans still strictly require the referenced file.
+    const realMissingAfterFence = [
+      '```markdown',
+      '[demo](scripts/example.py)',
+      '```',
+      'Run [real](scripts/missing.py) next.',
+    ].join('\n')
+    expect(() => validateFiles([file('SKILL.md', text(realMissingAfterFence))], 99999, 100))
+      .toThrowError(expect.objectContaining({ code: 'skills/missing-resource' }))
+
+    // Unmatched or backslash-escaped backticks must not hide a real missing link.
+    expect(() => validateFiles([file('SKILL.md', text('Unmatched ` tick before [run](scripts/missing.py).'))], 99999, 100))
+      .toThrowError(expect.objectContaining({ code: 'skills/missing-resource' }))
+    expect(() => validateFiles([file('SKILL.md', text('Escaped \\`[run](scripts/missing.py)\\` still counts.'))], 99999, 100))
+      .toThrowError(expect.objectContaining({ code: 'skills/missing-resource' }))
+
+    // Valid real link passes when the referenced resource is present.
+    expect(() => validateFiles([
+      file('SKILL.md', text('```md\n[demo](scripts/example.py)\n```\nRun [real](scripts/real.py).')),
+      file('scripts/real.py', 'print("ok")\n'),
+    ], 99999, 100)).not.toThrow()
+
+    // Malformed percent-encoding safely throws skills/unsafe-resource-path instead of uncaught URIError.
+    expect(() => validateFiles([file('SKILL.md', text('Broken [bad](scripts/%E0%A4%A.py).'))], 99999, 100))
+      .toThrowError(expect.objectContaining({ code: 'skills/unsafe-resource-path' }))
+    expect(() => validateFiles([file('SKILL.md', text('Broken [pct](references/100%.md).'))], 99999, 100))
+      .toThrowError(expect.objectContaining({ code: 'skills/unsafe-resource-path' }))
+  })
 })

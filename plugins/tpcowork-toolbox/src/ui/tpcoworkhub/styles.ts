@@ -20,6 +20,7 @@ export const storeStyles = `
 .tp-store-badge[data-tone=pending] { color:light-dark(#94701d,#d9bc6c); background:light-dark(#fff9e6,#352f1d); }
 .tp-store-badge[data-tone=rejected] { color:var(--dsw-alias-state-error-primary); background:color-mix(in srgb,currentColor 6%,transparent); }
 .tp-store-replace-warning { margin:12px 0 0; padding:8px 10px; border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 28%,transparent); border-radius:6px; background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 6%,transparent); color:var(--dsw-alias-state-error-primary); font-size:12px; line-height:18px; }
+.tp-store-protected-note { margin:0; padding:8px 10px; border:1px solid color-mix(in srgb,light-dark(#94701d,#d9bc6c) 28%,transparent); border-radius:6px; background:light-dark(#fff9e6,#352f1d); color:light-dark(#94701d,#d9bc6c); font-size:12px; line-height:18px; }
 .tp-toolbox .tp-store-download { flex-shrink:0; width:32px; height:32px; min-height:32px; padding:0; color:var(--dsw-alias-label-secondary); opacity:0; transition:opacity .15s,color .15s; }
 .tp-store-card:hover .tp-store-download,.tp-store-card:focus-within .tp-store-download,.tp-store-download:disabled { opacity:1; }
 .tp-toolbox .tp-store-download:hover:not(:disabled) { color:light-dark(#aa531a,#edaa73); background:color-mix(in srgb,currentColor 8%,transparent); }

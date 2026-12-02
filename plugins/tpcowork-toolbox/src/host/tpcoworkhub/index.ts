@@ -707,7 +707,10 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     }
     try {
       validateFiles(files, this.installer.options.maxBytes, this.installer.options.maxFiles)
-    } catch { throw new TpcoworkHubError('invalid-package') }
+    } catch (error) {
+      if (error instanceof SkillError) throw error
+      throw new TpcoworkHubError('invalid-package')
+    }
     signal.throwIfAborted()
     return { files, hubEndpoint: this.endpoint(), slug: snapshot.skill.name }
   }

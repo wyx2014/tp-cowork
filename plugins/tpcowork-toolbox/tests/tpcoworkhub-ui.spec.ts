@@ -325,3 +325,123 @@ it('shows unmanaged legacy confirmation copy with warning and backup folder link
   fireEvent.click(within(dialog).getByRole('button', { name: 'Open skill folder' }))
   expect(api.openSkillDirectory).toHaveBeenCalledWith('/Users/test/workspace/skills/a-stock-analysis-1-0-0/')
 })
+
+it('maps granular skill validation errors and package-changed to distinct localized messages', () => {
+  const cases: ReadonlyArray<readonly [string, keyof typeof zh]> = [
+    ['tpcoworkhub/package-changed', 'hubPackageChanged'],
+    ['skills/tpcoworkhub-package-changed', 'hubPackageChanged'],
+    ['skills/invalid-frontmatter', 'skillInvalidFrontmatter'],
+    ['skills/missing-resource', 'hubMissingResources'],
+    ['skills/missing-entry', 'hubMissingResources'],
+    ['skills/resource-hash', 'skillResourceHash'],
+    ['skills/package-hash', 'skillPackageHash'],
+    ['skills/unsafe-resource-path', 'skillUnsafeResourcePath'],
+    ['skills/resource-conflict', 'skillResourceConflict'],
+    ['skills/resource-size', 'skillTooLarge'],
+    ['skills/resource-count', 'skillTooLarge'],
+    ['tpcoworkhub/invalid-package', 'hubPackage'],
+    ['skills/tpcoworkhub-invalid-package', 'hubPackage'],
+    ['skills/tpcoworkhub-protocol', 'hubProtocol'],
+    ['skills/tpcoworkhub-network', 'hubNetwork'],
+    ['skills/tpcoworkhub-timeout', 'hubTimeout'],
+  ]
+  for (const [code, expected] of cases) {
+    expect(failureKey({ code })).toBe(expected)
+    expect(zh[expected].length).toBeGreaterThan(0)
+    expect(en[expected].length).toBeGreaterThan(0)
+  }
+  const distinctKeys = [
+    'hubPackageChanged',
+    'skillInvalidFrontmatter',
+    'hubMissingResources',
+    'skillResourceHash',
+    'skillUnsafeResourcePath',
+    'skillResourceConflict',
+    'skillTooLarge',
+    'hubPackage',
+  ] as const
+  expect(new Set(distinctKeys.map(key => zh[key])).size).toBe(distinctKeys.length)
+  expect(new Set(distinctKeys.map(key => en[key])).size).toBe(distinctKeys.length)
+})
+
+it('shows package-changed feedback and auto-refreshes stale detail snapshots so retry succeeds', async () => {
+  const api = actions()
+  let version = 1
+  api.hubList = vi.fn(async () => ({ items: [
+    { id: 'hub-1', name: 'Research skill', description: 'Find sources', versionId: `v${version}`, version: `${version}.0.0` },
+  ] }))
+  api.hubDetail = vi.fn(async () => ({
+    skill: { id: 'hub-1', name: 'Research skill', description: 'Find sources', versionId: `v${version}`, version: `${version}.0.0` },
+    fingerprint: `sha256:${version}`,
+    content: `# Research v${version}`,
+    files: [{ path: 'SKILL.md', size: 12, sha256: `${version}`, contentType: 'text/markdown' }],
+  }))
+  api.hubInstall = vi.fn(async request => {
+    if (request.source.kind === 'tpcoworkhub' && request.source.versionId === 'v1') {
+      version = 2
+      return { state: 'failed', operationId: 'stale', error: { code: 'skills/tpcoworkhub-package-changed', message: 'stale' } }
+    }
+    return { state: 'installed', operationId: 'fresh', skillId: 'skill-1', fingerprint: 'sha256:2' }
+  })
+
+  render(React.createElement('section', { className: 'tp-toolbox' },
+    React.createElement(TpcoworkHub, { available: true, epoch: 1, skills: catalog().skills, t, query: '', actions: api })))
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Details: /Research skill' }))
+  await screen.findByText('# Research v1')
+  fireEvent.click(screen.getByRole('button', { name: 'Download to My skills' }))
+
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain(en.hubPackageChanged)
+  await screen.findByText('# Research v2')
+  await waitFor(() => expect(api.hubDetail).toHaveBeenCalledTimes(2))
+  await waitFor(() => expect(api.hubList).toHaveBeenCalledTimes(2))
+
+  fireEvent.click(screen.getByRole('button', { name: 'Download to My skills' }))
+  await waitFor(() => expect(api.hubInstall).toHaveBeenLastCalledWith(expect.objectContaining({
+    source: { kind: 'tpcoworkhub', skillId: 'hub-1', versionId: 'v2', fingerprint: 'sha256:2' },
+  }), expect.anything()))
+  await waitFor(() => expect(screen.getByRole('status').getAttribute('data-state')).toBe('success'))
+})
+
+it('marks bundled and project same-name collisions as protected conflicts without offering replace-local', async () => {
+  const baseSkill = catalog().skills.items[0]!
+  const skills = {
+    revision: 1,
+    complete: true,
+    items: [
+      { ...baseSkill, id: 'bundled:office-docx', name: 'office-docx', origin: 'bundled' as const, installed: true },
+      { ...baseSkill, id: 'project:team-guide', name: 'team-guide', origin: 'project' as const, installed: true },
+      { ...baseSkill, id: 'bundled:uninstalled-demo', name: 'uninstalled-demo', origin: 'bundled' as const, installed: false },
+    ],
+  }
+
+  expect(resolveStoreSkillStatus({ id: 'hub-docx', name: 'office-docx', description: '', versionId: 'v1', version: '1.0.0' }, skills))
+    .toMatchObject({ kind: 'conflict-other-source', reason: 'protected', modified: false, local: expect.objectContaining({ origin: 'bundled' }) })
+  expect(resolveStoreSkillStatus({ id: 'hub-proj', name: 'team-guide-slug', skillName: 'Team-Guide', description: '', versionId: 'v1', version: '1.0.0' }, skills))
+    .toMatchObject({ kind: 'conflict-other-source', reason: 'protected', modified: false, local: expect.objectContaining({ origin: 'project' }) })
+  expect(resolveStoreSkillStatus({ id: 'hub-uninstalled', name: 'uninstalled-demo', description: '', versionId: 'v1', version: '1.0.0' }, skills).kind)
+    .toBe('not-installed')
+
+  const api = actions()
+  api.hubList = vi.fn(async () => ({ items: [
+    { id: 'hub-docx', name: 'office-docx', description: 'Store docx', versionId: 'v1', version: '1.0.0' },
+  ] }))
+  api.hubDetail = vi.fn(async () => ({
+    skill: { id: 'hub-docx', name: 'office-docx', description: 'Store docx', versionId: 'v1', version: '1.0.0' },
+    fingerprint: 'sha256:1', content: '# Store docx', files: [{ path: 'SKILL.md', size: 12, sha256: '1', contentType: 'text/markdown' }],
+  }))
+  render(React.createElement('section', { className: 'tp-toolbox' },
+    React.createElement(TpcoworkHub, { available: true, epoch: 1, skills, t, query: '', actions: api })))
+
+  await screen.findByText(en.storeProtectedConflict)
+  expect(screen.queryByRole('button', { name: /Download to My skills|Replace local version|Update skill/ })).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Details: /office-docx' }))
+  await screen.findByText('# Store docx')
+  expect(screen.getByText(en.storeProtectedConflict)).toBeTruthy()
+  expect(screen.getByRole('note').textContent).toBe(en.hubNameConflict)
+  expect(screen.queryByRole('button', { name: /Download to My skills|Replace local version|Update skill/ })).toBeNull()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(api.hubInstall).not.toHaveBeenCalled()
+})

@@ -10,7 +10,8 @@ import { ToolboxDetail } from '../Editor.tsx'
 import { ToolboxIcon } from '../Icon.tsx'
 
 type Snapshot = Awaited<ReturnType<TpcoworkHubApi['detail']>>
-export type StoreConflictReason = 'other-hub' | 'local-import' | 'unmanaged'
+export type StoreConflictReason = 'other-hub' | 'local-import' | 'unmanaged' | 'protected'
+type ReplaceableConflictReason = Exclude<StoreConflictReason, 'protected'>
 export type StoreSkillStatus =
   | { kind: 'installed-current'; local?: SkillItem; modified: boolean }
   | { kind: 'update-available'; local: SkillItem; modified: boolean }
@@ -19,7 +20,11 @@ export type StoreSkillStatus =
 
 type PendingConfirm =
   | { item: TpcoworkHubSkill; conflict: 'replace-owned'; local?: SkillItem; modified: false }
-  | { item: TpcoworkHubSkill; conflict: 'replace-user'; reason: StoreConflictReason | 'modified'; local?: SkillItem; modified: boolean }
+  | { item: TpcoworkHubSkill; conflict: 'replace-user'; reason: ReplaceableConflictReason | 'modified'; local?: SkillItem; modified: boolean }
+
+function isProtectedConflict(status: StoreSkillStatus): boolean {
+  return status.kind === 'conflict-other-source' && status.reason === 'protected'
+}
 
 function downloadable(item: TpcoworkHubSkill) {
   // Older public catalog responses omit moderation fields.
@@ -37,16 +42,18 @@ function skillDirectoryOf(path: string): string {
 }
 
 /**
- * Resolve a store item's relationship to locally installed personal skills.
+ * Resolve a store item's relationship to locally installed skills.
  * Same-source installations match strictly by `hubSkillId` and compare `versionId`;
- * name-only matches surface as `conflict-other-source` so another entry is never mislabeled as installed.
+ * name-only matches surface as `conflict-other-source` (including non-replaceable
+ * `bundled` / `project` skills as `reason: 'protected'`) so another entry is never mislabeled as installed.
  */
 export function resolveStoreSkillStatus(
   item: TpcoworkHubSkill,
   skills: Catalog<SkillItem> | null,
   installedVersions: ReadonlyMap<string, string> = new Map(),
 ): StoreSkillStatus {
-  const locals = (skills?.items ?? []).filter(local => local.installed && ['user', 'tpcoworkhub'].includes(local.origin))
+  const installed = (skills?.items ?? []).filter(local => local.installed)
+  const locals = installed.filter(local => ['user', 'tpcoworkhub'].includes(local.origin))
   const optimistic = installedVersions.get(item.id)
   const exact = locals.find(local => local.origin === 'tpcoworkhub' && local.hubSkillId === item.id)
   if (exact) {
@@ -67,9 +74,15 @@ export function resolveStoreSkillStatus(
       .filter((value): value is string => Boolean(value))
       .map(value => value.toLowerCase()),
   )
+  const protectedConflict = installed.find(
+    local => (local.origin === 'bundled' || local.origin === 'project') && candidates.has(local.name.toLowerCase()),
+  )
+  if (protectedConflict) {
+    return { kind: 'conflict-other-source', local: protectedConflict, reason: 'protected', modified: false }
+  }
   const conflict = locals.find(local => candidates.has(local.name.toLowerCase()))
   if (conflict) {
-    const reason: StoreConflictReason = conflict.origin === 'tpcoworkhub'
+    const reason: ReplaceableConflictReason = conflict.origin === 'tpcoworkhub'
       ? 'other-hub'
       : conflict.managed === true ? 'local-import' : 'unmanaged'
     return { kind: 'conflict-other-source', local: conflict, reason, modified: conflict.managed === false }
@@ -89,7 +102,7 @@ function Badges({ item, status, t }: { item: TpcoworkHubSkill; status: StoreSkil
     {['pending', 'rejected'].includes(item.approvalStatus ?? '') && <span className="tp-store-badge" data-tone={item.approvalStatus}>{t(item.approvalStatus === 'pending' ? 'storePending' : 'storeRejected')}</span>}
     {status.kind === 'installed-current' && <span className="tp-store-badge" data-tone="installed">{t('storeInstalledCurrent')}</span>}
     {status.kind === 'update-available' && <span className="tp-store-badge" data-tone="update">{t('storeUpdateAvailable')}</span>}
-    {status.kind === 'conflict-other-source' && <span className="tp-store-badge" data-tone="conflict">{t('storeLocalConflict')}</span>}
+    {status.kind === 'conflict-other-source' && <span className="tp-store-badge" data-tone="conflict">{t(status.reason === 'protected' ? 'storeProtectedConflict' : 'storeLocalConflict')}</span>}
     {status.kind !== 'not-installed' && status.modified && <span className="tp-store-badge" data-tone="modified">{t('storeLocalModified')}</span>}
   </>
 }
@@ -118,6 +131,7 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
   const [installing, setInstalling] = React.useState(false)
   const [acting, setActing] = React.useState<string | null>(null)
   const [revision, setRevision] = React.useState(0)
+  const [detailRevision, setDetailRevision] = React.useState(0)
   const generation = React.useRef(0)
   const installController = React.useRef<AbortController | null>(null)
   const mountedRef = React.useRef(true)
@@ -199,6 +213,10 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
         if (current.signal.aborted && key !== 'hubUncertain') {
           installToast.show('cancelled', t('cancelled'))
         } else {
+          if (key === 'hubPackageChanged') {
+            setDetailRevision(value => value + 1)
+            refresh()
+          }
           const visible = visibleFailure(key)
           if (visible) {
             installToast.show('failure', t(failedKey, { name: item.name, reason: t(visible) }))
@@ -220,6 +238,10 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
       return
     }
     if (status.kind === 'conflict-other-source') {
+      if (status.reason === 'protected') {
+        installToast.show('failure', t('storeDownloadFailedReason', { name: item.name, reason: t('hubNameConflict') }))
+        return
+      }
       setConfirm({ item, conflict: 'replace-user', reason: status.reason, local: status.local, modified: status.modified })
       return
     }
@@ -249,7 +271,7 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
     </>}>
     {showHighRiskWarning && <p className="tp-store-replace-warning" role="alert">{t('storeReplaceModifiedWarning')}</p>}
   </Modal>
-  if (detail) return <>{toastNode}<HubDetail key={detail.item.id} item={detail.item} statusOf={statusOf} actions={actions} t={t} canInstall={canInstall} busy={installing} anchorRef={anchorRef} returnFocusId={detail.focusId} returnScrollTop={detail.scrollTop}
+  if (detail) return <>{toastNode}<HubDetail key={detail.item.id} item={detail.item} refreshRevision={detailRevision} statusOf={statusOf} actions={actions} t={t} canInstall={canInstall} busy={installing} anchorRef={anchorRef} returnFocusId={detail.focusId} returnScrollTop={detail.scrollTop}
     onDownload={snapshot => download({ ...detail.item, ...snapshot.skill }, snapshot)} onClose={() => { if (!installing) setDetail(null) }} />{confirmDialog}</>
   if (!available) return <SectionLayout><p role="status">{t('unavailable')}</p></SectionLayout>
   return <SectionLayout>
@@ -271,7 +293,7 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
             {!!item.tags?.length && <span className="tp-store-tags">{item.tags.join(' · ')}</span>}
           </span>
         </button>
-        {downloadable(item) && <button type="button" className="tp-store-download" aria-label={`${actionLabel}: /${item.name}`} title={actionLabel} disabled={!canInstall} onClick={() => download(item)}>
+        {downloadable(item) && !isProtectedConflict(status) && <button type="button" className="tp-store-download" aria-label={`${actionLabel}: /${item.name}`} title={actionLabel} disabled={!canInstall} onClick={() => download(item)}>
           <ToolboxIcon name={busy ? 'spinner' : status.kind === 'not-installed' ? 'download' : 'refresh'} size={17} />
         </button>}
       </article>
@@ -285,25 +307,26 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
     {confirmDialog}
   </SectionLayout>
 }
-function HubDetail({ item, statusOf, actions, t, onClose, onDownload, canInstall, busy, anchorRef, returnFocusId, returnScrollTop }: {
-  item: TpcoworkHubSkill; statusOf(skill: TpcoworkHubSkill): StoreSkillStatus; actions: SectionProps['actions']; t: SectionProps['t']; onClose(): void; onDownload(snapshot: Snapshot): void; canInstall: boolean; busy: boolean; anchorRef: React.RefObject<HTMLDivElement>; returnFocusId: string; returnScrollTop: number
+function HubDetail({ item, refreshRevision, statusOf, actions, t, onClose, onDownload, canInstall, busy, anchorRef, returnFocusId, returnScrollTop }: {
+  item: TpcoworkHubSkill; refreshRevision: number; statusOf(skill: TpcoworkHubSkill): StoreSkillStatus; actions: SectionProps['actions']; t: SectionProps['t']; onClose(): void; onDownload(snapshot: Snapshot): void; canInstall: boolean; busy: boolean; anchorRef: React.RefObject<HTMLDivElement>; returnFocusId: string; returnScrollTop: number
 }) {
   const [detail, setDetail] = React.useState<Snapshot | null>(null)
   const [failed, setFailed] = React.useState<UiKey | null>(null)
   const [retry, setRetry] = React.useState(0)
-  React.useEffect(() => { let active = true; const controller = new AbortController(); setFailed(null); setDetail(null); void actions.hubDetail({ id: item.id, preview: true }, controller.signal).then(value => { if (active) setDetail(value) }, error => { if (active) setFailed(failureKey(error)) }); return () => { active = false; controller.abort() } }, [item.id, actions.hubDetail, retry])
+  React.useEffect(() => { let active = true; const controller = new AbortController(); setFailed(null); setDetail(null); void actions.hubDetail({ id: item.id, preview: true }, controller.signal).then(value => { if (active) setDetail(value) }, error => { if (active) setFailed(failureKey(error)) }); return () => { active = false; controller.abort() } }, [item.id, actions.hubDetail, retry, refreshRevision])
   const current = { ...item, ...detail?.skill }
   const status = statusOf(current)
   const actionLabel = t(actionLabelKey(status))
   const failure = visibleFailure(failed)
   return <ToolboxDetail title={`/${current.name}`} subtitle={current.description || t('storeNoDescription')} section="tpcoworkhub" t={t} pending={busy} onClose={onClose} returnFocusId={returnFocusId} returnScrollTop={returnScrollTop} className="tp-store-detail"
-    actions={downloadable(current) && <Button className="tp-toolbox-primary" disabled={!detail?.skill.versionId || !canInstall} onClick={() => { if (detail) onDownload(detail) }}><ToolboxIcon name={busy ? 'spinner' : status.kind === 'not-installed' ? 'download' : 'refresh'} />{actionLabel}</Button>}>
+    actions={downloadable(current) && !isProtectedConflict(status) && <Button className="tp-toolbox-primary" disabled={!detail?.skill.versionId || !canInstall} onClick={() => { if (detail) onDownload(detail) }}><ToolboxIcon name={busy ? 'spinner' : status.kind === 'not-installed' ? 'download' : 'refresh'} />{actionLabel}</Button>}>
     <div ref={anchorRef} className="tp-store-detail-meta">
       <Badges item={current} status={status} t={t} />
       {current.ownerHandle && <span>{t('storeAuthor', { author: current.ownerHandle })}</span>}
       {current.version && <span>{t('version')} {current.version}</span>}
       {current.skillName && current.skillName !== current.name && <span>/{current.skillName}</span>}
     </div>
+    {isProtectedConflict(status) && <p className="tp-store-protected-note" role="note">{t('hubNameConflict')}</p>}
     {!!current.tags?.length && <div className="tp-store-detail-tags">{current.tags.map(tag => <span key={tag}>{tag}</span>)}</div>}
     {failure ? <div><p role="alert">{t(failure)}</p><Button onClick={() => setRetry(value => value + 1)}>{t('refresh')}</Button></div> : !detail && !failed ? <div className="tp-store-loading" role="status"><ToolboxIcon name="spinner" size={20} />{t('loading')}</div> : detail && <>
       <section className="tp-toolbox-detail-section"><h2>{t('skillContent')}</h2><pre className="tp-toolbox-content">{detail.content || t('storeNoContent')}</pre></section>

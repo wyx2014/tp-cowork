@@ -1,18 +1,23 @@
 import * as React from 'react'
 import type { UiKey } from '../locales.ts'
+import { operationFailure } from '../shared.tsx'
 import type { T } from '../types.ts'
 
 export function failureKey(error: unknown): UiKey {
   const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
   if (/session-expired|login-required/.test(code)) return 'hubExpired'
   if (/not-configured/.test(code)) return 'hubUnconfigured'
-  if (/tpcoworkhub\/protocol$/.test(code)) return 'hubProtocol'
-  if (/tpcoworkhub\/network$/.test(code)) return 'hubNetwork'
-  if (/tpcoworkhub\/timeout$/.test(code)) return 'hubTimeout'
+  if (/tpcoworkhub\/protocol$|skills\/tpcoworkhub-protocol$/.test(code)) return 'hubProtocol'
+  if (/tpcoworkhub\/network$|skills\/tpcoworkhub-network$/.test(code)) return 'hubNetwork'
+  if (/tpcoworkhub\/timeout$|skills\/tpcoworkhub-timeout$/.test(code)) return 'hubTimeout'
   if (/source-mismatch/.test(code)) return 'hubSourceMismatch'
   if (/not-owned/.test(code)) return 'hubNotOwned'
   if (/user-modified/.test(code)) return 'hubUserModified'
   if (/name-conflict|bundled-protected/.test(code)) return 'hubNameConflict'
+  if (/package-changed/.test(code)) return 'hubPackageChanged'
+  if (code === 'skills/missing-resource' || code === 'skills/missing-entry') return 'hubMissingResources'
+  const specific = operationFailure(error)
+  if (specific !== 'failed') return specific
   if (/package|resource|source-changed/.test(code)) return 'hubPackage'
   if (/unsafe-upload/.test(code)) return 'hubUnsafe'
   if (/publish-uncertain/.test(code)) return 'hubUncertain'
