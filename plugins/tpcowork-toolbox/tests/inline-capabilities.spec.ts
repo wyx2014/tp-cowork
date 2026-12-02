@@ -97,6 +97,30 @@ function pickSlashSkill(b: ReturnType<typeof bench>, start: number, end: number)
 }
 
 describe('inline capability selection', () => {
+  it('sends a selected connector with its MCP identity and preserves file mentions and older chats', async () => {
+    const b = bench()
+    b.model.state.update(state => {
+      state.choices.s1!.catalog!.mcp.items[0]!.label = '全量-取数版'
+    })
+    const connectors = choiceCommands({
+      loadChoice: async () => {}, choose: (sessionId, patch) => b.model.choose(sessionId, patch),
+      choice: () => b.choice(), available: () => true, t,
+    }).find(command => command.name === 'connectors')!.ui
+    if (connectors.kind !== 'popupSelect') throw new Error('Expected connector popup')
+    const session = { sessionId: 's1' as SessionId }
+    const option = (await connectors.options(session, new AbortController().signal)).find(row => row.label === '全量-取数版')!
+    b.shell.setDraft('帮我看下青岛啤酒情况 @notes.txt')
+    await connectors.onSelect(option, session)
+    await vi.waitFor(() => expect(b.refs()).toHaveLength(1))
+    b.shell.submit()
+    await vi.waitFor(() => expect(b.sink).toHaveBeenCalledOnce())
+    expect(b.sink.mock.calls[0]![0]).toBe('帮我看下青岛啤酒情况 @notes.txt #MCP[juyuan "全量-取数版"]')
+    expect(b.choice().draft.mcpIds).toEqual(['juyuan'])
+
+    const legacy = render(sentUserText('@全量-取数版', capabilityTextReferences(b.choice())!, { openFile: vi.fn(), openSkill: vi.fn() }))
+    expect(legacy.container.querySelector('[data-ref-chip="mcp"]')?.textContent).toBe('全量-取数版')
+  })
+
   it.each([zh, en])('shows the localized skill creator label while retaining its invocation until the user sends', async copy => {
     const translate = (key: UiKey, params?: Record<string, unknown>) => copy[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
     const b = bench(name => skillPresentation(name, translate).label)
@@ -292,7 +316,7 @@ describe('inline capability selection', () => {
     b.model.choose('s1', { skillIds: ['bundled:office-docx'], mcpIds: ['juyuan'] })
     await vi.waitFor(() => expect(b.refs()).toHaveLength(2))
     b.shell.submit()
-    await vi.waitFor(() => expect(b.sink).toHaveBeenCalledWith('报告正文 $office-docx @聚源', [], 'queue', expect.any(AbortSignal)))
+    await vi.waitFor(() => expect(b.sink).toHaveBeenCalledWith('报告正文 $office-docx #MCP[juyuan "聚源"]', [], 'queue', expect.any(AbortSignal)))
     expect(b.refs()).toHaveLength(2)
     expect(b.shell.snapshot.draft).not.toContain('报告正文')
     expect(b.choice().draft.mcpIds).toEqual(['juyuan'])

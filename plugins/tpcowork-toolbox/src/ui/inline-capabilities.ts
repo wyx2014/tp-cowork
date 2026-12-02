@@ -62,6 +62,11 @@ function decode(ref: string): Capability | undefined {
   }
 }
 
+/** DSH reserves @path for files. The MCP id matches the server's tool namespace. */
+function mcpMention(id: string, label: string): string {
+  return `#MCP[${id} ${JSON.stringify(label)}]`
+}
+
 /**
  * Project a capability reference to readable clipboard and message text.
  * @param ref - source-owned serialized reference.
@@ -70,6 +75,7 @@ function decode(ref: string): Capability | undefined {
 export function capabilityClipboardText(ref: string): string {
   const capability = decode(ref)
   if (!capability) throw new Error('toolbox/invalid-reference')
+  if (capability.kind === 'mcp') return mcpMention(capability.id, capability.label)
   return `${capability.kind === 'skill' ? '$' : '@'}${capability.label}`
 }
 
@@ -88,7 +94,10 @@ export function capabilityTextReferences(choice: Choice | undefined, presentatio
       ...(item.path === undefined ? {} : { path: item.path }),
       ...(presentation?.(item.name)),
     })),
-    ...catalog.mcp.items.map(item => ({ text: `@${item.label}`, kind: 'mcp' as const, name: item.label, iconSrc: mcpIcon(item.id) })),
+    ...catalog.mcp.items.flatMap(item => {
+      const reference = { kind: 'mcp' as const, name: item.label, iconSrc: mcpIcon(item.id) }
+      return [{ ...reference, text: mcpMention(item.id, item.label) }, { ...reference, text: `@${item.label}` }]
+    }),
     ...catalog.teams.items.map(item => ({ text: `@${item.name}`, kind: 'team' as const, name: item.name, iconSrc: teamIcon(item.id) })),
   ]
 }

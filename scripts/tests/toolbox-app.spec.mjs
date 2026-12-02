@@ -19,8 +19,10 @@ const root = fileURLToPath(new URL('../../', import.meta.url))
 const artifacts = join(root, 'artifacts/toolbox-acceptance')
 const toolbox = join(root, 'plugins/tpcowork-toolbox')
 const requireToolbox = createRequire(join(toolbox, 'package.json'))
-const migrated = JSON.parse(await readFile(join(root, 'docs/toolbox/skills-migrated.json'), 'utf8'))
-const skillCount = migrated.skills.length
+async function migratedSkillCount() {
+  const migrated = JSON.parse(await readFile(join(root, 'docs/toolbox/skills-migrated.json'), 'utf8'))
+  return migrated.skills.length
+}
 
 async function launchToolboxApp({ appearance = false, hubEndpoint = '' } = {}) {
   // requireBuilt uses require(ESM); Node's require resolver needs filesystem paths.
@@ -219,6 +221,7 @@ it('browses compact store rows, previews and installs skills, confirms updates a
 })
 
 it('opens team and skill details as breadcrumb pages and restores the catalog', async () => {
+  const skillCount = await migratedSkillCount()
   const { scaffold, page, panel, tabs, errors } = await launchToolboxApp({ appearance: true })
   const review = join(root, 'artifacts/toolbox-detail-pages-2026-10-19')
   await mkdir(review, { recursive: true })
@@ -373,6 +376,7 @@ it('shows rich team profiles and prepares drafts from task examples and use case
 })
 
 it('manages four real toolbox pages through the native browser', async () => {
+  const skillCount = await migratedSkillCount()
   const { scaffold, page, panel, tabs, errors, userRoot } = await launchToolboxApp()
   await tabs.getByRole('button', { name: '技能', exact: true }).click()
   await expect.poll(() => panel.locator('article').count(), { timeout: 30000 }).toBe(skillCount)
@@ -629,6 +633,41 @@ it('integrates capabilities into the native Add menu and delivers both teams', a
   expect(adapter.requests.length).toBeGreaterThan(25)
   expect(adapter.requests.every(request => request.provider === 'toolbox-acceptance' && request.model === 'reports')).toBe(true)
   expect(errors).toEqual([])
+})
+
+it('uses the first question as the sidebar title while sending the selected connector', async () => {
+  const { scaffold, page, adapter } = await launchToolboxApp()
+  const id = 'local-juyuan'
+  const label = '聚源数据 API'
+  await scaffold.ctx.toolboxMcp.create({ expectedRevision: (await scaffold.ctx.toolboxMcp.inventory()).revision,
+    definition: { id, label, origin: 'custom', enabled: true, transport: 'stdio', command: process.execPath,
+      args: [join(root, '../deepseek-harness/packages/mcp/mcp-client/tests/fixtures/toolbox-server.mjs')], credentials: [] } })
+  await scaffold.ctx.toolboxMcp.probe({ id }, new AbortController().signal)
+  await page.getByRole('button', { name: '新建会话', exact: true }).last().click()
+  await selectReports(page)
+  const input = page.locator('[data-composer-input]').first()
+  await page.getByRole('button', { name: '添加文件或调用指令', exact: true }).click()
+  await page.locator('[data-trigger-menu]').getByRole('option', { name: /连接器/ }).click()
+  await page.getByRole('listbox').getByRole('option', { name: new RegExp(label) })
+    .and(page.locator(':not([aria-disabled="true"])')).click()
+  await input.locator('[data-reference-kind="mcp"]').waitFor()
+  await input.focus()
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End')
+  const question = '帮我看下A股早上市场情况'
+  await page.keyboard.insertText(' ' + question)
+  const accepted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/toolboxTasks/submit')
+  const before = adapter.requests.length
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  const response = await accepted
+  expect((await response.json()).result).toMatchObject({ ok: true, value: { context: { mcp: [{ id }] } } })
+  const { sessionId } = response.request().postDataJSON().payload.args.request.message
+  const row = page.locator(`[data-row-key="session:${sessionId}"]`)
+  await row.getByText(question, { exact: true }).waitFor()
+  await scaffold.ctx.agents.get(sessionId).whenIdle()
+  const user = adapter.requests[before].messages.findLast(message => message.role === 'user' && message.source.kind === 'user')
+  const promptText = user.content.filter(block => block.type === 'text').map(block => block.text).join(' ')
+  expect(promptText.replace(/\s+/gu, ' ').trim()).toBe(`#MCP[${id} "${label}"] ${question}`)
+  expect(adapter.requests[before].tools?.map(tool => tool.name)).toContain(`mcp__${id}__ping`)
 })
 
 it('edits capabilities in an existing chat as inline references with the TP Cowork appearance', async () => {

@@ -33,7 +33,7 @@ exports[`inline capability selection > opens a sent add-picked skill document af
     },
   ],
   "shown": "报告正文 /office-docx 聚源",
-  "text": "报告正文 $office-docx @聚源",
+  "text": "报告正文 $office-docx #MCP[juyuan "聚源"]",
 }
 `;
 
@@ -52,6 +52,6 @@ exports[`inline capability selection > opens a sent slash-picked skill document 
     },
   ],
   "shown": "报告正文 /office-docx 聚源",
-  "text": "报告正文 $office-docx @聚源",
+  "text": "报告正文 $office-docx #MCP[juyuan "聚源"]",
 }
 `;

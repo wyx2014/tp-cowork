@@ -4,10 +4,13 @@ import { expect, it, vi } from 'vitest'
 import { fixture } from './fixture.ts'
 import { contextRecord, selectionRecord } from '../src/schema.ts'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import FileReferenceLocal, { FILE_REFERENCE_PROMPT } from '@deepseek-ai/dsh-file-reference-local'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../../deepseek-harness/packages/core/agent-loop/tests/mock-adapter.ts'
+import { startHttpMcpFixture } from '../../../../deepseek-harness/packages/mcp/mcp-client/tests/http-fixture.ts'
 import { readContext, readSelection } from '../src/host.ts'
 import type { SelectionDraft } from '../../tpcowork-toolbox/src/contracts/index.ts'
 import { selectionIssues } from '../../tpcowork-toolbox/src/client/model.ts'
+import { capabilityReferences } from '../../tpcowork-toolbox/src/ui/inline-capabilities.ts'
 
 async function choice(h: Awaited<ReturnType<typeof fixture>>): Promise<SelectionDraft> {
   const inventory = await h.ctx.toolboxTasks.selection({ sessionId: h.agent.id })
@@ -111,6 +114,34 @@ it('starts no members when the native durability barrier is unavailable, then re
   flush.mockRestore()
   await h.submit('asset-research-team')
   expect((await h.wait()).status).toBe('completed')
+})
+
+it('sends the named connector and its callable tools on the first ordinary chat request with file references enabled', async () => {
+  const h = await fixture({ skill: true, mcp: true })
+  await h.ctx.plugin(FileReferenceLocal)
+  const http = await startHttpMcpFixture()
+  try {
+    h.ctx.toolboxMcpRuntime.setGatewayMcps!([{ name: 'juyuan_api', label: '全量-取数版', endpoint: http.url, query: {}, headers: {}, expiresAt: Date.now() + 60_000 }])
+    const catalog = await h.ctx.toolboxTasks.selection({ sessionId: h.agent.id })
+    const draft = { expectedRevision: catalog.revision, team: null, skillIds: [], mcpIds: ['juyuan_api'] }
+    const [connector] = capabilityReferences({ catalog, draft, context: null, phase: 'draft', unavailable: false })
+    const tool = 'mcp__juyuan_api__ping'
+    const adapter = new MockAdapter([toolCallResponse('connector-query', tool, {}), textResponse('查询完成')])
+    adapter.listModels = async provider => [{ provider, id: 'mock', name: 'Mock' }]
+    h.ctx.llm.registerAdapter(['connector-test'], adapter)
+    await h.ctx.sessionController.selectModel({ sessionId: h.agent.id, provider: 'connector-test', model: 'mock' })
+    await h.ctx.toolboxTasks.submit({ selection: draft, message: {
+      sessionId: h.agent.id, requestId: 'connector-first' as never, mode: 'queue',
+      content: [{ type: 'text', text: `${connector!.clipboardText} 帮我看下青岛啤酒情况` }],
+    } }, signal())
+    await h.agent.whenIdle()
+    const first = adapter.requests[0]!
+    expect(first.messages.flatMap(message => message.content)).toContainEqual({ type: 'text', text: '#MCP[juyuan_api "全量-取数版"] 帮我看下青岛啤酒情况' })
+    expect(first.messages.filter(message => message.role === 'system').flatMap(message => message.content)
+      .some(part => part.type === 'text' && part.text.includes(FILE_REFERENCE_PROMPT))).toBe(true)
+    expect(first.tools?.map(item => item.name)).toContain(tool)
+    expect(http.calls).toEqual(['ping'])
+  } finally { await http.close() }
 })
 
 it('adds and removes skills and MCP in an existing ordinary chat, retaining each request snapshot', async () => {
@@ -218,7 +249,7 @@ it('keeps a selected MCP ready in chat selection and admission while its task co
 })
 
 it('does not apply a queued capability snapshot to the active message before its native claim', async () => {
-  const h = await fixture({ mcp: true })
+  const h = await fixture({ skill: true, mcp: true })
   const adapter = new MockAdapter([toolCallResponse('first-plan', 'todo_write', { todos: [{ content: '当前请求', status: 'completed' }] }), textResponse('当前请求结束'), textResponse('下一请求结束')])
   adapter.listModels = async provider => [{ provider, id: 'mock', name: 'Mock' }]
   let release!: () => void

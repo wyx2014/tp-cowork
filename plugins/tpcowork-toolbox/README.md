@@ -98,6 +98,10 @@ Windows 产品安装包统一通过根目录 `npm run build:win` 准备工具箱
 
 下游可以调用 Client 服务 `toolboxNavigation.open('teams' | 'skills' | 'mcp' | 'tpcoworkhub')`。T5/T6 的 UI 入口分别位于 `src/ui/tpcoworkhub/index.tsx`、`src/ui/teams/index.tsx`，接线说明见 `../../docs/toolbox/client-handoff.md`。
 
+从「＋ → 连接器」选择 MCP 后，编辑器显示连接器名称，复制和发送时使用 `#MCP[服务ID "显示名"]`。例如，`#MCP[juyuan "全量-取数版"]` 对应当前消息工具列表里的 `mcp__juyuan__` 前缀。旧消息中的 `@显示名` 仍可显示为连接器标签。实际能调用的工具由 Host 根据本次提交的选择加载。
+
+新会话的初始标题优先显示问题正文。首条消息只有连接器引用时，标题使用连接器显示名。
+
 ## Capability presentation and PDF
 
 Built-in skills use localized names, concise descriptions, and local icons across the skill menu, Toolbox cards, and composer references. Search accepts display names, descriptions, and canonical names. Product tool icons are local SVGs; document and browser icons retain their Zcode Apache-2.0 notices. MCP connectors and expert teams use the same colored SVG tiles in cards, detail pages, selection menus, composer chips, and sent mentions. Artwork is keyed by stable catalog IDs (including distinct Juyuan, Caihui, Playwright, stock-research, and supply-chain icons); custom connectors and other teams receive category defaults. Names, selections, and invocation identities are preserved.
