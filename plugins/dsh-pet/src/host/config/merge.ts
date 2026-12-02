@@ -2,7 +2,7 @@
  * 配置合并：把内置默认、用户层与文件宠物层叠成成品配置。
  *
  * 不读盘、不写盘；输入是已解析的对象，输出是字段已填满的新对象。
- * 必须始终成立：只填缺省、不覆盖显式值；未知字段不透传。
+ * 填充缺省值并迁移主宠的旧默认名；保留自定义值，忽略未知字段。
  * @module dsh-pet/src/host/config/merge
  */
 import { CORNER_SET, GLOBAL_DEFAULT_KEYS, isValidPetId, PET_DISPLAY_SET, warnOnce } from './constants.ts';
@@ -150,7 +150,7 @@ function mergePet(
   // name：缺失/空 → 按该宠物 id 处理（既定规则：可重复，不继承默认名字）
   const rawName = typeof p.name === 'string' ? p.name.trim() : '';
   const oldBuiltInName =
-    id === 'main' && base.name === 'CoWork' && (rawName === '蓝毛小女仆' || rawName === '蓝色小女仆');
+    id === 'main' && base.name === 'TPCowork' && ['CoWork', '蓝毛小女仆', '蓝色小女仆'].includes(rawName);
   const name = oldBuiltInName ? base.name : rawName || id;
   if (!rawName) warnOnce(`${label}:name:${id}`, `宠物「${id}」缺少 name，已按 id 处理`);
 

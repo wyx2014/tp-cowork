@@ -5,6 +5,7 @@
  * 与 styles.ts 分开是因为这里是纯字符串：改样式时 diff 只落在这里。
  * @module dsh-pet/src/client/chat/panel-css
  */
+import { CHAT_PROGRESS_CSS } from '../../shared/chat/styles.ts';
 import { px, SIZE } from './metrics.ts';
 
 /** 面板样式（选择器前缀 `pet-chat`，避免与 DSH 或其它插件撞名）。 */
@@ -438,6 +439,18 @@ export const PANEL_CSS = `
   font: var(--dsw-font-xxs-12);
 }
 
+${CHAT_PROGRESS_CSS}
+.pet-chat .dsh-pet-chat-progress {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+}
+
+/* 空闲时保留读屏状态节点，同时让它退出文档流。 */
+.pet-chat .dsh-pet-chat-progress:empty {
+  position: absolute;
+}
+
 .pet-chat-composer {
   flex: 0 0 auto;
   display: flex;
@@ -568,6 +581,10 @@ export const PANEL_CSS = `
   border-right-color: currentColor;
   border-radius: 50%;
   animation: pet-chat-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-chat-send-spinner { animation: none; }
 }
 
 /* 悬浮提示气泡：挂在 body 上按光标定位（见 ./tooltip），不在 .pet-chat 里，

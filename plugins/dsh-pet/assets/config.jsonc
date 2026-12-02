@@ -264,7 +264,7 @@
   // whisperPrompt（可选：这只宠物自己的人设，写了取代条目顶层那份；不写/留空 = 跟随条目）
   "pets": [
     {
-      "name": "CoWork",
+      "name": "TPCowork",
       "id": "main",
       "size": 300,
       "balanceEnabled": false,

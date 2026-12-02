@@ -31,6 +31,8 @@ export interface ChatDom {
   readonly getAttachment: () => ChatAttachment | undefined;
   /** 是否正在编码：发送前要等它结束，否则这条消息会漏掉图片。 */
   readonly isEncoding: () => boolean;
+  /** 根据本轮请求状态显示或收起回复等待提示。 */
+  readonly setReplyPending: (pending: boolean) => void;
   /** 临时提示（不是错误），超时自动收起。 */
   readonly flash: (text: string) => void;
   /** 从外部开录（快捷键「按住说话」用）；录不了时给一句原因，已在录时什么都不做。 */
@@ -92,6 +94,18 @@ export function createChatDom(opts: { capture?: () => Promise<EncodedImage>; hea
   err.className = 'dsh-pet-chat-err';
   err.style.display = 'none';
 
+  const progress = document.createElement('div');
+  progress.className = 'dsh-pet-chat-progress';
+  progress.setAttribute('role', 'status');
+  const dots = document.createElement('span');
+  dots.className = 'dsh-pet-chat-progress-dots';
+  dots.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < 3; i += 1) dots.appendChild(document.createElement('span'));
+  const setReplyPending = (pending: boolean): void => {
+    if (pending) progress.replaceChildren(dots, '正在思考');
+    else progress.replaceChildren();
+  };
+
   const hint = document.createElement('div');
   hint.className = 'dsh-pet-chat-hint';
   let hintTimer = 0;
@@ -136,7 +150,7 @@ export function createChatDom(opts: { capture?: () => Promise<EncodedImage>; hea
   actions.className = 'dsh-pet-chat-actions';
   actions.append(pickBtn, shotBtn, micBtn, fileInput, attach);
 
-  root.append(input, actions, hint, err);
+  root.append(input, actions, progress, hint, err);
   document.body.appendChild(root);
 
   const resizeInput = enableAutoResize(input, root);
@@ -231,6 +245,7 @@ export function createChatDom(opts: { capture?: () => Promise<EncodedImage>; hea
     setEncoded: applyEncoded,
     getAttachment: () => attachment,
     isEncoding: () => encoding || capturing,
+    setReplyPending,
     flash,
     startHear: hear.start,
     stopHear: hear.stop,

@@ -735,7 +735,7 @@ export function createDesktopPetHost(electron: DesktopPetElectronApi, options: D
         const resized = baseIcon.resize({ width: 16, height: 16 });
         if (trayPlat.templateImage) resized.setTemplateImage?.(true);
         const created = new electron.Tray(resized);
-        created.setToolTip('CoWork 桌面宠物');
+        created.setToolTip('TPCowork 桌面宠物');
         if (trayPlat.leftClickPopsMenu) created.on('click', () => created.popUpContextMenu());
         tray = created;
       }

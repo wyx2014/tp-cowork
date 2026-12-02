@@ -36,6 +36,7 @@ export interface ChatDialogMount {
 interface SendBinding {
   readonly input: HTMLTextAreaElement;
   readonly err: HTMLElement;
+  readonly setReplyPending: (pending: boolean) => void;
   /** 已含 `?pet=&surface=` 的对话地址。 */
   readonly url: string;
   readonly isClosed: () => boolean;
@@ -79,22 +80,27 @@ function bindSend(binding: SendBinding): void {
     if (!text) return;
     sending = true;
     binding.input.disabled = true;
+    binding.err.style.display = 'none';
+    binding.setReplyPending(true);
     sendChat(binding.url, text, binding.attachment())
       .then((state) => {
         if (state.ok) binding.onOk();
-        else {
+        else if (!binding.isClosed()) {
           binding.err.textContent = '对话失败：' + (state.message ?? state.reason);
           binding.err.style.display = 'block';
         }
       })
       .catch((e) => {
+        if (binding.isClosed()) return;
         binding.err.textContent = '对话异常：' + String(e && e.message ? e.message : e);
         binding.err.style.display = 'block';
       })
       .finally(() => {
         sending = false;
+        if (binding.isClosed()) return;
         binding.input.disabled = false;
-        if (!binding.isClosed()) binding.input.focus();
+        binding.setReplyPending(false);
+        binding.input.focus();
       });
   };
   // 回车要让开输入法：组合中的回车是上屏键，长按重复的回车只该被吞掉、不该插换行
@@ -147,8 +153,8 @@ export interface ChatDialogOptions {
 }
 
 /** 挂载一个对话输入弹窗（两端共用；位置为视口坐标，超出 clamp 矩形自动夹回）。
- *  输入框 + 上传/截屏两枚图标按钮 + 图片预览（本轮只有界面与本地预览，编码与发送待接入）。
- *  回车即发送：发送成功后弹窗关闭并调 onSent。Esc 或点弹窗外关闭；生成失败留在弹窗内显式提示。
+ *  回车发送后显示等待状态。成功后关闭并调 onSent，失败时保留输入并显示原因。
+ *  Esc 或点弹窗外关闭。
  *  clamp 由调用方给：桌面传「窗口 ∩ 工作区」，宠物贴边时弹窗照样完整显示、窗口零移动。 */
 export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
   injectChatCss();
@@ -186,6 +192,10 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
   bindSend({
     input,
     err,
+    setReplyPending: (pending) => {
+      dom.setReplyPending(pending);
+      place();
+    },
     url: withPet,
     isClosed: () => closed,
     onOk: () => {

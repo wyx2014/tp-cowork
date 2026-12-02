@@ -4,6 +4,28 @@
  * @module dsh-pet/src/shared/chat/styles
  */
 
+/** 对话弹窗和面板共用的回复等待动效。 */
+export const CHAT_PROGRESS_CSS = `
+.dsh-pet-chat-progress { display: flex; align-items: center; gap: 8px; }
+.dsh-pet-chat-progress-dots { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.dsh-pet-chat-progress-dots > span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: dsh-pet-chat-progress-pulse 1.2s ease-in-out infinite;
+}
+.dsh-pet-chat-progress-dots > span:nth-child(2) { animation-delay: .15s; }
+.dsh-pet-chat-progress-dots > span:nth-child(3) { animation-delay: .3s; }
+@keyframes dsh-pet-chat-progress-pulse {
+  0%, 70%, 100% { opacity: .4; }
+  35% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsh-pet-chat-progress-dots > span { animation: none; }
+}
+`;
+
 /** 弹窗样式。
  *  一条自适应输入框（无标题）+ 一行图标按钮（上传 / 截屏 / 按住说话）+ 可选的图片预览；
  *  初始 160px，随输入增宽、封顶 340px 后折行增高；回车发送，Esc 或点外关闭。
@@ -46,6 +68,8 @@ export const CHAT_CSS = [
   '.dsh-pet-chat-attach-x:hover{background:rgba(0,0,0,.08);color:rgba(43,43,43,.85)}',
   '.dsh-pet-chat-hint{display:none;color:rgba(43,43,43,.55);font-size:12px;padding:0 12px 8px}',
   '.dsh-pet-chat-err{color:#d94f3d;font-size:12px;padding:0 12px 8px;white-space:pre-wrap;overflow-wrap:anywhere}',
+  '.dsh-pet-chat .dsh-pet-chat-progress:not(:empty){color:rgba(43,43,43,.72);font-size:12px;padding:0 12px 8px}',
+  CHAT_PROGRESS_CSS,
 ].join('');
 
 /** 输入框宽度自适应参数：初始小宽，随文本增宽，封顶后折行增高。 */

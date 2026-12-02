@@ -1618,10 +1618,11 @@ describe('removeRoundsByTs —— 按轮删除（一轮两条共享 ts，成对�
   });
 });
 
-test('CoWork 的默认动作只引用实际打包的八段视频，并配置睡觉动作套且点播菜单没有重复', () => {
+test('TPCowork 的默认动作只引用实际打包的八段视频，并配置睡觉动作套且点播菜单没有重复', () => {
   const defaultFile = fileURLToPath(new URL('../../assets/config.jsonc', import.meta.url));
   const config = readAllConfig({ defaultFile, userFile: defaultFile + '.missing', petDir: defaultFile + '.missing' });
   const animations = config.main.animations as Animations;
+  assert.equal((config.main.pets as Record<string, unknown>[])[0].name, 'TPCowork');
   const names = [
     '工作_招手打招呼',
     '工作_敲打键盘',
@@ -1644,6 +1645,29 @@ test('CoWork 的默认动作只引用实际打包的八段视频，并配置睡�
       children: names.map((name) => ({ label: name, anim: name })),
     },
   ]);
+});
+
+test('主宠旧默认名升级为 TPCowork，保留主宠自定义名称和其他宠物的同名配置', () => {
+  const { paths, dir } = pathsWithUser(null);
+  paths.defaultFile = fileURLToPath(new URL('../../assets/config.jsonc', import.meta.url));
+  const otherPet = { id: 'another', name: 'CoWork' };
+  try {
+    for (const [name, expected] of [
+      ['CoWork', 'TPCowork'],
+      ['蓝毛小女仆', 'TPCowork'],
+      ['蓝色小女仆', 'TPCowork'],
+      ['自定义名称', '自定义名称'],
+    ]) {
+      writeFileSync(paths.userFile, JSON.stringify({ pets: [{ id: 'main', name }, otherPet] }));
+      const pets = readAllConfig(paths).main.pets as Record<string, unknown>[];
+      assert.deepEqual(
+        pets.map((pet) => pet.name),
+        [expected, 'CoWork'],
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('保存过的旧主配置只保留有素材的动作，按档位补回缺失的工作状态动画', () => {

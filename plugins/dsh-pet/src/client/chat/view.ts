@@ -130,6 +130,21 @@ export function buildPanel(rt: ChatPanelRuntime, state: ChatPanelState): unknown
       confirmNode(rt, state),
       previewNode(rt, state),
       state.error === '' ? null : h('div', { className: 'pet-chat-error', role: 'alert', children: state.error }),
+      h('div', {
+        className: 'dsh-pet-chat-progress',
+        role: 'status',
+        children: state.busy
+          ? [
+              h('span', {
+                key: 'dots',
+                className: 'dsh-pet-chat-progress-dots',
+                'aria-hidden': 'true',
+                children: [0, 1, 2].map((index) => h('span', { key: index })),
+              }),
+              rt.t('composerSending'),
+            ]
+          : null,
+      }),
       composerNode(h, rt.t, state),
     ],
   });

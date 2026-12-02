@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 
 import type { ChatPanelRuntime } from './runtime.ts';
 import type { ChatPanelState } from './types.ts';
+import { buildPanel } from './view.ts';
 import { composerNode, toolsNode } from './view-node.ts';
 import { zh } from './locales/zh.ts';
 
@@ -149,6 +150,19 @@ describe('composerNode —— 生成中的灰化与转圈', () => {
     assert.equal(send?.props.disabled, false);
     assert.equal((send?.props.children as Node).tag, 'svg', '空闲时是箭头图标');
   });
+});
+
+test('对话面板只在等待回复时显示状态文案和三点动效', () => {
+  const rt = { h, t } as ChatPanelRuntime;
+  const idle = byClass(buildPanel(rt, stateOf()), 'dsh-pet-chat-progress');
+  assert.equal(idle?.props.role, 'status');
+  assert.equal(idle?.props.children, null);
+
+  const busy = byClass(buildPanel(rt, stateOf({ busy: true })), 'dsh-pet-chat-progress');
+  assert.equal((busy?.props.children as unknown[])[1], '正在思考');
+  const dots = byClass(busy, 'dsh-pet-chat-progress-dots');
+  assert.equal(dots?.props['aria-hidden'], 'true');
+  assert.equal((dots?.props.children as unknown[]).length, 3);
 });
 
 describe('composerNode —— 回车发送要让开输入法', () => {

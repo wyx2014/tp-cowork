@@ -28,7 +28,7 @@ describe('animationAssetUrl —— 动画素材地址', () => {
   test('内置角色的换源请求绕过旧素材缓存', () => {
     assert.equal(
       animationAssetUrl({ assetRoot: 'main', id: 'main', anim: 'idle1', ext: '.webm' }),
-      ROUTE_PATH + '/thumb/main/idle1.webm?assets=webm-alpha-1',
+      ROUTE_PATH + '/thumb/main/idle1.webm?assets=webm-alpha-4',
     );
   });
 

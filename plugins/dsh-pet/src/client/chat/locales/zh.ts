@@ -37,7 +37,7 @@ export const zh = {
   composerAttachTip: '附一张图（也可以直接粘贴）',
   composerRemove: '移除',
   composerSend: '发送',
-  composerSending: '生成中',
+  composerSending: '正在思考',
   composerImageAlt: '待发送的图片',
   speakGenerate: '正在生成语音…',
   speakPlaying: '正在播放',

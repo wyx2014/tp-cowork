@@ -668,6 +668,7 @@ describe('desktop/host — Electron 主进程桌宠控制器', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(env.createdTrays.length, 1);
     assert.equal(env.createdTrays[0].destroyed, false);
+    assert.equal(env.createdTrays[0].tooltip, 'TPCowork 桌面宠物');
     const menuItems = env.createdTrays[0].menu as Array<{ label: string; checked: boolean; click: () => void }>;
     assert.equal(menuItems[0].label, '大肥鱼');
     assert.equal(menuItems[0].checked, true);
