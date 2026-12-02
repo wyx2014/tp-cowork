@@ -41,6 +41,75 @@ export function contained(root: string, path: string): boolean {
 export function fingerprint(files: readonly SkillFile[]): string {
   return sha256([...files].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).map(file => `${file.path}\0${file.sha256}\n`).join(''))
 }
+/** Strip Markdown fenced code blocks and inline code spans before scanning relative resource links. */
+export function stripMarkdownCode(markdown: string): string {
+  const lines = markdown.split(/\r?\n/)
+  const kept: string[] = []
+  let fence: { char: '`' | '~'; length: number; quotes: number } | null = null
+  for (const line of lines) {
+    const quotePrefix = line.match(/^[ \t]*(?:>[ \t]*)+/)
+    const quotes = quotePrefix ? (quotePrefix[0].match(/>/g)?.length ?? 0) : 0
+    const body = quotePrefix ? line.slice(quotePrefix[0].length) : line
+    if (fence) {
+      if (fence.quotes > 0 && quotes < fence.quotes) {
+        fence = null
+      } else {
+        const close = body.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/)
+        if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null
+        kept.push('')
+        continue
+      }
+    }
+    const open = body.match(/^[ \t]*(`{3,}|~{3,})(.*)$/)
+    if (open) {
+      const char = open[1]![0] as '`' | '~'
+      const rest = open[2] ?? ''
+      if (char === '~' || !rest.includes('`')) {
+        fence = { char, length: open[1]!.length, quotes }
+        kept.push('')
+        continue
+      }
+    }
+    kept.push(line)
+  }
+  const text = kept.join('\n')
+  let out = ''
+  for (let i = 0; i < text.length;) {
+    if (text[i] === '\\' && i + 1 < text.length) {
+      out += text.slice(i, i + 2)
+      i += 2
+      continue
+    }
+    if (text[i] === '`') {
+      let ticks = 0
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks++
+      let j = i + ticks
+      let closed = -1
+      while (j < text.length) {
+        if (text[j] === '\n' && text[j + 1] === '\n') break
+        if (text[j] === '`') {
+          let run = 0
+          while (j + run < text.length && text[j + run] === '`') run++
+          if (run === ticks) { closed = j + run; break }
+          j += run
+          continue
+        }
+        j++
+      }
+      if (closed !== -1) {
+        out += ' '
+        i = closed
+        continue
+      }
+      out += text.slice(i, i + ticks)
+      i += ticks
+      continue
+    }
+    out += text[i]!
+    i++
+  }
+  return out
+}
 export function validateFiles(files: readonly SkillFile[], maxBytes: number, maxFiles: number): void {
   if (!files.length || files.length > maxFiles) throw new SkillError('skills/resource-count')
   const seen = new Set<string>()
@@ -56,8 +125,11 @@ export function validateFiles(files: readonly SkillFile[], maxBytes: number, max
   const entry = files.find(file => file.path === 'SKILL.md')
   if (!entry) throw new SkillError('skills/missing-entry')
   const skill = parseSkill(entry.bytes)
-  for (const match of skill.content.matchAll(/\]\(((?:scripts|references|assets)\/[^)\s]+)\)/g)) {
-    const path = safeResource(decodeURIComponent(match[1]!.split('#')[0]!))
+  for (const match of stripMarkdownCode(skill.content).matchAll(/\]\(((?:scripts|references|assets)\/[^)\s]+)\)/g)) {
+    let decoded: string
+    try { decoded = decodeURIComponent(match[1]!.split('#')[0]!) }
+    catch { throw new SkillError('skills/unsafe-resource-path') }
+    const path = safeResource(decoded)
     if (!files.some(file => file.path === path)) throw new SkillError('skills/missing-resource')
   }
   const declared = files.find(file => file.path === 'toolbox.json')

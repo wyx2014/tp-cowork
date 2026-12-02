@@ -790,10 +790,67 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     state.badMetadata = true
     await expect(service.detail({ id: 'store-1' })).rejects.toMatchObject({ code: 'tpcoworkhub/invalid-package' })
     state.badMetadata = false; state.corrupt = true
-    expect((await service.install(installRequest('corrupt'))).state).toBe('failed')
+    expect((await service.install(installRequest('corrupt'))).error?.code).toBe('skills/tpcoworkhub-invalid-package')
     state.corrupt = false; state.missingResource = true
     const incomplete = await service.detail({ id: 'store-1' })
-    expect((await service.install(installRequest('incomplete', incomplete.fingerprint))).error?.code).toBe('skills/tpcoworkhub-invalid-package')
+    expect((await service.install(installRequest('incomplete', incomplete.fingerprint))).error?.code).toBe('skills/missing-resource')
+    await expect(readFile(join(dir, 'skills/hub-sample/SKILL.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+  it('preserves granular SkillError validation codes during download while keeping package-changed and corrupt-package distinct', async () => {
+    const { login, service, state, dir, installRequest } = await hubFixture()
+    await login()
+    const makeEntry = (path: string, content: string | Buffer) => {
+      const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content
+      return { path, bytes, sha256: sha256(bytes) }
+    }
+
+    // 1. Invalid frontmatter (including UTF-8 BOM SKILL.md) -> skills/invalid-frontmatter
+    state.files = [makeEntry('SKILL.md', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('---\nname: hub-sample\ndescription: BOM frontmatter\n---\nBody\n')]))]
+    state.versionId = 'ver-bom'
+    const bomDetail = await service.detail({ id: 'store-1' })
+    expect((await service.install(installRequest('bad-bom', bomDetail.fingerprint))).error?.code).toBe('skills/invalid-frontmatter')
+
+    state.files = [makeEntry('SKILL.md', '# Missing frontmatter completely\n')]
+    state.versionId = 'ver-no-fm'
+    const noFmDetail = await service.detail({ id: 'store-1' })
+    expect((await service.install(installRequest('no-fm', noFmDetail.fingerprint))).error?.code).toBe('skills/invalid-frontmatter')
+
+    // 2. Missing declared resource -> skills/missing-resource
+    state.files = [makeEntry('SKILL.md', '---\nname: hub-sample\ndescription: Needs script\n---\nRun [tool](scripts/missing.py).\n')]
+    state.versionId = 'ver-missing'
+    const missingDetail = await service.detail({ id: 'store-1' })
+    expect((await service.install(installRequest('missing-res', missingDetail.fingerprint))).error?.code).toBe('skills/missing-resource')
+
+    // 3. Checksum mismatch inside toolbox.json -> skills/resource-hash
+    const validSkill = makeEntry('SKILL.md', '---\nname: hub-sample\ndescription: Checksummed\n---\nHello\n')
+    const badManifest = makeEntry('toolbox.json', JSON.stringify({ requiredFiles: ['SKILL.md'], checksums: { 'SKILL.md': '0'.repeat(64) } }))
+    state.files = [validSkill, badManifest]
+    state.versionId = 'ver-bad-hash'
+    const hashDetail = await service.detail({ id: 'store-1' })
+    expect((await service.install(installRequest('bad-hash', hashDetail.fingerprint))).error?.code).toBe('skills/resource-hash')
+
+    // 4. Malformed percent-encoding or unsafe resource link -> skills/unsafe-resource-path
+    state.files = [makeEntry('SKILL.md', '---\nname: hub-sample\ndescription: Bad URI\n---\nSee [bad](scripts/%E0%A4%A.py).\n')]
+    state.versionId = 'ver-bad-uri'
+    const badUriDetail = await service.detail({ id: 'store-1' })
+    expect((await service.install(installRequest('bad-uri', badUriDetail.fingerprint))).error?.code).toBe('skills/unsafe-resource-path')
+
+    // 5. Stale version snapshot -> skills/tpcoworkhub-package-changed (distinct from invalid-package)
+    state.files = sampleFiles()
+    state.versionId = 'ver-live-1'
+    const liveDetail = await service.detail({ id: 'store-1' })
+    state.versionId = 'ver-live-2'
+    expect((await service.install({
+      requestId: 'stale-version',
+      source: { kind: 'tpcoworkhub', skillId: 'store-1', versionId: liveDetail.skill.versionId, fingerprint: liveDetail.fingerprint },
+      scope: { kind: 'user' },
+      conflict: 'reject',
+    })).error?.code).toBe('skills/tpcoworkhub-package-changed')
+
+    // 6. Transport-corrupted file bytes -> still skills/tpcoworkhub-invalid-package
+    state.corrupt = true
+    const currentDetail = await service.detail({ id: 'store-1' })
+    expect((await service.install(installRequest('corrupt-bytes', currentDetail.fingerprint))).error?.code).toBe('skills/tpcoworkhub-invalid-package')
     await expect(readFile(join(dir, 'skills/hub-sample/SKILL.md'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
   it('only replaces its own unchanged tree and preserves user content on conflicts', async () => {
