@@ -50,8 +50,7 @@ it('blocks every workbench surface until login and restores the barrier on logou
   expect(screen.getByRole('heading', { name: '欢迎来到 TP Cowork' })).toBeTruthy()
   expect(screen.getByText('连接账号，开始使用 TP Cowork')).toBeTruthy()
   expect(screen.getAllByRole('button')).toHaveLength(1)
-  expect(screen.getByRole('radio', { name: '内勤' }).getAttribute('aria-checked')).toBe('true')
-  expect(screen.getByRole('radio', { name: '外包' }).getAttribute('aria-checked')).toBe('false')
+  expect(screen.queryByRole('radiogroup')).toBeNull()
   expect(screen.queryByRole('status')).toBeNull()
   expect(screen.queryByRole('alert')).toBeNull()
   expect(document.querySelector('.tpcowork-login-page')?.textContent).not.toMatch(/SkillHub|模型|配置|请先登录/)
@@ -60,10 +59,6 @@ it('blocks every workbench surface until login and restores the barrier on logou
   expect(screen.getByRole('dialog', { name: '欢迎来到 TP Cowork' })).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: '开始登录' }))
   expect(fixture.startSignIn).toHaveBeenCalledExactlyOnceWith('internal')
-  fireEvent.click(screen.getByRole('radio', { name: '外包' }))
-  expect(screen.getByRole('radio', { name: '外包' }).getAttribute('aria-checked')).toBe('true')
-  fireEvent.click(screen.getByRole('button', { name: '开始登录' }))
-  expect(fixture.startSignIn).toHaveBeenLastCalledWith('outsource')
   // A settings portal opened by an application command must also remain hidden and inert.
   const portal = document.createElement('div')
   portal.textContent = 'Private settings'
@@ -190,7 +185,7 @@ it.each([
   }
 })
 
-it('selects the chosen login channel on Host before starting browser sign-in', async () => {
+it.each(['internal', 'outsource'])('selects %s on Host before starting browser sign-in', async channel => {
   const order: string[] = []
   const bridge = {
     state: vi.fn(async () => ({ status: 'signed_out', phase: 'idle' })),
@@ -199,9 +194,9 @@ it('selects the chosen login channel on Host before starting browser sign-in', a
     signOut: vi.fn(async () => ({ status: 'signed_out', phase: 'idle' })),
     subscribe: () => () => {},
   }
-  const selectChannel = vi.fn(async (channel: string) => { order.push(`channel:${channel}`); return { ok: true, value: { channel } } })
+  const selectChannel = vi.fn(async (selected: string) => { order.push(`channel:${selected}`); return { ok: true, value: { channel: selected } } })
   const account = createTpcoworkHubAccount(bridge, selectChannel)
-  await account.startSignIn('outsource')
-  expect(order).toEqual(['channel:outsource', 'start'])
+  await account.startSignIn(channel)
+  expect(order).toEqual([`channel:${channel}`, 'start'])
   await account.dispose()
 })

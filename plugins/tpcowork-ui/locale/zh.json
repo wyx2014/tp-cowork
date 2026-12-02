@@ -282,9 +282,6 @@
     "guideProcess_standard_body": "结果优先，仅展示重要步骤和关键操作",
     "guideProcess_detailed": "完整过程",
     "guideProcess_detailed_body": "查看完整工作过程，方便调试和排查问题",
-    "loginAction": "开始登录",
-    "loginChannelLabel": "登录身份",
-    "loginChannelInternal": "内勤",
-    "loginChannelOutsource": "外包"
+    "loginAction": "开始登录"
   }
 }

@@ -23,6 +23,7 @@ it('keeps the Windows and Linux caption usable above the signed-out view', async
   await page.addInitScript(() => {
     window.dshDesktop = { tpcoworkHub: {
       state: async () => ({ status: 'signed_out', phase: 'idle' }),
+      start: async () => ({ status: 'signed_out', phase: 'waiting' }),
       subscribe: () => () => {},
     } }
   })
@@ -34,6 +35,8 @@ it('keeps the Windows and Linux caption usable above the signed-out view', async
     await page.emulateMedia({ colorScheme })
     await page.goto(scaffold.authenticatedUrl)
     await login.waitFor()
+    expect(await card.getByRole('radiogroup').count()).toBe(0)
+    expect(await card.getByRole('button').count()).toBe(1)
     await page.evaluate(() => {
       // Match the shared desktop preload's caption host and shadow DOM focus behavior.
       document.documentElement.setAttribute('data-windows-titlebar', '')
@@ -68,6 +71,9 @@ it('keeps the Windows and Linux caption usable above the signed-out view', async
     await page.evaluate(() => document.documentElement.removeAttribute('data-fullscreen'))
     await expect.poll(async () => (await modal.boundingBox())?.y).toBe(40)
     expect(await menu.isVisible()).toBe(true)
+
+    await login.click()
+    await expect.poll(async () => modal.locator('.tpcowork-login-primary').isDisabled()).toBe(true)
   }
 })
 
