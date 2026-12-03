@@ -20,7 +20,22 @@ it.each(['success', 'cancel', 'revoke'] as const)('native MCP scopes on the lead
   if (outcome === 'success') {
     const value = await h.wait()
     expect(value.status, JSON.stringify({ run: value.run, errors })).toBe('completed')
-    expect(new Set(opened).size).toBe(8)
+    // Structured research mounts MCP only on preflight (1) + 4 analysts (4) + review (1) = 6;
+    // synthesis and initial Lead delivery skip MCP connections completely.
+    expect(new Set(opened).size).toBe(6)
+    expect(opened).not.toContain(h.agent.id)
+    const synthesisReq = h.adapter.requests.find(req => JSON.stringify(req.messages).includes('【目标单一真源 Markdown 文件路径】'))
+    expect(synthesisReq).toBeDefined()
+    expect(synthesisReq?.tools?.some(t => t.name.startsWith('mcp__'))).toBe(false)
+    const leadReq = h.adapter.requests.find(req => JSON.stringify(req.messages).includes('团队研究状态：'))
+    expect(leadReq).toBeDefined()
+    expect(leadReq?.tools?.some(t => t.name.startsWith('mcp__'))).toBe(false)
+    expect(leadReq?.tools?.some(t => t.name === 'todo_write')).toBe(true)
+    const childReqs = h.adapter.requests.filter(req => !JSON.stringify(req.messages).includes('团队研究状态：'))
+    expect(childReqs.length).toBeGreaterThanOrEqual(7)
+    for (const req of childReqs) {
+      expect(req.tools?.some(t => t.name === 'todo_write')).toBe(false)
+    }
   } else {
     await vi.waitFor(() => expect(opened.length).toBeGreaterThanOrEqual(5), { timeout: 30000 })
     const { run } = await h.ctx.experts.snapshot({ sessionId: h.agent.id })

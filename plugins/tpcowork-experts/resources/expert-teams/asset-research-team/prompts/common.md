@@ -34,7 +34,8 @@
 ## 四、数据源优先级、双源交叉核验与复权规则
 
 ### 1. 数据源优先级（结合 TP Cowork 生态）
-- **第一优先级（已挂载机构金融 MCP）**：若本次任务已挂载聚源（`juyuan-ds-mcp` / `juyuan_api` / `juyuan`）、同花顺 iFinD（`ifind-ds-stock-mcp` / `ifind-ds-global-stock-mcp` / `ifind-ds-mcp` / `ifind-ds-news-mcp`）、财汇（`caihui_mcp`）或其他授权金融 MCP，优先以其作为第一主数据源查询行情、财报、股本、估值与公告；若同时挂载了两类独立金融 MCP（如聚源与同花顺 iFinD），可直接互为双独立数据源交叉核验，无需强依赖外部搜索。
+- **第一优先级（已挂载机构金融 MCP）**：若本次任务已挂载聚源（`juyuan-ds-mcp` / `juyuan_api` / `juyuan`，系统已自动筛选为公司/行情/财报/主营/估值/股本分红/治理公告等 25 个核心高频工具）、同花顺 iFinD（`ifind-ds-stock-mcp` / `ifind-ds-global-stock-mcp` / `ifind-ds-mcp` / `ifind-ds-news-mcp`）、财汇（`caihui_mcp`）或其他授权金融 MCP，优先以其作为第一主数据源查询行情、财报、股本、估值与公告；若同时挂载了两类独立金融 MCP（如聚源与同花顺 iFinD），可直接互为双独立数据源交叉核验，无需强依赖外部搜索。
+- **高效并行取数与工具纪律**：仅调用当前会话工具列表中真实存在的工具名称，**严禁猜测或拼凑未声明的工具名**；同一环节内相互独立的金融 MCP 查询或文件 `read` 必须**在同一回合内并发发起**，避免单工具逐轮串行往返。
 - **分市场公开双独立数据源**（不能把同一转载体当作两个独立来源）：
   - **A股**：主源 已挂载聚源 / 同花顺 iFinD / 财汇 MCP 或 东方财富（`eastmoney.com`）；副源 另一独立金融 MCP 或 巨潮资讯（`cninfo.com.cn` 原始年报/季报/公告）。
   - **港股**：主源 已挂载聚源 / 同花顺 iFinD / 财汇 MCP 或 AAStocks（`aastocks.com`）；副源 另一独立金融 MCP、HKEX 披露易（`hkexnews.hk` 原始财报）或 Macrotrends 对应 ADR（注意 ADR 换股比率）。

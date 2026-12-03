@@ -30,9 +30,7 @@
   "review": {
     "prompt": "review.md",
     "label": "独立审阅报告",
-    "maxRevisions": 1,
-    "revisionPrompt": "revision.md",
-    "revisionLabel": "定向修订报告"
+    "maxRevisions": 0
   },
   "htmlRenderer": "deterministic-investment",
   "reportNaming": {

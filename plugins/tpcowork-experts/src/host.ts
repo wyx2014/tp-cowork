@@ -1,14 +1,19 @@
 /** Team execution lives here; Session records are its only durable state. */
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-fs'
+import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-tool-present/types'
 import type {} from '@deepseek-ai/dsh-tool-todo'
 import type {} from '@deepseek-ai/dsh-tool-workflow/types'
 import type {} from '@deepseek-ai/dsh-subagent'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { appendPluginRecord, pluginRecordOf, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -29,6 +34,59 @@ import {
   phaseName, restoreTeamPresentation, todoLabelForMember, updateTeamTask,
 } from './native-presentation.ts'
 import { renderInvestmentReportHtml } from './report-html.ts'
+import { filterTeamTools, shouldMountChildMcp, stepBudgetNotice } from './tool-policy.ts'
+
+const execFileAsync = promisify(execFile)
+
+interface StructureCheckResult {
+  passed: boolean
+  errors: string[]
+  warnings: string[]
+  stats: Record<string, unknown>
+}
+
+async function runDeterministicStructureCheck(scriptsDir: string, reportPath: string, signal: AbortSignal): Promise<StructureCheckResult | undefined> {
+  const scriptPath = join(scriptsDir, 'report_audit.py')
+  const candidates = [process.env.DSH_TPCOWORK_PYTHON, 'python3', 'python'].filter((v): v is string => Boolean(v && v.trim()))
+  for (const bin of candidates) {
+    try {
+      const { stdout } = await execFileAsync(bin, [scriptPath, 'check-structure', '--report', reportPath, '--output-json'], {
+        timeout: 10_000,
+        maxBuffer: 1024 * 1024,
+        signal,
+      })
+      const parsed = JSON.parse(stdout) as StructureCheckResult
+      if (typeof parsed.passed === 'boolean' && Array.isArray(parsed.errors)) return parsed
+    } catch (error) {
+      const err = error as { code?: unknown; stdout?: string; name?: string }
+      if (signal.aborted || err.name === 'AbortError') throw error
+      if (err.code === 1 && typeof err.stdout === 'string' && err.stdout.trim()) {
+        try {
+          const parsed = JSON.parse(err.stdout) as StructureCheckResult
+          if (typeof parsed.passed === 'boolean' && Array.isArray(parsed.errors)) return parsed
+        } catch { /* ignore malformed output */ }
+      }
+      if (err.code === 'ENOENT') continue
+      return undefined
+    }
+  }
+  return undefined
+}
+
+function formatStructureCheckMarkdown(check: StructureCheckResult): string {
+  const lines = [
+    '',
+    '---',
+    '',
+    '## Host 确定性结构与算术校验（`report_audit.py check-structure`）',
+    '',
+    `- **结论**：${check.passed ? '✅ PASS（全部硬性结构与算术检查通过）' : `⚠️ 发现 ${check.errors.length} 项结构/算术关注项`}`,
+  ]
+  for (const err of check.errors) lines.push(`- ❌ ${err}`)
+  for (const warn of check.warnings) lines.push(`- ⚠️ ${warn}`)
+  lines.push('')
+  return lines.join('\n')
+}
 
 declare module '@deepseek-ai/cordis' { interface Context { experts: ExpertsRuntime } }
 declare module '@deepseek-ai/dsh-llm' {
@@ -129,7 +187,15 @@ interface LiveRun {
   abort: AbortController
   workflow?: WorkflowRun
   done: Promise<void>
+  currentPhase?: string | undefined
   children: Map<string, { memberId: string; seq: number; lastEventId?: string }>
+}
+
+interface ChildMeta {
+  live: LiveRun
+  team: TeamDefinition
+  phase: string | undefined
+  deniedTools: Set<string>
 }
 
 export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
@@ -137,12 +203,14 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
   private readonly observers = new Set<(event: TeamRunEvent) => void>()
   private readonly childLeases = new Map<Agent, TaskMcpLease>()
   private readonly childRuns = new Map<string, LiveRun>()
+  private readonly childMeta = new Map<string, ChildMeta>()
   private closed = false
   constructor(ctx: Context, readonly teams: TeamDefinition[]) {
     super(ctx, 'experts')
     ctx.on('workflow/phase', (info, phase) => {
       const live = this.byWorkflow(info.id)
       if (!live) return
+      live.currentPhase = phase
       const previous = live.state.events.findLast(event => event.type === 'phase_started')?.phaseId
       if (previous) {
         const start = live.state.events.findLastIndex(event => event.type === 'phase_started')
@@ -183,33 +251,74 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       const call = exec.agent.session.snapshotEvents().findLast(event => event.type === 'tool/call' && event.data.callId === exec.callId)
       if (call) this.event(live, { type: 'member_progress', memberId: member.memberId, sessionEventId: `${exec.agent.id}:${call.seq}` })
     })
-    // Awaited publication hook: a fresh child cannot run before its selected MCP scope is ready.
+    // Awaited publication hook: configure child model, tool restrictions, and stage-scoped MCPs.
     ctx.on('agent/created', async ({ agent }) => {
       const parentId = agent.session.header.parentSession
       const live = parentId ? [...this.active.values()].find(run => run.parent.id === parentId) : undefined
       if (!live || agent.session.header.origin !== 'subagent') { this.recover(agent); return }
+      const team = this.teamOf(live)
+      const phase = live.currentPhase
+      const meta: ChildMeta = { live, team, phase, deniedTools: new Set() }
+      this.childMeta.set(agent.id, meta)
       // The parent step's model is captured before the workflow starts.
       if (live.selection) agent.ctx.effect(() => installModelSelection(agent.ctx, { current: live.selection, assembled: undefined }))
-      if (!live.state.context.mcp.length) return
+      // Child subagent todos are invisible in parent UI; deny todo_write on all team children.
+      if (agent.ctx.tools.get('todo_write', agent)) {
+        agent.ctx.effect(() => agent.ctx.tools.restrict({ deny: ['todo_write'] }))
+      }
+      // Guard filtered-out MCP tools (e.g. non-allowlisted oversized Juyuan tools) from hallucinated calls.
+      if (team.mode === 'structured-research') {
+        agent.ctx.effect(() => agent.ctx.tools.guard(exec => (
+          meta.deniedTools.has(exec.name)
+            ? `Tool "${exec.name}" is filtered out for this research stage; use the active tools listed in this session.`
+            : undefined
+        )))
+      }
+      if (!live.state.context.mcp.length || !shouldMountChildMcp(team.mode, phase)) return
       const runtime = ctx.get('toolboxMcpRuntime')
       if (!runtime) throw new Error('experts/mcp-runtime-unavailable')
       const lease = await runtime.openTask({ ...live.state.context, sessionId: agent.id }, agent.ctx, live.abort.signal)
       this.childLeases.set(agent, lease)
       lease.signal.addEventListener('abort', () => {
         if (this.childLeases.get(agent) !== lease || live.abort.signal.aborted || agent.status === 'idle') return
-        live.state.code = 'mcp_revoked'
-        live.abort.abort()
+        this.revoke(live.parent)
         agent.cancel({ kind: 'hook', reason: 'experts/mcp_revoked' })
       }, { once: true })
     })
-    ctx.on('agent/pre-step', async ({ agent }, next) => {
+    ctx.on('system-prompt/assemble', async (_assembly, request, next) => {
+      const result = await next()
+      const agent = request.agent
+      if (!agent) return result
+      const meta = this.childMeta.get(agent.id)
+      if (!meta || meta.team.mode !== 'structured-research') return result
+      const allowMcp = shouldMountChildMcp(meta.team.mode, meta.phase)
+      const { kept, deniedNames } = filterTeamTools(result.tools, { allowMcp })
+      meta.deniedTools = deniedNames
+      if (kept.length === result.tools.length) return result
+      return { ...result, tools: kept }
+    })
+    ctx.on('agent/pre-step', async ({ agent, step }, next) => {
       const lease = this.childLeases.get(agent)
       if (lease?.signal.aborted) {
         const live = [...this.active.values()].find(run => run.parent.id === agent.session.header.parentSession)
         if (live) this.revoke(live.parent)
         throw new ResearchFailure('mcp_revoked')
       }
-      return next()
+      const decision = await next()
+      const meta = this.childMeta.get(agent.id)
+      if (decision.kind === 'enter' && meta?.team.mode === 'structured-research') {
+        const notice = stepBudgetNotice(meta.phase, step)
+        if (notice) {
+          return {
+            ...decision,
+            messages: [
+              ...decision.messages,
+              createUserMessage({ content: [{ type: 'text', text: notice }], source: { kind: 'tpcowork-experts', runId: meta.live.state.runId } }),
+            ],
+          }
+        }
+      }
+      return decision
     })
     ctx.on('agent/disposed', async ({ agent }) => {
       const live = this.childRuns.get(agent.id)
@@ -218,6 +327,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
         const end = agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')
         if (end) member.lastEventId = `${agent.id}:${end.seq}`
       }
+      this.childMeta.delete(agent.id)
       const lease = this.childLeases.get(agent)
       this.childLeases.delete(agent)
       await lease?.close()
@@ -291,7 +401,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     live.done = this.drive(live, team, prompt).finally(async () => {
       signal.removeEventListener('abort', cancel)
       this.active.delete(runId)
-      for (const id of live.children.keys()) this.childRuns.delete(id)
+      for (const id of live.children.keys()) { this.childRuns.delete(id); this.childMeta.delete(id) }
       await this.ctx.sessions.flush(parent.session)
     })
     await live.done
@@ -303,7 +413,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       live.abort.signal.throwIfAborted()
       const runtime = await this.collectRuntimeFacts(parent, state.context, team)
       const isStructured = team.mode === 'structured-research'
-      const maxRevisions = isStructured ? (team.review?.maxRevisions ?? 1) : 0
+      const maxRevisions = isStructured ? (team.review?.maxRevisions ?? 0) : 0
       const maxTotalAgents = (isStructured && team.preflight ? 1 : 0) + team.members.length + 2 + (maxRevisions * 2)
       const phaseList = [...(isStructured && team.preflight ? ['preflight'] : []), ...team.phases, 'synthesis', 'review']
       const workflow = this.ctx.workflowEngine.start({ parent, signal: live.abort.signal,
@@ -359,7 +469,19 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       if (team.htmlRenderer === 'deterministic-investment') {
         const reviewObj = outcome?.review && typeof outcome.review === 'object' ? outcome.review as Record<string, unknown> : undefined
         const verdict = typeof reviewObj?.verdict === 'string' ? reviewObj.verdict : undefined
-        const auditStatus = verdict === 'PASS' ? '已通过 15% 数据抽检准出' : verdict === 'FAIL' ? '修订复审存在关注项（详见 review.md）' : undefined
+        const structureCheck = await runDeterministicStructureCheck(team.scriptsDir, mdVerified.path, live.abort.signal)
+        if (structureCheck) {
+          const reviewRelPath = `${state.directory}/review.md`
+          const existingReview = await this.readVerifiedFile(parent, reviewRelPath, live.abort.signal)
+          if (existingReview && !existingReview.text.includes('Host 确定性结构与算术校验')) {
+            await this.writeFile(parent, reviewRelPath, existingReview.text.trimEnd() + '\n' + formatStructureCheckMarkdown(structureCheck), live.abort.signal)
+          }
+        }
+        const auditStatus = verdict === 'PASS' && (!structureCheck || structureCheck.passed)
+          ? '已通过 15% 数据抽检与结构算术校验准出'
+          : (verdict === 'FAIL' || (structureCheck && !structureCheck.passed))
+            ? '已完成审阅与结构校验（存在关注项，详见 review.md）'
+            : undefined
         const html = renderInvestmentReportHtml(mdVerified.text, {
           currentDate: runtime.currentDate,
           ...(auditStatus ? { auditStatus } : {}),

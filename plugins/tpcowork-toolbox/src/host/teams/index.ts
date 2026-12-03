@@ -128,15 +128,21 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
     if (!context) return refresh
     await this.validate(context)
     if (context.mcp.length && !this.leases.has(agent)) {
-      const runtime = this.ctx.get('toolboxMcpRuntime')
-      if (!runtime) throw new Error('toolbox/mcp-runtime-unavailable')
-      const lease = await runtime.openTask(context, agent.ctx, signal)
-      const revoked = () => {
-        if (!signal.aborted) this.ctx.experts.revoke(agent)
+      const team = context.team ? this.ctx.experts.teams.find(item => item.id === context.team!.id) : undefined
+      const prior = readRun(agent.session.snapshotEvents())
+      const skipLeadMcp = Boolean(team?.mode === 'structured-research'
+        && (!prior || this.reruns.has(agent.id) || prior.settlement.delivery !== 'delivered'))
+      if (!skipLeadMcp) {
+        const runtime = this.ctx.get('toolboxMcpRuntime')
+        if (!runtime) throw new Error('toolbox/mcp-runtime-unavailable')
+        const lease = await runtime.openTask(context, agent.ctx, signal)
+        const revoked = () => {
+          if (!signal.aborted) this.ctx.experts.revoke(agent)
+        }
+        lease.signal.addEventListener('abort', revoked, { once: true })
+        this.leases.set(agent, { lease, release: async () => { lease.signal.removeEventListener('abort', revoked); await lease.close() } })
+        refresh = true
       }
-      lease.signal.addEventListener('abort', revoked, { once: true })
-      this.leases.set(agent, { lease, release: async () => { lease.signal.removeEventListener('abort', revoked); await lease.close() } })
-      refresh = true
     }
     return refresh
   }

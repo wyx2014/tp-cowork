@@ -222,7 +222,7 @@ return {results, synthesis, review};`
 }
 
 function structuredResearchWorkflowScript(team: TeamDefinition): string {
-  const maxRevisions = team.review?.maxRevisions ?? 1
+  const maxRevisions = team.review?.maxRevisions ?? 0
   const preflightLabel = JSON.stringify(team.preflight?.label ?? '研究前置定级')
   const synthesisLabel = JSON.stringify(team.synthesis?.label ?? '综合研究结论')
   const reviewLabel = JSON.stringify(team.review?.label ?? '独立审阅报告')
@@ -361,8 +361,8 @@ const synthesisPrompt = [
   preflightBlock,
   fill(prompts.synthesis || '', synthesisVars),
   '【用户研究任务】\\n' + args.prompt,
-  '【4 位专家完整底稿清单（必须逐一使用 read 工具读取全文后再综合）】\\n' + memberManifest,
-  '【目标单一真源 Markdown 文件路径】\\n' + reportMdPath + '\\n（无需手写 HTML；审阅通过后系统将基于此 Markdown 确定性渲染静态出版级 HTML。）',
+  '【4 位专家完整底稿清单（请一次性并发使用 read 工具读取全文后再综合）】\\n' + memberManifest,
+  '【目标单一真源 Markdown 文件路径】\\n' + reportMdPath + '\\n（无需手写 HTML；审阅与确定性校验通过后，系统将基于此 Markdown 确定性渲染静态出版级 HTML。）',
 ].join('\\n\\n---\\n\\n');
 const synthesis = await agent(synthesisPrompt, { label: ${synthesisLabel}, phase: 'synthesis' });
 
@@ -373,11 +373,13 @@ const buildReviewPrompt = (round) => [
   runtimeBlock,
   preflightBlock,
   fill(prompts.review || '', reviewVars),
-  '【审阅轮次】第 ' + round + ' 轮' + (round > 1 ? '（定向修订后复审，重点复核此前阻塞项是否已全部修正且未引入新错误）' : ''),
+  '【审阅模式】' + (${maxRevisions} === 0
+    ? '单阶段审阅与原地定点修正（Review-and-Patch-in-Place）：抽检并校验主报告；仅在发现实质硬错时用单次批量补丁原地修正主报告，严禁修改 4 份专家底稿；完成后写入精炼 review.md 并返回 structured_output。'
+    : ('第 ' + round + ' 轮' + (round > 1 ? '（定向修订后复审，重点复核此前阻塞项是否已全部修正且未引入新错误）' : ''))),
   '【用户研究任务】\\n' + args.prompt,
   '【待审阅主报告路径】' + reportMdPath,
   '【审阅报告写入路径】' + reviewPath,
-  '【4 位专家底稿清单】\\n' + memberManifest,
+  '【4 位专家底稿索引（仅在主报告出现数据冲突或疑似失真时按需读取对应单份，严禁无条件全量重读）】\\n' + memberManifest,
   '【综合阶段返回摘要】\\n' + (typeof synthesis === 'string' ? synthesis.slice(0, 1500) : String(synthesis)),
 ].join('\\n\\n---\\n\\n');
 
@@ -398,10 +400,9 @@ if (review && typeof review === 'object' && review.verdict === 'FAIL' && ${maxRe
     '【用户研究任务】\\n' + args.prompt,
     '【待修订主报告路径】' + reportMdPath,
     '【审阅报告路径】' + reviewPath,
-    '【4 位专家底稿清单】\\n' + memberManifest,
-    '【本次打回阻塞项清单（必须逐条修复）】\\n' + issuesList,
+    '【本次打回阻塞项清单（必须逐条在主报告内一次性批量修复，严禁修改专家底稿）】\\n' + issuesList,
   ].join('\\n\\n---\\n\\n');
-  revision = await agent(revisionPrompt, { label: ${revisionLabel}, phase: 'review' });
+  revision = await agent(revisionPrompt, { label: ${revisionLabel}, phase: 'revision' });
   review = await agent(buildReviewPrompt(2), { label: ${reviewLabel} + '（复审）', phase: 'review', schema: args.schemas.review });
 }
 

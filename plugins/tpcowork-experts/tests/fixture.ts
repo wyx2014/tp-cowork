@@ -40,7 +40,7 @@ import * as Experts from '../src/host.ts'
 import * as Teams from '../../tpcowork-toolbox/src/host/teams/index.ts'
 import type { SessionPromptRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 
-export async function fixture(options: { gap?: string; fail?: string; hang?: boolean; hangLead?: boolean; allFail?: boolean; mcp?: boolean; skill?: boolean; noDelivery?: boolean; noPlan?: boolean; failFirstReview?: boolean; preflightCompany?: string; root?: string } = {}) {
+export async function fixture(options: { gap?: string; fail?: string; hang?: boolean; hangLead?: boolean; allFail?: boolean; mcp?: boolean; skill?: boolean; noDelivery?: boolean; noPlan?: boolean; failFirstReview?: boolean; patchInPlace?: boolean; preflightExtraSteps?: number; preflightCompany?: string; root?: string } = {}) {
   const root = options.root ?? await mkdtemp(join(tmpdir(), 'experts-e2e-'))
   const cwd = join(root, 'workspace')
   await mkdir(cwd, { recursive: true })
@@ -62,7 +62,7 @@ export async function fixture(options: { gap?: string; fail?: string; hang?: boo
     '| 财务质量（巴菲特视角） | ★★★★☆ | 现金流优异，缺少实时数据 |',
     '| 行业竞争（芒格视角） | ★★★☆☆ | 格局稳定但有周期波动 |',
     '| 风险与管理层（李录视角） | ★★★★☆ | 治理稳健，需跟踪资本配置 |',
-    '| **综合评分** | **3.8 / 5.0** | **等待最新财报复核** |',
+    '| **综合评分** | **3.75 / 5.0** | **等待最新财报复核** |',
     '',
     '## 二、关键数据速览与估值矩阵',
     '',
@@ -97,8 +97,18 @@ export async function fixture(options: { gap?: string; fail?: string; hang?: boo
     '',
     '| # | 检查项 | 评估 | 简要说明 |',
     '|---|---|---|---|',
-    '| 1 | 业务是否足够简单易懂？ | ✅ 通过 | 核心产品清晰 |',
-    '| 2 | 安全边际是否充足？ | ⚠️ 存疑 | 缺少实时股价数据 |',
+    '| 1 | 能理解这个生意吗？ | ✅ 通过 | 核心产品清晰 |',
+    '| 2 | 有持久竞争优势吗？ | ✅ 通过 | 品牌与渠道壁垒 |',
+    '| 3 | 管理层诚实能干吗？ | ✅ 通过 | 历史资本配置稳健 |',
+    '| 4 | 价格合理吗？ | ⚠️ 部分通过 | 缺少实时股价数据 |',
+    '| 5 | 自由现金流充沛吗？ | ✅ 通过 | 经营现金流强劲 |',
+    '| 6 | 负债率健康吗？ | ✅ 通过 | 净现金充裕 |',
+    '| 7 | ROE 持续高于 15%？ | ⚠️ 部分通过 | 待核验最新年报 |',
+    '| 8 | 护城河在加宽吗？ | ⚠️ 部分通过 | 需跟踪份额变化 |',
+    '| 9 | 十年后会更好吗？ | ⚠️ 部分通过 | 需求具备长期韧性 |',
+    '| 10 | 当前提供安全边际吗？ | ❌ 不通过 | 缺少实时报价无法确认 |',
+    '',
+    '**通过率：5/10（含 4 个部分通过）**',
     '',
     '## 六、综合评估与结论',
     '',
@@ -130,7 +140,7 @@ export async function fixture(options: { gap?: string; fail?: string; hang?: boo
     const current = latestNotice < 0 ? request.messages : request.messages.slice(latestNotice)
     const messages = JSON.stringify(current)
     const isPreflight = messages.includes('阶段任务：研究前置定级（Preflight）')
-    const isStructuredReview = messages.includes('【审阅轮次】')
+    const isStructuredReview = messages.includes('【审阅模式】') || messages.includes('【审阅轮次】')
     const isStructuredRevision = messages.includes('阶段任务：定向修订主报告（Revision）')
     const isStructuredSynthesis = messages.includes('【目标单一真源 Markdown 文件路径】')
     const role = /角色：[^"\\]+/.exec(messages)?.[0] ?? ''
@@ -160,7 +170,11 @@ export async function fixture(options: { gap?: string; fail?: string; hang?: boo
       return textResponse('已提交真实报告；缺口见正文。')
     }
     if (isPreflight) {
-      if (calls === 0) {
+      const extraSteps = options.preflightExtraSteps ?? 0
+      if (calls < extraSteps) {
+        return toolCallResponse('read-probe-' + ++serial, 'read', { file_path: join(root, 'cordis.yml') })
+      }
+      if (calls === extraSteps) {
         const company = options.preflightCompany ?? '测试公司'
         return toolCallResponse('structured-' + ++serial, 'structured_output', {
           companyName: company, ticker: '600519.SH', market: 'A股', currency: 'CNY',
@@ -174,20 +188,34 @@ export async function fixture(options: { gap?: string; fail?: string; hang?: boo
     if (isStructuredReview) {
       const reviewPath = /【审阅报告写入路径】(reports\/experts\/[^"\\\s]+)/.exec(messages)?.[1]
         ?? /reports\/experts\/[a-zA-Z0-9_.-]+\/review\.md/.exec(messages)?.[0]
+      const mdPath = /【待审阅主报告路径】(reports\/experts\/[^"\\\s]+)/.exec(messages)?.[1]
       const isRoundOne = messages.includes('第 1 轮')
       const shouldFail = Boolean(options.failFirstReview && isRoundOne)
-      if (calls === 0 && reviewPath) {
+      if (options.patchInPlace && mdPath && calls === 0) {
+        return toolCallResponse('write-' + ++serial, 'write', {
+          file_path: mdPath,
+          content: sampleReportMd('（已在审阅阶段原地补全前复权口径说明）'),
+        })
+      }
+      const reviewWriteStep = options.patchInPlace ? 1 : 0
+      if (calls === reviewWriteStep && reviewPath) {
         return toolCallResponse('write-' + ++serial, 'write', {
           file_path: reviewPath,
           content: shouldFail
             ? '# 独立审阅报告（第1轮）\n\n审阅结论：FAIL。\n阻塞项：估值表缺少前复权口径说明。\n'
-            : '# 独立审阅报告\n\n审阅结论：PASS。缺少实时金融数据已如实披露，结构完整。\n',
+            : options.patchInPlace
+              ? '# 独立审阅报告\n\n审阅结论：PASS（已在审阅阶段原地批量补全前复权口径说明，未修改专家底稿）。\n'
+              : '# 独立审阅报告\n\n审阅结论：PASS。缺少实时金融数据已如实披露，结构完整。\n',
         })
       }
-      if (calls === 1) {
+      if (calls === reviewWriteStep + 1) {
         return toolCallResponse('structured-' + ++serial, 'structured_output', {
           verdict: shouldFail ? 'FAIL' : 'PASS',
-          summary: shouldFail ? '存在阻塞性口径缺失，退回定向修订 1 轮。' : '15% 数据抽检通过，准予渲染 HTML 交付。',
+          summary: shouldFail
+            ? '存在阻塞性口径缺失，退回定向修订 1 轮。'
+            : options.patchInPlace
+              ? '15% 数据抽检完成，已在主报告原地补全前复权口径说明并通过结构校验，准予渲染 HTML 交付。'
+              : '15% 数据抽检通过，准予渲染 HTML 交付。',
           blockingIssues: shouldFail ? ['请在估值表补充前复权口径说明'] : [],
           auditExecuted: true,
           auditSummary: shouldFail ? '抽检 10 项，通过 8 项，不通过 2 项（估值表缺少前复权口径说明）' : '抽检 10 项，通过 10 项，不通过 0 项',
