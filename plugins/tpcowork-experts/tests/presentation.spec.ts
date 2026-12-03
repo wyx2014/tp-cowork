@@ -3,6 +3,8 @@ import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { loadTeams } from '../src/teams.ts'
 import { runSchema } from '../src/schema.ts'
 import { nameTeamSession, restoreTeamPresentation } from '../src/native-presentation.ts'
+import { teamInputRecord } from '../src/team-input.ts'
+import { teamInputDefinition } from '../../tpcowork-workbench/experts/team-input.ts'
 
 it('opens a legacy stopped run with its real child links and completed work exactly once', async () => {
   const team = (await loadTeams())[0]!
@@ -50,4 +52,32 @@ it('names a task from the request after composer references and preserves manual
   const withMcp = Session.create(SessionId('mcp-title'))
   nameTeamSession(withMcp, team, '@资产投研团队 · 个股研究 #MCP[juyuan "聚源"]\n\n深度研究腾讯控股')
   expect(withMcp.snapshotEvents().findLast(event => event.type === 'session/title')!.data).toMatchObject({ title: '个股研究 · 深度研究腾讯控股' })
+})
+
+it('shows admitted team input in Chat immediately and hides the placeholder once native user/message appends', () => {
+  const startEvent = {
+    type: teamInputRecord, ignorable: true, seq: 10, time: 1000,
+    data: { version: 1, requestId: 'req-1', content: [{ type: 'text', text: '@资产投研团队 · 个股研究\n\n研究建设银行' }] },
+  } as never
+  const startMatch = teamInputDefinition.match[teamInputRecord]!(startEvent)
+  expect(startMatch).toEqual({ id: 'req-1', role: 'start' })
+  const initialState = teamInputDefinition.start!({} as never, { event: startEvent, location: { index: 0 } } as never)
+  const visibleNode = teamInputDefinition.buildViewNode!({
+    state: initialState, start: { event: startEvent, location: { index: 0 } }, key: 'k1', id: 'req-1',
+  } as never)
+  expect(visibleNode).toMatchObject({
+    kind: 'user', target: 'chat', visibility: 'visible', groupTree: 'exchange',
+    data: { seq: 10, content: [{ type: 'text', text: '@资产投研团队 · 个股研究\n\n研究建设银行' }], source: { kind: 'user', rpcId: 'req-1' } },
+  })
+  const userMessageEvent = {
+    type: 'user/message', surfaceOp: 'append', seq: 25, time: 2000,
+    data: { source: { kind: 'user', rpcId: 'req-1' }, content: [{ type: 'text', text: '@资产投研团队 · 个股研究\n\n研究建设银行' }] },
+  } as never
+  expect(teamInputDefinition.match['user/message']!(userMessageEvent)).toEqual({ id: 'req-1', role: 'update' })
+  const admittedState = teamInputDefinition.update!({ state: initialState } as never, { event: userMessageEvent } as never)
+  const hiddenNode = teamInputDefinition.buildViewNode!({
+    state: admittedState, start: { event: startEvent, location: { index: 0 } }, key: 'k1', id: 'req-1',
+  } as never)
+  expect(hiddenNode).toMatchObject({ kind: 'user', target: 'chat', visibility: 'hidden' })
+  expect('groupTree' in (hiddenNode ?? {})).toBe(false)
 })

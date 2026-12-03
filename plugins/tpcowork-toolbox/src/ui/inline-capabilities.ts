@@ -10,10 +10,12 @@ import { mcpIcon, teamIcon } from './capability-presentation.ts'
 /** Stable codec identity of the toolbox's inline composer selection. */
 export const capabilityReferenceSource = 'toolbox-capabilities'
 type Kind = 'team' | 'skill' | 'mcp'
-type Capability = { kind: Kind; id: string; label: string }
+type SelectedResources = Pick<SelectionDraft, 'skillIds' | 'mcpIds'>
+type Capability = { kind: Kind; id: string; label: string; resources?: SelectedResources }
 
 function reference(value: Capability, skillLabel: (name: string) => string = name => name): ReferenceInsert {
-  const ref = JSON.stringify([value.kind, value.id, value.label])
+  const fields = [value.kind, value.id, value.label]
+  const ref = JSON.stringify(value.resources ? [...fields, value.resources.skillIds, value.resources.mcpIds] : fields)
   return { source: capabilityReferenceSource, ref, label: value.kind === 'skill' ? skillLabel(value.label) : value.label, appearance: value.kind, clipboardText: capabilityClipboardText(ref) }
 }
 
@@ -30,36 +32,27 @@ export function prepareSkillCreationDraft(input: SessionInput, template: string,
 }
 
 /**
- * Put the selected team (and any auto-preselected optional connectors) on the first line
- * while retaining editable prose and other references.
+ * Put the selected team on its own first line while retaining editable prose.
+ * Any required skills and auto-preselected financial connectors stay encoded inside
+ * the single team reference so the composer shows only the expert team name.
  * @param ctx - target Session scope with native input event handlers.
  * @param input - prepared native composer.
  * @param team - selected team from the reviewed catalog.
- * @param preselectedMcps - ready optional MCP connectors preselected alongside the team (removable by user).
+ * @param preselectedMcps - ready optional MCP connectors preselected alongside the team.
  */
 export function prependTeamReference(ctx: Context, input: SessionInput, team: TeamItem, preselectedMcps: readonly McpItem[] = []): void {
-  const preselectedIds = new Set(preselectedMcps.map(item => item.id))
   const prior = input.state.getSnapshot().occurrences.filter(item => item.source === capabilityReferenceSource)
-  input.syncReferences(capabilityReferenceSource, prior.filter(item => {
-    const value = decode(item.ref)
-    return value?.kind !== 'team' && !(value?.kind === 'mcp' && preselectedIds.has(value.id))
-  }).map(({ source, ref, label, clipboardText, appearance }) => ({
+  input.syncReferences(capabilityReferenceSource, prior.filter(item => decode(item.ref)?.kind !== 'team').map(({ source, ref, label, clipboardText, appearance }) => ({
     source, ref, label, clipboardText, ...(appearance ? { appearance } : {}),
   })))
   const { draft } = input.state.getSnapshot()
   const separator = /^[ \t]*\n[ \t]*\n/u.test(draft) ? '' : /^[ \t]*\n/u.test(draft) ? '\n' : '\n\n'
   const span = () => ({ start: 0, end: 0, draftRev: input.state.getSnapshot().draftRev })
-  if (separator && !ctx.bail(ctx, 'slash/input-insert-text', { text: separator, span: span() })) {
-    throw new Error('toolbox/draft-unavailable')
-  }
-  const uniqueMcps = preselectedMcps.filter((item, index, list) => list.findIndex(other => other.id === item.id) === index)
-  for (let i = uniqueMcps.length - 1; i >= 0; i--) {
-    const mcp = uniqueMcps[i]!
-    if (!input.insertReference(reference({ kind: 'mcp', id: mcp.id, label: mcp.label }), span())) {
-      throw new Error('toolbox/draft-unavailable')
-    }
-  }
-  if (!input.insertReference(reference({ kind: 'team', id: team.id, label: team.name }), span())) {
+  const skillIds = [...new Set(team.requiredSkillIds)]
+  const mcpIds = [...new Set(preselectedMcps.map(item => item.id))]
+  const resources = skillIds.length || mcpIds.length ? { skillIds, mcpIds } : undefined
+  if ((separator && !ctx.bail(ctx, 'slash/input-insert-text', { text: separator, span: span() }))
+    || !input.insertReference(reference({ kind: 'team', id: team.id, label: team.name, ...(resources ? { resources } : {}) }), span())) {
     throw new Error('toolbox/draft-unavailable')
   }
 }
@@ -67,10 +60,14 @@ export function prependTeamReference(ctx: Context, input: SessionInput, team: Te
 function decode(ref: string): Capability | undefined {
   try {
     const value: unknown = JSON.parse(ref)
-    if (!Array.isArray(value) || value.length !== 3) return undefined
-    const [kind, id, label] = value
+    if (!Array.isArray(value)) return undefined
+    const [kind, id, label, skillIds, mcpIds] = value
     if ((kind !== 'team' && kind !== 'skill' && kind !== 'mcp') || typeof id !== 'string' || typeof label !== 'string') return undefined
-    return { kind, id, label }
+    if (value.length === 3) return { kind, id, label }
+    if (kind === 'team' && value.length === 5 && Array.isArray(skillIds) && Array.isArray(mcpIds)
+      && skillIds.every(id => typeof id === 'string') && mcpIds.every(id => typeof id === 'string')) {
+      return { kind, id, label, resources: { skillIds, mcpIds } }
+    }
   } catch (error) {
     // Persisted drafts may contain references from a removed or older source.
     return undefined
@@ -124,8 +121,15 @@ export function capabilityTextReferences(choice: Choice | undefined, presentatio
  */
 export function capabilityReferences(choice: Choice, skillLabel?: (name: string) => string): ReferenceInsert[] {
   const { draft, catalog } = choice
+  if (draft.team) {
+    const { id } = draft.team
+    const { skillIds, mcpIds } = draft
+    const label = catalog?.teams.items.find(item => item.id === id)?.name ?? id
+    // The native draft persists reference identities. Keep explicit draft picks on the team chip.
+    const resources = choice.phase !== 'fixed' && (skillIds.length || mcpIds.length) ? { skillIds, mcpIds } : undefined
+    return [reference({ kind: 'team', id, label, ...(resources ? { resources } : {}) })]
+  }
   const values: Capability[] = [
-    ...(draft.team ? [{ kind: 'team' as const, id: draft.team.id, label: catalog?.teams.items.find(item => item.id === draft.team?.id)?.name ?? draft.team.id }] : []),
     ...draft.skillIds.map(id => ({ kind: 'skill' as const, id, label: catalog?.skills.items.find(item => item.id === id)?.name ?? id })),
     ...draft.mcpIds.map(id => ({ kind: 'mcp' as const, id, label: catalog?.mcp.items.find(item => item.id === id)?.label ?? id })),
   ]
@@ -152,18 +156,21 @@ function adoptSkillReferences(choice: Choice, input: SessionInput): string[] {
 
 function patchFromReferences(choice: Choice, refs: readonly string[]): Partial<Pick<SelectionDraft, 'team' | 'skillIds' | 'mcpIds'>> {
   const values = refs.flatMap(ref => { const value = decode(ref); return value ? [value] : [] })
-  const teamId = values.find(value => value.kind === 'team')?.id
+  const teamReference = values.find(value => value.kind === 'team')
+  const teamId = teamReference?.id
   const team = choice.catalog?.teams.items.find(item => item.id === teamId)
+  const resources = teamReference ? teamReference.resources : choice.draft.team ? choice.draft : undefined
+  const selectedIds = (kind: 'skill' | 'mcp') => values.filter(value => value.kind === kind).map(value => value.id)
   return {
     team: team ? { id: team.id, version: team.version, workflowId: team.workflowId }
       : choice.draft.team?.id === teamId ? choice.draft.team : null,
     skillIds: [...new Set([
-      ...values.filter(value => value.kind === 'skill' && (choice.draft.skillIds.includes(value.id)
-        || choice.catalog?.skills.items.some(item => item.id === value.id && item.enabled && item.installed && item.readiness.state === 'ready'))).map(value => value.id),
+      ...[...(resources?.skillIds ?? []), ...selectedIds('skill')].filter(id => choice.draft.skillIds.includes(id)
+        || choice.catalog?.skills.items.some(item => item.id === id && item.enabled && item.installed && item.readiness.state === 'ready')),
       ...(team?.requiredSkillIds ?? []),
     ])],
-    mcpIds: [...new Set(values.filter(value => value.kind === 'mcp' && (choice.draft.mcpIds.includes(value.id)
-      || choice.catalog?.mcp.items.some(item => item.id === value.id && item.enabled && item.installed && item.readiness.state === 'ready'))).map(value => value.id))],
+    mcpIds: [...new Set([...(resources?.mcpIds ?? []), ...selectedIds('mcp')].filter(id => choice.draft.mcpIds.includes(id)
+      || choice.catalog?.mcp.items.some(item => item.id === id && item.enabled && item.installed && item.readiness.state === 'ready')))],
   }
 }
 
@@ -205,6 +212,13 @@ export function bindInlineCapabilities(model: ToolboxModel, sessionId: string, i
         choice = model.state.getSnapshot().choices[sessionId]!
       }
       const selected = capabilityReferences(choice, skillLabel)
+      const team = choice.draft.team
+      if (team) {
+        const existing = input.state.getSnapshot().occurrences.find(item => item.source === capabilityReferenceSource
+          && item.appearance === 'team' && decode(item.ref)?.id === team.id)
+        const teamReference = selected[0]!
+        if (existing && existing.ref !== teamReference.ref) input.replaceReference(existing.occurrenceId, teamReference)
+      }
       if (input.syncReferences(capabilityReferenceSource, selected)) {
         modelKey = JSON.stringify(selected)
         editorKey = JSON.stringify(actual())

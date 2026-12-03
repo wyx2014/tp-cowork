@@ -18,6 +18,7 @@ import { readContext, readSelection, readRun } from '../../../../tpcowork-expert
 import type {} from '../../../../tpcowork-experts/src/host.ts'
 import { teamItem } from '../../../../tpcowork-experts/src/teams.ts'
 import { nameTeamSession } from '../../../../tpcowork-experts/src/native-presentation.ts'
+import { teamInputRecord, teamInputSchema } from '../../../../tpcowork-experts/src/team-input.ts'
 
 export const name = 'toolbox-teams'
 export const inject = ['typert', 'experts', 'agents', 'sessions', 'sessionController', 'workingDirectory', 'systemPrompt', 'toolboxSkills', 'toolboxMcp', 'toolboxMcpRuntime']
@@ -77,6 +78,14 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
         ? `本次消息的技能：${context.skills.map(item => item.id).join('、') || '无'}。本次消息的 MCP：${context.mcp.map(item => item.id).join('、') || '无'}。\n后续执行以本次选择为准，已取消的历史技能不再作为本次任务指令。\n${skillText}` : ''
       if (context.team && (!prior || rerun)) {
         if (!agent.ctx.tools.get('present', agent) || !agent.ctx.tools.get('todo_write', agent)) throw new Error('experts/delivery-tools-unavailable')
+        signal.throwIfAborted()
+        // Children can run for minutes before AgentLoop commits the parent's user messages.
+        // Record the admitted input for Chat without advancing the model's message history.
+        for (const message of messages) {
+          if (message.source.kind !== 'user' || !('rpcId' in message.source)) continue
+          const input = teamInputSchema.safeParse({ version: 1, requestId: message.source.rpcId, content: message.content })
+          if (input.success) appendPluginRecord(agent.session, teamInputRecord, input.data)
+        }
         const prompt = messages.flatMap(message => message.content.filter(part => part.type === 'text').map(part => part.text)).join('\n')
         const attachments = messages.flatMap(message => message.content.filter(part => part.type !== 'text'))
         // Children see only durable attachment references, never browser upload receipts or image base64.

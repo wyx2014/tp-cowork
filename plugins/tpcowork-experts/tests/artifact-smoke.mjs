@@ -61,10 +61,17 @@ try {
   assert.equal(typeof client.apply, 'function')
   assert.equal(client.ExpertsPanel, undefined)
   let unmounted = false
+  let restoredInput
   const effects = []
-  await client.apply({ remote: { async $mount() { return () => { unmounted = true } } }, effect(run) { effects.push(run()) } })
+  await client.apply({
+    remote: { async $mount() { return () => { unmounted = true } } },
+    uiConversation: { events: { register(definition) { restoredInput = definition; return () => { restoredInput = undefined } } } },
+    effect(run) { effects.push(run()) },
+  })
+  assert.equal(restoredInput.kind, 'tpcowork-experts-input')
   effects.forEach(dispose => dispose())
   assert.equal(unmounted, true)
+  assert.equal(restoredInput, undefined)
   await admission.dispose(); await runtime.dispose()
   assert.equal(ctx.get('experts'), undefined)
   assert.equal(ctx.get('toolboxTasks'), undefined)
