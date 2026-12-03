@@ -19,7 +19,21 @@ describe('structured investment research team v3', () => {
     expect(stock.version).toBe('3.0.0')
     expect(stock.mode).toBe('structured-research')
     expect(stock.htmlRenderer).toBe('deterministic-investment')
-    expect(stock.optionalMcpIds).toEqual(['juyuan_api', 'juyuan', 'caihui_mcp'])
+    expect(stock.optionalMcpIds).toEqual([
+      'juyuan-ds-mcp',
+      'juyuan_api',
+      'juyuan',
+      'caihui_mcp',
+      'caihui',
+      'ifind-ds-stock-mcp',
+      'ifind-ds-global-stock-mcp',
+      'ifind-ds-mcp',
+      'ifind-ds-news-mcp',
+    ])
+    expect(stock.prompts.common).toContain('browser_tabs')
+    expect(stock.prompts.common).toContain('WEB_BLOCKED_URL')
+    expect(stock.prompts.preflight).toContain('WEB_MISSING_CREDENTIAL')
+    expect(stock.prompts.preflight).toContain('WEB_BLOCKED_URL')
     expect(stock.prompts.common.length).toBeGreaterThan(200)
     expect(stock.prompts.preflight?.length).toBeGreaterThan(100)
     expect(stock.prompts.synthesis?.length).toBeGreaterThan(200)
@@ -119,10 +133,18 @@ describe('structured investment research team v3', () => {
     const dir = await mkdtemp(join(tmpdir(), 'experts-audit-script-'))
     onTestFinished(() => rm(dir, { recursive: true, force: true }))
     const reportFile = join(dir, 'sample.md')
-    await writeFile(reportFile, '# 样本报告\n\n| 指标 | 数值 |\n|---|---|\n| 营业总收入 | 1,741.44亿元 |\n| 归母净利润 | 862.28亿元 |\n| 毛利率 | 91.93% |\n| ROE | 36.02% |\n| PE(TTM) | 22.18x |\n', 'utf8')
+    await writeFile(reportFile, '# 样本报告\n\n| 指标 | 数值 |\n|---|---|\n| 营业总收入 | 1,741.44亿元 |\n| 归母净利润 | 862.28亿元 |\n| 毛利率 | 91.93% |\n| ROE | 36.02% |\n| PE(TTM) | 22.18x |\n\n- 通过项：1（理解生意）、2（护城河）\n- 未通过项：4（安全边际）\n- 未通过/数据不足项：5（估值）\n', 'utf8')
 
-    const extracted = await execFileAsync('python3', [audit, 'extract', '--report', reportFile, '--ratio', '0.5', '--seed', '42'])
-    expect(extracted.stdout).toContain('营业总收入')
+    const extracted = await execFileAsync('python3', [audit, 'extract', '--report', reportFile, '--ratio', '1.0', '--seed', '42'])
+    expect(extracted.stdout).toContain('总提取数据点：5')
+    const jsonStart = extracted.stdout.indexOf('[\n')
+    expect(jsonStart).toBeGreaterThan(-1)
+    const parsedExtract = JSON.parse(extracted.stdout.slice(jsonStart)) as Array<{ label: string }>
+    expect(parsedExtract).toHaveLength(5)
+    expect(parsedExtract.map(item => item.label)).toContain('营业总收入 · 数值')
+    expect(parsedExtract.map(item => item.label)).not.toContain('通过项')
+    expect(parsedExtract.map(item => item.label)).not.toContain('未通过项')
+    expect(parsedExtract.map(item => item.label)).not.toContain('未通过/数据不足项')
 
     const passJson = JSON.stringify([
       { id: 1, label: '营业总收入', reported_value: 1741.44, fetched_value: 1741.44, unit: '亿元', fetched_source: '年报' },

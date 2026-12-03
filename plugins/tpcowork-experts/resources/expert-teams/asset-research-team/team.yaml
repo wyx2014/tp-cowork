@@ -7,7 +7,17 @@
   "mode": "structured-research",
   "concurrency": 4,
   "phases": ["analysis"],
-  "optionalMcpIds": ["juyuan_api", "juyuan", "caihui_mcp"],
+  "optionalMcpIds": [
+    "juyuan-ds-mcp",
+    "juyuan_api",
+    "juyuan",
+    "caihui_mcp",
+    "caihui",
+    "ifind-ds-stock-mcp",
+    "ifind-ds-global-stock-mcp",
+    "ifind-ds-mcp",
+    "ifind-ds-news-mcp"
+  ],
   "promptsDir": "prompts",
   "preflight": {
     "prompt": "preflight.md",

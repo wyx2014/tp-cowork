@@ -249,7 +249,7 @@ const sanitizeStem = (raw) => {
 };
 const mcpSummary = rt.selectedMcp.length
   ? rt.selectedMcp.map(item => item.label + ' (' + item.id + ')').join('、')
-  : '无（本次未选择聚源/财汇等机构金融 MCP）';
+  : '无（本次未选择聚源/同花顺 iFinD/财汇等机构金融 MCP）';
 const capList = [
   'web_search: ' + (rt.capabilities.webSearch ? '工具已注册（调用失败时请降级）' : '不可用'),
   'web_fetch: ' + (rt.capabilities.webFetch ? '可用' : '不可用'),

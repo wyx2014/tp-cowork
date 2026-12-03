@@ -565,7 +565,7 @@ describe('toolbox user paths', () => {
     expect(api.mcpCreate).not.toHaveBeenCalled()
     // When no financial connector is ready, show graceful fallback guidance
     view.rerender(React.createElement(Teams, { load: { value: current.teams, failed: false, loading: false }, available: true, mcp: { ...current.mcp, items: [] }, query: '', t, actions: api }))
-    expect(screen.getByTestId('team-connector-hint').textContent).toContain('Juyuan/Caihui')
+    expect(screen.getByTestId('team-connector-hint').textContent).toContain('Juyuan / iFinD / Caihui')
   })
   it('loads store details and installs the exact version through the shared installer', async () => {
     const api = actions()

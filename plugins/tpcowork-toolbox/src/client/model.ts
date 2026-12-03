@@ -42,21 +42,28 @@ function matchesOptionalMcp(itemId: string, optionalId: string): boolean {
   const normalizedItem = itemId.trim().toLowerCase()
   const normalizedOpt = optionalId.trim().toLowerCase()
   if (!normalizedItem || !normalizedOpt) return false
-  return normalizedItem === normalizedOpt
+  if (normalizedItem === normalizedOpt
     || normalizedItem === `${normalizedOpt}_newapi`
-    || `${normalizedItem}_newapi` === normalizedOpt
+    || `${normalizedItem}_newapi` === normalizedOpt) {
+    return true
+  }
+  // Base provider family tokens (e.g. "juyuan", "caihui") match gateway variants like "juyuan-ds-mcp".
+  if (!normalizedOpt.includes('-') && !normalizedOpt.includes('_')) {
+    return normalizedItem.startsWith(`${normalizedOpt}-`) || normalizedItem.startsWith(`${normalizedOpt}_`)
+  }
+  return false
 }
 
 /**
  * Resolve ready, visible MCP connectors matching a team's optionalMcpIds.
- * Supports exact identifiers and `_newapi` gateway aliases while preserving catalog order.
+ * Supports exact identifiers, `_newapi` gateway aliases, and base-family prefixes while preserving catalog order.
  */
 export function matchingReadyTeamMcps(team: Pick<TeamItem, 'optionalMcpIds'>, items: readonly McpItem[] | undefined): McpItem[] {
   if (!team.optionalMcpIds.length || !items?.length) return []
   return items.filter(item => visibleMcp(item)
     && item.installed
     && item.enabled
-    && item.readiness.state === 'ready'
+    && (item.readiness.state === 'ready' || (item.readiness.state === 'checking' && item.readiness.reasons.length === 0))
     && team.optionalMcpIds.some(opt => matchesOptionalMcp(item.id, opt)))
 }
 

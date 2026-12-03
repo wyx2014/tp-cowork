@@ -108,6 +108,58 @@ describe('toolbox draft and authoritative admission', () => {
     model.prepareTeam('s-auto', team)
     expect(model.state.getSnapshot().choices['s-auto']!.draft.mcpIds).toEqual(['juyuan_api_newapi'])
   })
+  it('preselects real gateway Juyuan and core stock iFinD MCPs while skipping non-equity MCPs and blocked entries', async () => {
+    const { current, model } = bench()
+    await model.refresh()
+    const base = current.mcp.items[0]!
+    const ready = (id: string, label: string, state: 'ready' | 'checking' = 'ready') => ({
+      ...base, id, label, enabled: true, installed: true, managed: true, origin: 'bundled' as const,
+      readiness: { state, reasons: [] },
+    })
+    const items = [
+      ready('juyuan-ds-mcp', '聚源金融数据', 'ready'),
+      ready('ifind-ds-stock-mcp', '同花顺 iFinD A股', 'checking'),
+      ready('ifind-ds-global-stock-mcp', '同花顺 iFinD 全球股', 'ready'),
+      ready('ifind-ds-mcp', '同花顺 iFinD 基础', 'ready'),
+      ready('ifind-ds-news-mcp', '同花顺 iFinD 资讯', 'ready'),
+      ready('ifind-ds-edb-mcp', '同花顺宏观 EDB', 'ready'),
+      ready('ifind-ds-index-mcp', '同花顺指数', 'ready'),
+      ready('ifind-ds-bond-mcp', '同花顺债券', 'ready'),
+      ready('ifind-ds-fund-mcp', '同花顺基金', 'ready'),
+      ready('ifind-kuaicha-enterprise-mcp', '同花顺企查查', 'ready'),
+      ready('ifind-hexin-law-mcp', '同花顺法规', 'ready'),
+      ready('ifind-watchlist-mcp', '同花顺自选', 'ready'),
+      ready('ifind-ds-futures-mcp', '同花顺期货', 'ready'),
+      ready('ifind-help-mcp', '同花顺帮助', 'ready'),
+      ready('caihui-ds-mcp', '财汇网关', 'ready'),
+      { ...ready('ifind-ds-stock-mcp_blocked', '被阻断', 'checking'), id: 'juyuan-blocked', readiness: { state: 'checking' as const, reasons: [{ code: 'missing_credentials', message: 'missing' }] } },
+    ]
+    const team = {
+      ...current.teams.items[0]!,
+      optionalMcpIds: [
+        'juyuan-ds-mcp', 'juyuan_api', 'juyuan', 'caihui_mcp', 'caihui',
+        'ifind-ds-stock-mcp', 'ifind-ds-global-stock-mcp', 'ifind-ds-mcp', 'ifind-ds-news-mcp',
+      ],
+    }
+    expect(matchingReadyTeamMcps(team, items).map(item => item.id)).toEqual([
+      'juyuan-ds-mcp',
+      'ifind-ds-stock-mcp',
+      'ifind-ds-global-stock-mcp',
+      'ifind-ds-mcp',
+      'ifind-ds-news-mcp',
+      'caihui-ds-mcp',
+    ])
+    model.state.update(s => { s.mcp.value = { ...current.mcp, items } })
+    model.prepareTeam('s-gateway', team)
+    expect(model.state.getSnapshot().choices['s-gateway']!.draft.mcpIds).toEqual([
+      'juyuan-ds-mcp',
+      'ifind-ds-stock-mcp',
+      'ifind-ds-global-stock-mcp',
+      'ifind-ds-mcp',
+      'ifind-ds-news-mcp',
+      'caihui-ds-mcp',
+    ])
+  })
   it('prepares a team without executing it, retains native request fields and fixes accepted choices', async () => {
     const { current, remote, model } = bench()
     model.prepareTeam('s1', current.teams.items[0]!)

@@ -34,10 +34,10 @@
 ## 四、数据源优先级、双源交叉核验与复权规则
 
 ### 1. 数据源优先级（结合 TP Cowork 生态）
-- **第一优先级（已挂载机构金融 MCP）**：若本次任务已挂载聚源（`juyuan_api` / `juyuan`）、财汇（`caihui_mcp`）或其他授权金融 MCP，优先以其作为第一主数据源查询行情、财报、股本、估值与公告；再用公开权威信源交叉核验。
+- **第一优先级（已挂载机构金融 MCP）**：若本次任务已挂载聚源（`juyuan-ds-mcp` / `juyuan_api` / `juyuan`）、同花顺 iFinD（`ifind-ds-stock-mcp` / `ifind-ds-global-stock-mcp` / `ifind-ds-mcp` / `ifind-ds-news-mcp`）、财汇（`caihui_mcp`）或其他授权金融 MCP，优先以其作为第一主数据源查询行情、财报、股本、估值与公告；若同时挂载了两类独立金融 MCP（如聚源与同花顺 iFinD），可直接互为双独立数据源交叉核验，无需强依赖外部搜索。
 - **分市场公开双独立数据源**（不能把同一转载体当作两个独立来源）：
-  - **A股**：主源 东方财富（`eastmoney.com`） / 已挂载聚源或财汇 MCP；副源 巨潮资讯（`cninfo.com.cn` 原始年报/季报/公告）。
-  - **港股**：主源 AAStocks（`aastocks.com`） / 已挂载聚源或财汇 MCP；副源 HKEX 披露易（`hkexnews.hk` 原始财报）或 Macrotrends 对应 ADR（注意 ADR 换股比率）。
+  - **A股**：主源 已挂载聚源 / 同花顺 iFinD / 财汇 MCP 或 东方财富（`eastmoney.com`）；副源 另一独立金融 MCP 或 巨潮资讯（`cninfo.com.cn` 原始年报/季报/公告）。
+  - **港股**：主源 已挂载聚源 / 同花顺 iFinD / 财汇 MCP 或 AAStocks（`aastocks.com`）；副源 另一独立金融 MCP、HKEX 披露易（`hkexnews.hk` 原始财报）或 Macrotrends 对应 ADR（注意 ADR 换股比率）。
   - **美股**：主源 Macrotrends（`macrotrends.net`）；副源 StockAnalysis（`stockanalysis.com`）；原始一手 SEC EDGAR（10-K / 10-Q）。
   - **台股**：主源 Goodinfo（`goodinfo.tw`）；副源 公开资讯观测站 MOPS（`mops.twse.com.tw`）或对应 ADR（注意新台币 TWD 币种与存托比率，如 1 TSM ADR = 5 股 2330）。
   - **未上市公司**：仅有一手来源时标注 `[估计]`，不强行双源核验。
@@ -47,7 +47,7 @@
 - **`≤ 1%`（✅ 一致）**：采用主源或原始财报数值，并同时标注两处来源。
 - **`1% ~ 5%`（⚠️ 存在差异）**：同时列明两个数值，必须解释可能原因（GAAP vs Non-GAAP、汇率换算时点、财年口径、合并范围含少数股东权益、单源更新滞后）。
 - **`> 5%`（❌ 重大差异）**：禁止直接采用均值或任选其一，必须回查公司原始年报/季报/交易所公告核实。
-- **单源情形**：若仅有单个可用权威源（例如仅挂载聚源 MCP 且外部搜索受限），可继续使用该权威源，但必须在数据表及数据缺口说明中明确标注「单源未完成双源交叉核验」。
+- **单源情形**：若仅有单个可用权威源（例如仅挂载聚源或同花顺 iFinD 单一金融 MCP 且外部搜索受限），可继续使用该权威源，但必须在数据表及数据缺口说明中明确标注「单源未完成双源交叉核验」。
 
 ### 3. 股价与复权口径
 - **当前市值与当前估值（PE/PB/股息率）**：用当前实际收盘价 × 最新总股本（注意增发/回购后的最新股本变化）。
@@ -57,8 +57,9 @@
 ## 五、联网失败与缺源降级红线（强制遵守）
 
 1. 按运行时提供的工具清单依次取数：
-   - 优先使用本次已选中的机构金融 MCP 与原生 `web_search`；
-   - 若未挂载金融 MCP 且 `web_search` 失败（例如缺少搜索凭证或配额错误），优先尝试 `web_fetch` 抓取权威公开财经/交易所网页，或在桌面内置浏览器工具（`browser_*`）可用时通过浏览器访问权威公开页面获取实时数据。
+   - **优先使用已挂载机构金融 MCP**：若运行时已提供 `mcp__juyuan*` / `mcp__ifind*` / `mcp__caihui*` 等金融 MCP 工具，优先通过 MCP 获取实时行情、财报、估值与公告；
+   - **未挂载金融 MCP 时的公开网络回退**：先尝试原生 `web_search`；若 `web_search` 返回缺少搜索凭证/配额错误（如 `WEB_MISSING_CREDENTIAL`），可尝试最多 1–2 次 `web_fetch` 抓取权威公开财经/交易所网页；若 `web_fetch` 因内网代理或 Fake-IP DNS 返回 `WEB_BLOCKED_URL`（resolves to a non-public IP address），说明当前网络环境拦截了 `web_fetch` 直连，**立即停止继续尝试其他 URL 的 `web_fetch`**；
+   - **内置浏览器工具调用规范（仅在明确可用且确需网页抓取时使用）**：新建标签页必须调用 `browser_tabs`（`{"method":"newTab"}`）获取 `tabId`，再用 `browser_navigate` 打开目标网址（`browser_navigate` 仅支持 `navigate` / `back` / `forward` / `reload` / `getState`，**严禁**向 `browser_navigate` 传入 `newTab`）。若浏览器工具不可用、报错或超时，立即停止重试并转入降级模式。
 2. **禁止静默伪装**：若全部实时金融 MCP 与联网通道均不可用或被拦截，**严禁凭训练记忆编造或冒充最新行情、财报、公告或引用链接**。此时必须在报告最顶部放置醒目警示：
    > ⚠️ **未能获取实时数据警告**：本次研究未能连接金融 MCP 或实时网络（原因：请写明实际错误/受限情况），以下分析仅基于用户提供材料与历史公开框架（未核验截至 `{currentDate}` 的最新行情与财报），所有未核验数值均已留白或标注「数据不足」，置信度已降级。
 
