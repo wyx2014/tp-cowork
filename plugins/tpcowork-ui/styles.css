@@ -1780,3 +1780,105 @@ body[data-ds-dark-theme] .tpcowork-about-ok {
   .tpcowork-feedback-previews { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .tpcowork-feedback-drop-footer { flex-wrap: wrap; }
 }
+
+/* Top-right desktop update reminder card (below the Windows titlebar controls). */
+.tpcowork-update-toast {
+  position: fixed;
+  top: 52px;
+  right: 16px;
+  z-index: 60;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--bg-elevated, var(--bg-primary, #ffffff));
+  color: var(--text-primary, #111827);
+  border: 1px solid var(--border-primary, rgba(15, 23, 42, 0.12));
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tpcowork-update-toast-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tpcowork-update-toast-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.tpcowork-update-toast-close {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary, #6b7280);
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+
+.tpcowork-update-toast-close:hover {
+  background: var(--bg-hover, rgba(15, 23, 42, 0.06));
+  color: var(--text-primary, #111827);
+}
+
+.tpcowork-update-toast-body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary, #4b5563);
+}
+
+.tpcowork-update-toast-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tpcowork-update-toast-progress {
+  position: relative;
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-hover, rgba(15, 23, 42, 0.1));
+}
+
+.tpcowork-update-toast-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-primary, #2563eb);
+  transition: width 0.2s ease;
+}
+
+.tpcowork-update-toast-progress.is-indeterminate .tpcowork-update-toast-progress-bar {
+  animation: tpcowork-update-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes tpcowork-update-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.tpcowork-update-toast-percent {
+  flex: 0 0 auto;
+  min-width: 36px;
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary, #4b5563);
+}
+
+.tpcowork-update-toast-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}

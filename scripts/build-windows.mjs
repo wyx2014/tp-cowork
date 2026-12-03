@@ -23,6 +23,18 @@ export function standaloneBuildVersion(environment, productVersion, now = new Da
   return validateDesktopBuildVersion(`${desktopBuildVersionPrefix(productVersion)}${date}.${environment.GITHUB_RUN_NUMBER}.${environment.GITHUB_RUN_ATTEMPT}`, productVersion)
 }
 
+/** Resolve the default SkillHub update feed URL for one platform target. */
+export async function resolveSkillHubUpdateUrl(environment, target, root = productRoot) {
+  const explicit = environment.DSH_DESKTOP_UPDATE_URL?.trim() || environment.TPCOWORK_UPDATE_URL?.trim()
+  if (explicit) return explicit.replace(/\/+$/u, '')
+  const hubs = JSON.parse(await readFile(join(root, 'plugins/tpcowork-toolbox/hub-environments.json'), 'utf8'))
+  const selected = environment.TPCOWORK_HUB_ENV?.trim() || 'local'
+  const entry = hubs[selected]
+  const origin = typeof entry === 'string' ? entry : entry?.internal
+  if (typeof origin !== 'string' || !origin.trim()) return undefined
+  return `${origin.replace(/\/+$/u, '')}/api/updates/${target}`
+}
+
 /** Copy only this successful run's installers and record their source revisions and SHA-256. */
 export async function collectWindowsInstallers(source, output, revisions) {
   const names = (await readdir(source)).filter(name => name.endsWith('.exe')).sort()
@@ -32,6 +44,11 @@ export async function collectWindowsInstallers(source, output, revisions) {
     const bytes = await readFile(join(source, name))
     await copyFile(join(source, name), join(output, name))
     await writeFile(join(output, `${name}.sha256`), `${createHash('sha256').update(bytes).digest('hex')}  ${name}\n`)
+    const blockmap = `${name}.blockmap`
+    if (existsSync(join(source, blockmap))) await copyFile(join(source, blockmap), join(output, blockmap))
+  }
+  for (const metadata of ['latest.yml', 'nightly.yml']) {
+    if (existsSync(join(source, metadata))) await copyFile(join(source, metadata), join(output, metadata))
   }
   await writeFile(join(output, 'build-info.json'), JSON.stringify({ schemaVersion: 1, ...revisions, installers: names }, null, 2) + '\n')
   return names
@@ -87,7 +104,13 @@ export async function buildWindows(argv = process.argv.slice(2)) {
       ownsSettings = true
       version = prepared.version
     }
-    const buildEnv = { ...env, TPCOWORK_APP_VERSION: version }
+    const updateUrl = await resolveSkillHubUpdateUrl(env, 'win-x64')
+    const updateChannel = env.DSH_DESKTOP_UPDATE_CHANNEL?.trim() || (version.includes('-') ? 'nightly' : 'latest')
+    const buildEnv = {
+      ...env,
+      TPCOWORK_APP_VERSION: version,
+      ...(updateUrl ? { DSH_DESKTOP_UPDATE_URL: updateUrl, DSH_DESKTOP_UPDATE_CHANNEL: updateChannel } : {}),
+    }
     await runCommand('pnpm', ['install', '--frozen-lockfile'], { cwd: harnessRoot, env: buildEnv })
     if (!values.check) await prepareDesktopBranding()
     const args = ['run', 'package:desktop:win:x64:unsigned', '--product', productConfig,

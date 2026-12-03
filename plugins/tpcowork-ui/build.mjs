@@ -43,11 +43,12 @@ const [runtimeSource, adapter, navigation, developerMode, modelControls, taskPan
   read('src/runtime.js'), read('src/layout-adapter.js'), read('src/navigation.js'), read('src/developer-mode.js'), read('src/model-controls.js'), read('src/task-panel.js'), read('src/settings-launcher.js'), read('src/tpcoworkhub-account.js'), read('src/interface-preferences.js'), read('src/notifications.js'), read('src/shortcut-settings.js'), read('src/model-settings.js'), read('src/appearance-settings.js'), read('src/settings-sidebar.js'), read('src/general-settings.js'), read('src/window-zoom.js'), read('src/ui-font-size.js'), read('src/first-run-guide.js'), read('src/diagnostics-settings.js'),
   read('src/login-gate.js'), read('styles.css'), read('theme.json'), read('locale/en.json'), read('locale/zh.json'),
 ]);
-const [helpMenu, floatingToast] = await Promise.all([
-  read('src/help-menu.js'), read('../tpcowork-toolbox/src/ui/floating-toast.js'),
+const [helpMenu, floatingToast, updateToast] = await Promise.all([
+  read('src/help-menu.js'), read('../tpcowork-toolbox/src/ui/floating-toast.js'), read('src/update-toast.js'),
 ]);
 const source = loginGate.replace('export function createLoginGate', 'function createLoginGate') + '\n'
   + floatingToast.replaceAll(/^export /gmu, '') + '\n'
+  + updateToast.replace('export function createDesktopUpdateToast', 'function createDesktopUpdateToast') + '\n'
   + helpMenu.replace('export function createHelpMenu', 'function createHelpMenu') + '\n' + runtimeSource;
 const tokens = JSON.parse(themeText);
 for (const [name, modes] of Object.entries(tokens)) {

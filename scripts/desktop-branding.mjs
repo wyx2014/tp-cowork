@@ -98,7 +98,7 @@ function developmentBrand(text) {
 /** Filter the Windows caption's Application popup using its current localized labels. */
 function windowsApplicationMenu(text) {
   return text.replace(/name === (['"])application\1 \? applicationItems\(\)(?!\.filter\()/u, expression =>
-    `${expression}.filter(item => ![currentDesktopLocale().messages.checkUpdatesMenu, currentDesktopLocale().messages.cliCommandMenu].includes(item.label ?? ''))`
+    `${expression}.filter(item => ![currentDesktopLocale().messages.cliCommandMenu].includes(item.label ?? ''))`
     + ".filter((item, index, items) => item.type !== 'separator' || (index > 0 && index < items.length - 1 && items[index - 1]?.type !== 'separator'))")
 }
 

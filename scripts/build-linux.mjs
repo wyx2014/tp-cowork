@@ -7,7 +7,7 @@ import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { harnessRoot, npmCli, productRoot, runCommand } from './package-command.mjs'
-import { builtHub, standaloneBuildVersion } from './build-windows.mjs'
+import { builtHub, resolveSkillHubUpdateUrl, standaloneBuildVersion } from './build-windows.mjs'
 import { prepareDesktopBranding } from './desktop-branding.mjs'
 import { COMPUTER_USE_BUNDLE } from './packaged-computer-use.mjs'
 import { readProductVersion } from './product-version.mjs'
@@ -20,15 +20,37 @@ export async function linuxInstallerNames(directory) {
   return names
 }
 
-/** Copy verified packages with streaming checksums and the exact source revisions. */
+/** Copy verified packages with streaming checksums, Linux YAML manifest, and exact source revisions. */
 export async function collectLinuxInstallers(source, output, revisions) {
   const names = await linuxInstallerNames(source)
   await mkdir(output, { recursive: true })
   for (const name of names) {
-    const hash = createHash('sha256')
-    for await (const bytes of createReadStream(join(source, name))) hash.update(bytes)
+    const sha256 = createHash('sha256')
+    const sha512 = createHash('sha512')
+    let size = 0
+    for await (const bytes of createReadStream(join(source, name))) {
+      sha256.update(bytes)
+      sha512.update(bytes)
+      size += bytes.length
+    }
+    const sha512Base64 = sha512.digest('base64')
     await copyFile(join(source, name), join(output, name))
-    await writeFile(join(output, `${name}.sha256`), `${hash.digest('hex')}  ${name}\n`)
+    await writeFile(join(output, `${name}.sha256`), `${sha256.digest('hex')}  ${name}\n`)
+    if (typeof revisions?.version === 'string' && revisions.version) {
+      const channel = revisions.version.includes('-') ? 'nightly' : 'latest'
+      const manifest = [
+        `version: ${revisions.version}`,
+        'files:',
+        `  - url: ${name}`,
+        `    sha512: ${sha512Base64}`,
+        `    size: ${size}`,
+        `path: ${name}`,
+        `sha512: ${sha512Base64}`,
+        `releaseDate: '${new Date().toISOString()}'`,
+        '',
+      ].join('\n')
+      await writeFile(join(output, `${channel}-linux.yml`), manifest)
+    }
   }
   await writeFile(join(output, 'build-info.json'), JSON.stringify({ schemaVersion: 1, ...revisions, installers: names }, null, 2) + '\n')
   return names
@@ -136,7 +158,13 @@ export async function buildLinux(argv = process.argv.slice(2)) {
   const native = JSON.parse(await readFile(join(harnessRoot, 'apps/desktop/package.json'), 'utf8'))
   const harnessVersion = native.version
   const version = standaloneBuildVersion({ ...env, PACKAGE_BUILD_VERSION: values['build-version'] ?? env.PACKAGE_BUILD_VERSION ?? 'release' }, productVersion)
-  const buildEnv = { ...env, TPCOWORK_APP_VERSION: version }
+  const updateUrl = await resolveSkillHubUpdateUrl(env, 'linux-x64')
+  const updateChannel = env.DSH_DESKTOP_UPDATE_CHANNEL?.trim() || (version.includes('-') ? 'nightly' : 'latest')
+  const buildEnv = {
+    ...env,
+    TPCOWORK_APP_VERSION: version,
+    ...(updateUrl ? { DSH_DESKTOP_UPDATE_URL: updateUrl, DSH_DESKTOP_UPDATE_CHANNEL: updateChannel } : {}),
+  }
   await runCommand('pnpm', ['install', '--frozen-lockfile'], { cwd: harnessRoot, env: buildEnv })
   if (!values.check) await prepareDesktopBranding({ configFile: config })
   const artifacts = join(harnessRoot, 'apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts')

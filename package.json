@@ -1,6 +1,6 @@
 {
   "name": "tpcowork-desktop",
-  "version": "0.1.0-rc.73",
+  "version": "0.2.7",
   "private": true,
   "type": "module",
   "engines": {

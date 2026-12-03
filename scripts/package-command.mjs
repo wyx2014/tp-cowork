@@ -5,7 +5,9 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const productRoot = fileURLToPath(new URL('../', import.meta.url))
-export const harnessRoot = resolve(productRoot, '../deepseek-harness')
+export const harnessRoot = process.env.TPCOWORK_HARNESS_ROOT?.trim()
+  ? resolve(process.env.TPCOWORK_HARNESS_ROOT.trim())
+  : resolve(productRoot, '../deepseek-harness')
 
 /** Find npm even when the enclosing pnpm command owns npm_execpath. */
 export function npmCli(environment = process.env) {
