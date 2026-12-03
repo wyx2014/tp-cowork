@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionPromptRequest } from '@deepseek-ai/dsh-api-session-controller/types'
-import { ToolboxModel, needsToolboxAdmission, selectionIssues } from '../src/client/model.ts'
+import { ToolboxModel, matchingReadyTeamMcps, needsToolboxAdmission, selectionIssues } from '../src/client/model.ts'
 import { pinTaskContext } from '../src/task-context.ts'
 import { catalog } from './ui-fixture.ts'
 import { visibleMcp } from '../src/client/visibility.ts'
@@ -91,6 +91,22 @@ describe('toolbox draft and authoritative admission', () => {
     expect(model.state.getSnapshot()).toMatchObject({ connection: 'interrupted', skills: { loading: false, failed: true }, choices: { s1: { unavailable: true } } })
     model.live(); await model.refresh()
     expect(model.state.getSnapshot()).toMatchObject({ connection: 'live', skills: { failed: false }, choices: { s1: { unavailable: false } } })
+  })
+  it('preselects ready matching financial MCP connectors (including _newapi aliases) and skips unready/invisible ones', async () => {
+    const { current, model } = bench()
+    await model.refresh()
+    const base = current.mcp.items[0]!
+    const items = [
+      { ...base, id: 'juyuan_api_newapi', label: '聚源 API 网关', enabled: true, installed: true, readiness: { state: 'ready' as const, reasons: [] } },
+      { ...base, id: 'caihui_mcp', label: '财汇 MCP', enabled: true, installed: true, readiness: { state: 'blocked' as const, reasons: [{ code: 'missing_credentials', message: 'missing' }] } },
+      { ...base, id: 'juyuan', label: '聚源（已停用）', enabled: false, installed: true, readiness: { state: 'ready' as const, reasons: [] } },
+      { ...base, id: 'other_mcp', label: '其他连接器', enabled: true, installed: true, readiness: { state: 'ready' as const, reasons: [] } },
+    ]
+    const team = { ...current.teams.items[0]!, optionalMcpIds: ['juyuan_api', 'juyuan', 'caihui_mcp'] }
+    expect(matchingReadyTeamMcps(team, items).map(item => item.id)).toEqual(['juyuan_api_newapi'])
+    model.state.update(s => { s.mcp.value = { ...current.mcp, items } })
+    model.prepareTeam('s-auto', team)
+    expect(model.state.getSnapshot().choices['s-auto']!.draft.mcpIds).toEqual(['juyuan_api_newapi'])
   })
   it('prepares a team without executing it, retains native request fields and fixes accepted choices', async () => {
     const { current, remote, model } = bench()

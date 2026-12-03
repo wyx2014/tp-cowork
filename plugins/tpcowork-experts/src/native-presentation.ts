@@ -8,16 +8,40 @@ import type { TeamDefinition } from './teams.ts'
 import type { RunState } from './schema.ts'
 
 export const deliveryTask = '交付 Markdown/HTML 报告'
-const finalTasks: Record<string, string> = { 'lead-synthesis': '综合研究结论', 'lead-review': '独立审阅报告' }
-const phaseNames: Record<string, string> = { analysis: '并行研究', discovery: '发现机会', validation: '验证证据', synthesis: '综合研究结论', review: '独立审阅报告' }
+const stageTasks: Record<string, string> = {
+  'lead-preflight': '研究前置定级',
+  'lead-synthesis': '综合研究结论',
+  'lead-review': '独立审阅报告',
+  'lead-revision': '定向修订报告',
+  'lead-rereview': '独立审阅报告（复审）',
+}
+const phaseNames: Record<string, string> = {
+  preflight: '前置定级',
+  analysis: '并行研究',
+  discovery: '发现机会',
+  validation: '验证证据',
+  synthesis: '综合研究结论',
+  review: '独立审阅报告',
+}
 
 export function phaseName(phase: string): string { return phaseNames[phase] ?? phase }
 export function memberName(team: TeamDefinition, id: string): string {
-  return team.members.find(member => member.id === id)?.name ?? finalTasks[id] ?? id
+  return team.members.find(member => member.id === id)?.name ?? stageTasks[id] ?? id
 }
 export function memberId(team: TeamDefinition, label: string): string {
   return team.members.find(member => member.name === label)?.id
-    ?? Object.entries(finalTasks).find(([, name]) => name === label)?.[0] ?? label
+    ?? Object.entries(stageTasks).find(([, name]) => name === label)?.[0]
+    ?? (team.preflight?.label === label ? 'lead-preflight'
+      : team.synthesis?.label === label ? 'lead-synthesis'
+        : team.review?.label === label ? 'lead-review'
+          : team.review?.revisionLabel === label ? 'lead-revision'
+            : label)
+}
+
+/** Map a subagent's display label to its corresponding task row in the native todo plan. */
+export function todoLabelForMember(team: TeamDefinition, id: string): string {
+  if (id === 'lead-rereview') return team.review?.label ?? stageTasks['lead-review']!
+  return memberName(team, id)
 }
 
 /** Name the submitted team task before its first model request; preserve any existing title. */
@@ -26,8 +50,8 @@ export function nameTeamSession(session: Session, team: TeamDefinition, prompt: 
   // The team chip may share the request line; additional chips occupy an initial reference line.
   let prose = prompt.trim()
   if (prose.startsWith(`@${team.name}`)) prose = prose.slice(team.name.length + 1).trimStart()
-  prose = prose.replace(/^(?:@[^\n]*\r?\n\s*)+/, '')
-  const topic = Array.from(prose.replace(/\s+/g, ' ')).slice(0,48).join('')
+  prose = prose.replace(/^(?:(?:@|#MCP\[)[^\n]*\r?\n\s*)+/, '')
+  const topic = Array.from(prose.replace(/\s+/g, ' ')).slice(0, 48).join('')
   const name = team.id === 'asset-research-team' ? '个股研究' : '供应链研究'
   // DSH permits titles without model-visible message seqs only as explicit application renames.
   session.append('session/title', { title: topic ? `${name} · ${topic}` : team.name, messageSeqs: [], source: { kind: 'user' } })
@@ -35,14 +59,32 @@ export function nameTeamSession(session: Session, team: TeamDefinition, prompt: 
 
 /** The native todo projection remains the sole task list, including parallel members. */
 export function beginTeamPlan(session: Session, team: TeamDefinition): void {
-  const contents = [...team.members.map(member => member.name), ...Object.values(finalTasks), deliveryTask]
+  const contents = [
+    ...(team.preflight ? [team.preflight.label ?? stageTasks['lead-preflight']!] : []),
+    ...team.members.map(member => member.name),
+    team.synthesis?.label ?? stageTasks['lead-synthesis']!,
+    team.review?.label ?? stageTasks['lead-review']!,
+    deliveryTask,
+  ]
   session.append('todo/write', { todos: contents.map(content => ({ content, status: 'pending' as const })) })
 }
 
-/** Change only the matching task in the latest native plan; user/model additions survive. */
+/** Change the matching task in the latest native plan; insert dynamic revision tasks right before delivery. */
 export function updateTeamTask(session: Session, content: string, status: TodoItem['status']): void {
   const latest = session.snapshotEvents().findLast(event => event.type === 'todo/write')
-  if (latest?.type !== 'todo/write' || !latest.data.todos.some(item => item.content === content && item.status !== status)) return
+  if (latest?.type !== 'todo/write') return
+  const exists = latest.data.todos.some(item => item.content === content)
+  if (!exists) {
+    if (content !== stageTasks['lead-revision']) return
+    const next = [...latest.data.todos]
+    const deliveryIndex = next.findIndex(item => item.content === deliveryTask)
+    const entry: TodoItem = { content, status }
+    if (deliveryIndex >= 0) next.splice(deliveryIndex, 0, entry)
+    else next.push(entry)
+    session.append('todo/write', { todos: next })
+    return
+  }
+  if (!latest.data.todos.some(item => item.content === content && item.status !== status)) return
   session.append('todo/write', { todos: latest.data.todos.map(item => item.content === content ? { ...item, status } : item) })
 }
 
@@ -69,10 +111,20 @@ export function restoreTeamPresentation(session: Session, team: TeamDefinition, 
   session.append('tool-workflow/run-end', { runId, stopReason: run.settlement.execution === 'cancelled' ? 'cancelled'
     : run.settlement.execution === 'failed' ? 'error' : 'completed' })
   if (!events.some(event => event.type === 'todo/write' && event.seq >= run.startSeq)) {
-    beginTeamPlan(session, team)
-    for (const id of [...team.members.map(member => member.id), ...Object.keys(finalTasks)]) {
+    const hadPreflight = run.events.some(event => event.memberId === 'lead-preflight')
+    const restoreTeam = hadPreflight ? team : { ...team, preflight: undefined }
+    beginTeamPlan(session, restoreTeam)
+    const ids = [
+      ...(hadPreflight ? ['lead-preflight'] : []),
+      ...team.members.map(member => member.id),
+      'lead-synthesis',
+      'lead-review',
+      'lead-revision',
+      'lead-rereview',
+    ]
+    for (const id of ids) {
       const end = run.events.findLast(event => event.type === 'member_finished' && event.memberId === id)
-      if (end?.status === 'succeeded') updateTeamTask(session, memberName(team, id), 'completed')
+      if (end?.status === 'succeeded') updateTeamTask(session, todoLabelForMember(team, id), 'completed')
     }
     if (run.settlement.delivery === 'delivered') updateTeamTask(session, deliveryTask, 'completed')
   }

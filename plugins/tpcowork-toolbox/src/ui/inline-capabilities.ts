@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ReferenceInsert, SessionInput } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { UserTextReference } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Choice, ToolboxModel } from '../client/model.ts'
-import type { SelectionDraft, TeamItem } from '../contracts/index.ts'
+import type { McpItem, SelectionDraft, TeamItem } from '../contracts/index.ts'
 import { mcpIcon, teamIcon } from './capability-presentation.ts'
 
 /** Stable codec identity of the toolbox's inline composer selection. */
@@ -30,21 +30,36 @@ export function prepareSkillCreationDraft(input: SessionInput, template: string,
 }
 
 /**
- * Put the selected team on its own first line while retaining editable prose and references.
+ * Put the selected team (and any auto-preselected optional connectors) on the first line
+ * while retaining editable prose and other references.
  * @param ctx - target Session scope with native input event handlers.
  * @param input - prepared native composer.
  * @param team - selected team from the reviewed catalog.
+ * @param preselectedMcps - ready optional MCP connectors preselected alongside the team (removable by user).
  */
-export function prependTeamReference(ctx: Context, input: SessionInput, team: TeamItem): void {
+export function prependTeamReference(ctx: Context, input: SessionInput, team: TeamItem, preselectedMcps: readonly McpItem[] = []): void {
+  const preselectedIds = new Set(preselectedMcps.map(item => item.id))
   const prior = input.state.getSnapshot().occurrences.filter(item => item.source === capabilityReferenceSource)
-  input.syncReferences(capabilityReferenceSource, prior.filter(item => decode(item.ref)?.kind !== 'team').map(({ source, ref, label, clipboardText, appearance }) => ({
+  input.syncReferences(capabilityReferenceSource, prior.filter(item => {
+    const value = decode(item.ref)
+    return value?.kind !== 'team' && !(value?.kind === 'mcp' && preselectedIds.has(value.id))
+  }).map(({ source, ref, label, clipboardText, appearance }) => ({
     source, ref, label, clipboardText, ...(appearance ? { appearance } : {}),
   })))
   const { draft } = input.state.getSnapshot()
   const separator = /^[ \t]*\n[ \t]*\n/u.test(draft) ? '' : /^[ \t]*\n/u.test(draft) ? '\n' : '\n\n'
   const span = () => ({ start: 0, end: 0, draftRev: input.state.getSnapshot().draftRev })
-  if ((separator && !ctx.bail(ctx, 'slash/input-insert-text', { text: separator, span: span() }))
-    || !input.insertReference(reference({ kind: 'team', id: team.id, label: team.name }), span())) {
+  if (separator && !ctx.bail(ctx, 'slash/input-insert-text', { text: separator, span: span() })) {
+    throw new Error('toolbox/draft-unavailable')
+  }
+  const uniqueMcps = preselectedMcps.filter((item, index, list) => list.findIndex(other => other.id === item.id) === index)
+  for (let i = uniqueMcps.length - 1; i >= 0; i--) {
+    const mcp = uniqueMcps[i]!
+    if (!input.insertReference(reference({ kind: 'mcp', id: mcp.id, label: mcp.label }), span())) {
+      throw new Error('toolbox/draft-unavailable')
+    }
+  }
+  if (!input.insertReference(reference({ kind: 'team', id: team.id, label: team.name }), span())) {
     throw new Error('toolbox/draft-unavailable')
   }
 }

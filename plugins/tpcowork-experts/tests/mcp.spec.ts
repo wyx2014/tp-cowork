@@ -20,7 +20,7 @@ it.each(['success', 'cancel', 'revoke'] as const)('native MCP scopes on the lead
   if (outcome === 'success') {
     const value = await h.wait()
     expect(value.status, JSON.stringify({ run: value.run, errors })).toBe('completed')
-    expect(new Set(opened).size).toBe(7)
+    expect(new Set(opened).size).toBe(8)
   } else {
     await vi.waitFor(() => expect(opened.length).toBeGreaterThanOrEqual(5), { timeout: 30000 })
     const { run } = await h.ctx.experts.snapshot({ sessionId: h.agent.id })

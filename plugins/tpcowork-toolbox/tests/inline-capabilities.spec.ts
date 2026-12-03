@@ -16,7 +16,7 @@ import type { InputTriggerController } from '../../../../deepseek-harness/packag
 import type { InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { apply as applySkillUi } from '../../../../deepseek-harness/packages/client/ui-skill/src/client/index.ts'
-import { ToolboxModel } from '../src/client/model.ts'
+import { ToolboxModel, matchingReadyTeamMcps } from '../src/client/model.ts'
 import { choiceCommands } from '../src/ui/choice-commands.ts'
 import { bindInlineCapabilities, capabilityClipboardText, capabilityReferenceSource, capabilityTextReferences, prepareSkillCreationDraft, prependTeamReference, removeInlineCapability } from '../src/ui/inline-capabilities.ts'
 import { en, zh, type UiKey } from '../src/ui/locales.ts'
@@ -268,25 +268,34 @@ describe('inline capability selection', () => {
     expect(b.refs().map(ref => ref.label)).toEqual(['office-docx', '聚源'])
   })
 
-  it('prepares the team on the first line above the prompt while preserving existing references and editable content', async () => {
+  it('prepares the team and ready optional connectors on the first line while keeping connectors removable', async () => {
     const b = bench()
     b.shell.setDraft('请深度研究【公司名称或股票代码】。')
     b.model.choose('s1', { skillIds: ['bundled:office-docx'] })
     await vi.waitFor(() => expect(b.refs()).toHaveLength(1))
     const before = b.shell.snapshot.draft
     const team = b.current.teams.items[0]!
-    prependTeamReference(b.ctx, b.shell, team)
+    const preselected = matchingReadyTeamMcps(team, b.current.mcp.items)
+    expect(preselected.map(item => item.id)).toEqual(['juyuan'])
+    prependTeamReference(b.ctx, b.shell, team, preselected)
     expect(b.refs().some(item => item.appearance === 'skill')).toBe(true)
     expect(b.shell.snapshot.draft).toContain(before)
-    b.model.prepareTeam('s1', team)
+    b.model.prepareTeam('s1', team, preselected.map(item => item.id))
     await vi.waitFor(() => expect(b.refs().find(item => item.appearance === 'team')?.offset).toBe(0))
-    expect(b.shell.snapshot.draft).toMatch(/^@资产投研团队 \n\n请深度研究【公司名称或股票代码】。/)
+    expect(b.refs().map(item => [item.appearance, item.label])).toEqual([['team', '资产投研团队'], ['mcp', '聚源']])
+    expect(b.choice().draft.mcpIds).toEqual(['juyuan'])
+    expect(b.shell.snapshot.draft).toMatch(/^@资产投研团队 #MCP\[juyuan "聚源"\] \n\n请深度研究【公司名称或股票代码】。/)
     const prepared = b.shell.snapshot.draft
-    prependTeamReference(b.ctx, b.shell, team)
-    b.model.prepareTeam('s1', team)
-    await vi.waitFor(() => expect(b.refs()).toHaveLength(1))
+    prependTeamReference(b.ctx, b.shell, team, preselected)
+    b.model.prepareTeam('s1', team, preselected.map(item => item.id))
+    await vi.waitFor(() => expect(b.refs()).toHaveLength(2))
     expect(b.shell.snapshot.draft).toBe(prepared)
     expect(b.sink).not.toHaveBeenCalled()
+    // Preselected financial connector remains removable before submission
+    const mcpRef = b.refs().find(item => item.appearance === 'mcp')!
+    expect(removeInlineCapability(b.model, 's1', mcpRef.ref)).toBe(true)
+    await vi.waitFor(() => expect(b.choice().draft.mcpIds).toEqual([]))
+    expect(b.refs().map(item => item.appearance)).toEqual(['team'])
     expect(removeInlineCapability(b.model, 's1', b.refs()[0]!.ref)).toBe(true)
     await vi.waitFor(() => expect(b.choice().draft.team).toBeNull())
     expect(b.shell.snapshot.draft).toContain('请深度研究【公司名称或股票代码】。')
@@ -329,6 +338,9 @@ describe('inline capability selection', () => {
     const b = bench()
     b.model.state.update(state => { state.choices.s1!.catalog!.teams.items[0]!.requiredSkillIds = ['bundled:office-docx'] })
     b.model.prepareTeam('s1', b.choice().catalog!.teams.items[0]!)
+    await vi.waitFor(() => expect(b.refs()).toHaveLength(3))
+    const optionalMcp = b.refs().find(reference => reference.appearance === 'mcp')!
+    expect(removeInlineCapability(b.model, 's1', optionalMcp.ref)).toBe(true)
     await vi.waitFor(() => expect(b.refs()).toHaveLength(2))
     const skill = b.refs().find(reference => reference.appearance === 'skill')!
     expect(removeInlineCapability(b.model, 's1', skill.ref)).toBe(false)

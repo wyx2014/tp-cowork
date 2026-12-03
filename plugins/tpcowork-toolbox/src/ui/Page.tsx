@@ -32,7 +32,7 @@ export function ToolboxPage(props: PageProps) {
     }}>
       {state.tab === 'skills' && <Skills {...sections} load={state.skills} available={modules?.skills === true} />}
       {state.tab === 'mcp' && <Mcp {...sections} load={state.mcp} available={modules?.mcp === true} />}
-      {state.tab === 'teams' && <Teams {...sections} load={state.teams} available={modules?.teams === true} />}
+      {state.tab === 'teams' && <Teams {...sections} load={state.teams} available={modules?.teams === true} mcp={state.mcp.value} />}
       {state.tab === 'tpcoworkhub' && <TpcoworkHub {...sections} available={modules?.tpcoworkhub === true} epoch={state.epoch} skills={state.skills.value} />}
     </PageLayout.Provider>
   </section>

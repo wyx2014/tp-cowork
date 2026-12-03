@@ -2,15 +2,65 @@
   "schema_version": 1,
   "id": "asset-research-team",
   "name": "资产投研团队 · 个股研究",
-  "version": "2.0.0",
-  "workflowId": "investment-team-dsh-v1",
+  "version": "3.0.0",
+  "workflowId": "investment-team-dsh-v2",
+  "mode": "structured-research",
   "concurrency": 4,
   "phases": ["analysis"],
-  "optionalMcpIds": ["juyuan", "caihui_mcp"],
+  "optionalMcpIds": ["juyuan_api", "juyuan", "caihui_mcp"],
+  "promptsDir": "prompts",
+  "preflight": {
+    "prompt": "preflight.md",
+    "label": "研究前置定级"
+  },
+  "synthesis": {
+    "prompt": "synthesis.md",
+    "label": "综合研究结论"
+  },
+  "review": {
+    "prompt": "review.md",
+    "label": "独立审阅报告",
+    "maxRevisions": 1,
+    "revisionPrompt": "revision.md",
+    "revisionLabel": "定向修订报告"
+  },
+  "htmlRenderer": "deterministic-investment",
+  "reportNaming": {
+    "template": "{company}-投资研究报告-{date}",
+    "fallbackPrefix": "个股"
+  },
   "members": [
-    {"id":"business-analyst","name":"商业分析师 · 段永平视角","phase":"analysis","goal":"分析商业模式、生意属性、竞争壁垒与护城河；区分事实、推断与假设。"},
-    {"id":"financial-analyst","name":"财务分析师 · 巴菲特视角","phase":"analysis","goal":"分析财务质量、自由现金流、安全边际和估值；标注口径、期间、币种与数据缺口。"},
-    {"id":"industry-researcher","name":"行业研究员 · 芒格视角","phase":"analysis","goal":"分析行业格局、可比公司、竞争优势和长期结构变化；寻找反证。"},
-    {"id":"risk-assessor","name":"风险评估师 · 李录视角","phase":"analysis","goal":"核查治理、管理层、下行风险、公告事件及永久损失概率；避免伪精确概率。"}
+    {
+      "id": "business-analyst",
+      "name": "商业分析师 · 段永平视角",
+      "phase": "analysis",
+      "goal": "从段永平「好生意」视角拆解商业模式本质、飞轮效应、五类护城河、多方价值及10年可持续性。",
+      "prompt": "business-analyst.md",
+      "outputFile": "01-商业模式分析-段永平视角.md"
+    },
+    {
+      "id": "financial-analyst",
+      "name": "财务分析师 · 巴菲特视角",
+      "phase": "analysis",
+      "goal": "从巴菲特视角审视3-5年财报、ROE、自由现金流、资产负债表与三情景安全边际，并用精确脚本验算。",
+      "prompt": "financial-analyst.md",
+      "outputFile": "02-财务估值分析-巴菲特视角.md"
+    },
+    {
+      "id": "industry-researcher",
+      "name": "行业研究员 · 芒格视角",
+      "phase": "analysis",
+      "goal": "从芒格逆向视角分析行业规模、主要对手威胁、细分赛道、产业链价值分配与结构性反证。",
+      "prompt": "industry-researcher.md",
+      "outputFile": "03-行业竞争分析-芒格视角.md"
+    },
+    {
+      "id": "risk-assessor",
+      "name": "风险评估师 · 李录视角",
+      "phase": "analysis",
+      "goal": "从李录视角核查管理层诚信与资本配置、治理结构、监管/竞争下行风险及10年永久本金损失情景。",
+      "prompt": "risk-assessor.md",
+      "outputFile": "04-风险管理层评估-李录视角.md"
+    }
   ]
 }

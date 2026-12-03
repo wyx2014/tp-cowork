@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { TeamItem } from '../../contracts/index.ts'
+import type { Catalog, McpItem, TeamItem } from '../../contracts/index.ts'
+import { matchingReadyTeamMcps } from '../../client/model.ts'
 import type { T } from '../types.ts'
 import { ReadinessBadge, Reasons } from '../shared.tsx'
 import { ToolboxDetail } from '../Editor.tsx'
@@ -9,10 +10,11 @@ import { MemberAvatar } from './Art.tsx'
 import { teamIcon } from '../capability-presentation.ts'
 import { phaseLabel, teamProfile } from './profile.ts'
 
-export function TeamDetail({ team, canUse, t, onUse, onClose, returnFocusId, returnScrollTop }: {
+export function TeamDetail({ team, canUse, t, mcp, onUse, onClose, returnFocusId, returnScrollTop }: {
   team: TeamItem
   canUse: boolean
   t: T
+  mcp?: Catalog<McpItem> | null | undefined
   onUse(prompt: string): void
   onClose(): void
   returnFocusId: string
@@ -22,8 +24,12 @@ export function TeamDetail({ team, canUse, t, onUse, onClose, returnFocusId, ret
   const [caseId, setCaseId] = React.useState<string | null>(null)
   const casePanelId = React.useId()
   const selectedCase = profile.cases.find(item => item.id === caseId)
-  const phases = [...new Set(team.members.flatMap(member => member.phase ? [member.phase] : []))]
+  const phases = [
+    ...(team.id === 'asset-research-team' ? ['preflight'] : []),
+    ...new Set(team.members.flatMap(member => member.phase ? [member.phase] : [])),
+  ]
   if (profile.theme !== 'general') phases.push('synthesis', 'review')
+  const readyMcps = team.optionalMcpIds.length ? matchingReadyTeamMcps(team, mcp?.items) : []
   return <ToolboxDetail title={team.name} section="teams" t={t} onClose={onClose} returnFocusId={returnFocusId} returnScrollTop={returnScrollTop}
     className={`tp-team-detail tp-team-${profile.theme}`} visual={<img className="tp-team-emblem" src={teamIcon(team.id)} alt="" />} actionsInHeading
     actions={<Button className="tp-toolbox-primary" disabled={!canUse} onClick={() => onUse(profile.defaultPrompt)}>{t('useTeam')}</Button>}>
@@ -31,6 +37,11 @@ export function TeamDetail({ team, canUse, t, onUse, onClose, returnFocusId, ret
       <p>{profile.summary}</p>
       <div className="tp-team-tags">{profile.tags.map(tag => <span key={tag}>{tag}</span>)}<ReadinessBadge value={team.readiness} t={t} /></div>
       <Reasons value={team.readiness} />
+      {team.optionalMcpIds.length > 0 && mcp && <p className={`tp-team-connector-hint ${readyMcps.length ? 'is-ready' : 'is-fallback'}`} data-testid="team-connector-hint">
+        {readyMcps.length
+          ? t('teamConnectorReady', { names: readyMcps.map(item => item.label).join(' · ') })
+          : t('teamConnectorFallback')}
+      </p>}
     </section>
     <dl className="tp-team-stats">
       <div><dt>{t('version')}</dt><dd>{team.version}</dd></div>

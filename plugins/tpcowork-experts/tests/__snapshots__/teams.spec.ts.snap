@@ -12,6 +12,10 @@ exports[`native team submission and delivery > asset-research-team uses real wor
       "phase": "独立审阅报告",
     },
     {
+      "label": "研究前置定级",
+      "phase": "前置定级",
+    },
+    {
       "label": "综合研究结论",
       "phase": "综合研究结论",
     },
@@ -30,6 +34,10 @@ exports[`native team submission and delivery > asset-research-team uses real wor
   ],
   "plan": {
     "todos": [
+      {
+        "content": "研究前置定级",
+        "status": "pending",
+      },
       {
         "content": "商业分析师 · 段永平视角",
         "status": "pending",
@@ -74,6 +82,7 @@ exports[`native team submission and delivery > asset-research-team uses real wor
     "member",
   ],
   "phases": [
+    "preflight",
     "analysis",
     "synthesis",
     "review",
@@ -89,6 +98,10 @@ exports[`native team submission and delivery > asset-research-team uses real wor
     },
     {
       "memberId": "industry-researcher",
+      "status": "succeeded",
+    },
+    {
+      "memberId": "lead-preflight",
       "status": "succeeded",
     },
     {

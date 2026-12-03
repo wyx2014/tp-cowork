@@ -33,6 +33,11 @@ exports[`asset-research-team uses the current default model and effort when the 
       "provider": "selected",
       "reasoningEffort": "high",
     },
+    {
+      "model": "selected-model",
+      "provider": "selected",
+      "reasoningEffort": "high",
+    },
   ],
   "parent": {
     "model": "selected-model",

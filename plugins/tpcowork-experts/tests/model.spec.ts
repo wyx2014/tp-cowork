@@ -35,7 +35,7 @@ it.each(bundledTeamIds)('%s uses the current default model and effort when the b
   expect(h.adapter.requests.length).toBeGreaterThan(6)
   expect(h.adapter.requests.map(({ provider, model, reasoningEffort }) => ({ provider, model, reasoningEffort })))
     .toEqual(h.adapter.requests.map(() => selection))
-  expect(memberModels.length).toBe(teamId === 'asset-research-team' ? 6 : 7)
+  expect(memberModels.length).toBe(7)
   expect({ parent: h.agent.session.requestHeader()!.config, members: memberModels }).toMatchSnapshot()
 })
 

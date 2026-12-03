@@ -18,7 +18,7 @@ import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/cli
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ClientRemote } from '@deepseek-ai/dsh-api-gateway/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
-import { ToolboxModel, needsToolboxAdmission, selectionIssues } from '../client/model.ts'
+import { ToolboxModel, matchingReadyTeamMcps, needsToolboxAdmission, selectionIssues } from '../client/model.ts'
 import { unwrap } from '../client/remote.ts'
 import { ToolboxWatch } from '../client/watch.ts'
 import { pickSkillDirectory } from '../client/skill-directory.ts'
@@ -106,8 +106,10 @@ export function registerToolboxUi(ctx: Context): void {
     }),
     prepareTeam: (team, prompt) => ctx.uiWorkspace.startSession(undefined, { prompt, clearPreviousDraft: false, reuseBlank: false, onPrepared: sessionId => {
       const binding = ctx.sessions.binding(sessionId)!
-      prependTeamReference(binding.ctx, ctx.conversation.input.for(binding.ctx), team)
-      model.prepareTeam(sessionId, team)
+      const state = model.state.getSnapshot()
+      const preselectedMcps = matchingReadyTeamMcps(team, state.choices[sessionId]?.catalog?.mcp.items ?? state.mcp.value?.items)
+      prependTeamReference(binding.ctx, ctx.conversation.input.for(binding.ctx), team, preselectedMcps)
+      model.prepareTeam(sessionId, team, preselectedMcps.map(item => item.id))
     } }),
     loadChoice: (sessionId, confirm) => { bindInline(sessionId); return model.loadChoice(sessionId, confirm) }, choose: (sessionId, patch) => model.choose(sessionId, patch),
   }

@@ -38,6 +38,28 @@ const emptyLoad = <T>(): Load<T> => ({ value: null, loading: false, failed: fals
 const emptyChoice = (): Choice => ({ draft: { expectedRevision: 0, team: null, skillIds: [], mcpIds: [] }, catalog: null, phase: 'draft', context: null, unavailable: false })
 export const hasSelection = (draft: SelectionDraft): boolean => Boolean(draft.team || draft.skillIds.length || draft.mcpIds.length)
 
+function matchesOptionalMcp(itemId: string, optionalId: string): boolean {
+  const normalizedItem = itemId.trim().toLowerCase()
+  const normalizedOpt = optionalId.trim().toLowerCase()
+  if (!normalizedItem || !normalizedOpt) return false
+  return normalizedItem === normalizedOpt
+    || normalizedItem === `${normalizedOpt}_newapi`
+    || `${normalizedItem}_newapi` === normalizedOpt
+}
+
+/**
+ * Resolve ready, visible MCP connectors matching a team's optionalMcpIds.
+ * Supports exact identifiers and `_newapi` gateway aliases while preserving catalog order.
+ */
+export function matchingReadyTeamMcps(team: Pick<TeamItem, 'optionalMcpIds'>, items: readonly McpItem[] | undefined): McpItem[] {
+  if (!team.optionalMcpIds.length || !items?.length) return []
+  return items.filter(item => visibleMcp(item)
+    && item.installed
+    && item.enabled
+    && item.readiness.state === 'ready'
+    && team.optionalMcpIds.some(opt => matchesOptionalMcp(item.id, opt)))
+}
+
 /** Admit selected capabilities, including an explicit removal of the previous message's choices. */
 export const needsToolboxAdmission = (choice: Choice | undefined): boolean => Boolean(choice && (hasSelection(choice.draft)
   || choice.context?.team || choice.context?.skills.length || choice.context?.mcp.length))
@@ -238,13 +260,17 @@ export class ToolboxModel {
     })
   }
 
-  prepareTeam(sessionId: string, team: TeamItem): void {
+  prepareTeam(sessionId: string, team: TeamItem, preselectedMcpIds?: readonly string[]): void {
     this.state.update(s => {
       const choice = s.choices[sessionId] ??= emptyChoice()
       if (choice.phase !== 'draft') return
+      const mcpItems = choice.catalog?.mcp.items ?? s.mcp.value?.items
+      const mcpIds = preselectedMcpIds !== undefined
+        ? [...new Set(preselectedMcpIds)]
+        : matchingReadyTeamMcps(team, mcpItems).map(item => item.id)
       choice.draft.team = { id: team.id, version: team.version, workflowId: team.workflowId }
       choice.draft.skillIds = [...team.requiredSkillIds]
-      choice.draft.mcpIds = []
+      choice.draft.mcpIds = mcpIds
       this.rememberSelection(sessionId, choice.catalog ? selectionSignature(choice.draft, choice.catalog) : null)
     })
   }

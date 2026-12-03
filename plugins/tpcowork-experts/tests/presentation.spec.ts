@@ -47,4 +47,7 @@ it('names a task from the request after composer references and preserves manual
   const inline = Session.create(SessionId('inline-title'))
   nameTeamSession(inline, team, '@资产投研团队 · 个股研究 请研究贵州茅台')
   expect(inline.snapshotEvents().findLast(event => event.type === 'session/title')!.data).toMatchObject({ title: '个股研究 · 请研究贵州茅台' })
+  const withMcp = Session.create(SessionId('mcp-title'))
+  nameTeamSession(withMcp, team, '@资产投研团队 · 个股研究 #MCP[juyuan "聚源"]\n\n深度研究腾讯控股')
+  expect(withMcp.snapshotEvents().findLast(event => event.type === 'session/title')!.data).toMatchObject({ title: '个股研究 · 深度研究腾讯控股' })
 })

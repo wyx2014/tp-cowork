@@ -19,7 +19,7 @@ experts 需要 `typert`、`agents`、`sessions`、`sessionController`、`session
 
 Host 产物为 `lib/host.js`、`lib/teams.js`，Remote codec 为 `lib/remote.js`。Client 产物 `lib/client.js` 通过 `window.__ModuleLoader__` 注册 `@tpcowork/dsh-experts`，只挂载 Remote codecs，不再注册输入区进度面板。任务清单使用原生 `todos` projection，专家详情使用原生 workflow 卡片和子智能体目录，报告由原生 `present` 交付区域展示，没有进度轮询。
 
-`resources` 配置可指定完整团队资源根目录；默认相对包目录读取 `resources/expert-teams/`，打包必须包含这两个完整子目录。`team.yaml` 是 JSON（YAML 1.2 子集），`adapter.md` 是随团队版本固定的执行指令。修改角色或 adapter 时应更新团队 version/workflowId，避免固定任务静默换配置。
+`resources` 配置可指定完整团队资源根目录；默认相对包目录读取 `resources/expert-teams/`，并随包附带零依赖 Python 脚本目录 `resources/scripts/`（`financial_rigor.py` 与 `report_audit.py`，打包必须包含完整 `resources/` 目录）。`team.yaml` 是 JSON（YAML 1.2 子集），支持 `legacy` 模式（`supply-chain-bottleneck-team`）与 `structured-research` 模块化提示词模式（`asset-research-team` v3.0.0，从 `prompts/` 加载 `common.md`、`preflight.md`、四位大师角色模板、`synthesis.md`、`review.md` 与 `revision.md`）；`adapter.md` 是随团队版本固定的执行规范。修改角色、提示词或编排结构时应更新团队 `version`/`workflowId`，避免固定任务静默换配置。
 
 ## 提交与执行
 
@@ -27,7 +27,7 @@ Host 产物为 `lib/host.js`、`lib/teams.js`，Remote codec 为 `lib/remote.js`
 
 DSH `SessionController.promptWithAdmission` 是本任务新增的 Host-only 接入点，没有新增 Remote 入口。它在原生附件准入后、消息入队前调用持久回调。请求幂等同时识别原生 inbox 历史，因此消息被 pre-step 认领但还未写入模型对话时也不会重复受理。回调拒绝不绑定上传凭证，可重试；回调已持久化后发生取消，选择可能已固定但消息尚未入队。
 
-资产研究队四角色并行，随后综合、独立审阅；供应链队先两角色发现，再三角色验证，并发上限 3，随后综合、审阅。成员写入独立 Markdown；综合者写 `report.md` / `report.html`，审阅者写 `review.md`。Lead 和每个子成员各自挂载选中的原生 MCP scope，取消、失败、撤销及卸载会清理连接。可选 MCP 不会自动选中；用户的自定义条目不受团队默认目录限制。
+资产研究队（`asset-research-team` v3.0.0，`structured-research` 模式）采用「静默前置定级（`preflight`，识别标的/代码/市场/财年口径及 A/B/C 信息丰富度）→ 四角色并行深研（段永平/巴菲特/芒格/李录，写入中文可读分报告，财务维度通过 `$DSH_TPCOWORK_PYTHON` 调用随包 `financial_rigor.py` 精确复算）→ 8 章节单一真源 Markdown 综合（强制 `read` 全部四份底稿全文，命名为 `{公司名}-投资研究报告-{YYYYMMDD}.md`）→ 独立 15% 抽检审阅（调用 `report_audit.py` 并通过 `workflow-ptc` 结构化 `schema` 返回 `PASS`/`FAIL`，写入 `review.md`）」流程；若初审 `FAIL` 自动触发最多 1 轮定向修订（`revision`）与复审，最终由 Host 调用确定性静态渲染器 `src/report-html.ts`（零 `<script>`、零外部 `<link>`/字体、零 `href`/`xlink:href`、内联静态 SVG 与印刷级 `@media print` CSS，完全兼容 `BasicHtmlFrame` DOMPurify 与 CSP）生成同名 `.html` 报告并交付。供应链瓶颈队（`supply-chain-bottleneck-team`）保持 `legacy` 模式（先两角色发现、再三角色验证，并发上限 3，综合写 `report.md` / `report.html`，审阅写 `review.md`），历史 `v2.0.0` 会话与记录完全向后兼容。Lead 和每个子成员各自挂载选中的原生 MCP scope，取消、失败、撤销及卸载会清理连接。点击「使用团队」时客户端会自动预选当前已就绪的匹配金融 MCP（如 `juyuan_api`/`juyuan`/`caihui_mcp` 及其 `_newapi` 网关别名，发送前可在输入框手动移除），在「＋ → 专家团队」中仍保持可选；无实时数据源时优先回退 `web_fetch`/浏览器抓取，仍不可达时严禁凭记忆编造并在报告顶部展示醒目未联网警示横幅。
 
 ## 状态与收尾
 
@@ -58,7 +58,7 @@ node plugins/tpcowork-experts/tests/artifact-smoke.mjs
 
 ## 已知限制
 
-脚本模型测试不能作为联网金融研究验收。团队仅使用选中的聚源/财汇及 profile 中真实可用的原生搜索/抓取；缺少能力时必须报告证据缺口，不生成替代行情或引用。财汇在本机桌面 profile 的真实连接与只读查询证据见 `artifacts/expert-native-experience-20261019/`，凭证仅存放在 DSH 凭证存储。HTML 只验证文档存在与格式，模型生成内容仍需审阅者核验。
+脚本模型测试不能作为联网金融研究验收。团队优先使用选中的聚源/财汇金融 MCP 并以公开来源交叉复核，无 MCP 时尝试原生搜索、`web_fetch` 或内置浏览器抓取；所有实时通道均不可达时必须标注「数据不足」并在报告顶部输出未联网降级警告，绝不生成替代行情或引用。财汇在本机桌面 profile 的真实连接与只读查询证据见 `artifacts/expert-native-experience-20261019/`，凭证仅存放在 DSH 凭证存储。`asset-research-team` 的最终 HTML 由 Host 从已审阅的单一真源 Markdown 确定性静态渲染，保证 MD/HTML 数值一致并满足 `BasicHtmlFrame` 净化与 CSP 要求。
 
 团队目录检查 Host workflow/spawn；选择和原生提交准入从当前 Agent 的 Session preset 检查 `write/present/todo_write`，缺少交付能力时拒绝受理，不留下固定上下文。workbench 操作在所用 Remote 命名空间就绪后挂载。
 

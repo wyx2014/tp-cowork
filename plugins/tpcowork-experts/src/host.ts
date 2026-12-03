@@ -18,10 +18,17 @@ import type { ExpertsApi, TaskContext, TeamRunEvent } from '../../tpcowork-toolb
 import type { TaskMcpLease } from '../../tpcowork-toolbox/src/host/mcp/index.ts'
 import { taskStatus } from '../../tpcowork-toolbox/src/task-context.ts'
 import { contextRecord, selectionRecord, admissionSchema, runRecord, runSchema, type RunState } from './schema.ts'
-import { loadTeams, type TeamDefinition, workflowScript } from './teams.ts'
+import {
+  loadTeams, memberOutputFile, PREFLIGHT_SCHEMA, REVIEW_SCHEMA,
+  type TeamDefinition, type TeamRuntimeFacts, workflowScript,
+} from './teams.ts'
 import { hostContribution } from './remote.ts'
 import { registerExpertsProjection } from '../../tpcowork-workbench/experts/projection.ts'
-import { beginTeamPlan, deliveryTask, memberId, memberName, nameTeamSession, phaseName, restoreTeamPresentation, updateTeamTask } from './native-presentation.ts'
+import {
+  beginTeamPlan, deliveryTask, memberId, memberName, nameTeamSession,
+  phaseName, restoreTeamPresentation, todoLabelForMember, updateTeamTask,
+} from './native-presentation.ts'
+import { renderInvestmentReportHtml } from './report-html.ts'
 
 declare module '@deepseek-ai/cordis' { interface Context { experts: ExpertsRuntime } }
 declare module '@deepseek-ai/dsh-llm' {
@@ -63,6 +70,55 @@ export function readSelection(events: readonly SessionEvent[], requestId?: strin
   }
   return null
 }
+
+function resolveDateInTimeZone(timeZone: string): { currentDate: string; compactDate: string; timeZone: string } {
+  let zone = timeZone
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
+    const year = parts.find(part => part.type === 'year')?.value
+    const month = parts.find(part => part.type === 'month')?.value
+    const day = parts.find(part => part.type === 'day')?.value
+    if (year && month && day) return { currentDate: `${year}-${month}-${day}`, compactDate: `${year}${month}${day}`, timeZone: zone }
+  } catch {
+    zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  }
+  const now = new Date()
+  const year = String(now.getFullYear())
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return { currentDate: `${year}-${month}-${day}`, compactDate: `${year}${month}${day}`, timeZone: zone }
+}
+
+function sessionTimeZone(parent: Agent): string {
+  const events = parent.session.snapshotEvents()
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]!
+    if (event.type === 'user/message' && event.data.source.kind === 'user' && 'clientTimeZone' in event.data.source && typeof event.data.source.clientTimeZone === 'string' && event.data.source.clientTimeZone.trim()) {
+      return event.data.source.clientTimeZone
+    }
+    if (event.type === 'agent/inbox/spliced' && event.data.inserted) {
+      for (const message of [...event.data.inserted].reverse()) {
+        if (message.source.kind === 'user' && 'clientTimeZone' in message.source && typeof message.source.clientTimeZone === 'string' && message.source.clientTimeZone.trim()) {
+          return message.source.clientTimeZone
+        }
+      }
+    }
+  }
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+}
+
+/** Accept only a single-level relative Markdown file directly inside the run directory. */
+function safeRunMarkdownPath(directory: string, candidate: unknown): string {
+  if (typeof candidate !== 'string') return `${directory}/report.md`
+  const prefix = `${directory}/`
+  if (!candidate.startsWith(prefix)) return `${directory}/report.md`
+  const filename = candidate.slice(prefix.length)
+  if (!filename || filename.includes('/') || filename.includes('\\') || filename.includes('..') || !filename.endsWith('.md')) {
+    return `${directory}/report.md`
+  }
+  return candidate
+}
+
 class ResearchFailure extends Error {
   constructor(readonly code: string) { super('experts/' + code) }
 }
@@ -104,7 +160,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       this.childRuns.set(member.childId, live)
       live.parent.session.append('tool-workflow/agent-start', { runId: info.id, seq: member.seq,
         label: memberName(team, id), childId: member.childId, ...(member.phase ? { phase: phaseName(member.phase) } : {}) })
-      updateTeamTask(live.parent.session, memberName(team, id), 'in_progress')
+      updateTeamTask(live.parent.session, todoLabelForMember(team, id), 'in_progress')
       this.event(live, { type: 'member_started', memberId: id, ...(member.phase ? { phaseId: member.phase } : {}), sessionEventId: `${member.childId}:0` })
     })
     ctx.on('workflow/agent-end', (info, member) => {
@@ -113,7 +169,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       const team = this.teamOf(live)
       const id = memberId(team, member.label)
       live.parent.session.append('tool-workflow/agent-end', { runId: info.id, seq: member.seq, outcome: member.outcome })
-      updateTeamTask(live.parent.session, memberName(team, id), member.outcome === 'completed' ? 'completed' : 'pending')
+      updateTeamTask(live.parent.session, todoLabelForMember(team, id), member.outcome === 'completed' ? 'completed' : 'pending')
       this.event(live, { type: 'member_finished', memberId: id,
         status: member.outcome === 'completed' ? 'succeeded' : member.outcome === 'cancelled' ? 'cancelled' : 'failed',
         sessionEventId: live.children.get(member.childId)?.lastEventId ?? `${member.childId}:0` })
@@ -191,6 +247,29 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     const live: LiveRun = { parent: agent, state, abort: new AbortController(), done: Promise.resolve(), children: new Map() }
     this.event(live, { type: 'settled', status: 'interrupted' })
   }
+  private async collectRuntimeFacts(parent: Agent, context: TaskContext, team: TeamDefinition): Promise<TeamRuntimeFacts> {
+    const { currentDate, compactDate, timeZone } = resolveDateInTimeZone(sessionTimeZone(parent))
+    const mcpLabels = new Map<string, string>()
+    try {
+      const inventory = await this.ctx.get('toolboxMcp')?.inventory()
+      for (const item of inventory?.items ?? []) mcpLabels.set(item.id, item.label)
+    } catch { /* Optional management catalog may not be mounted in minimal tests. */ }
+    const selectedMcp = context.mcp.map(item => ({ id: item.id, label: mcpLabels.get(item.id) ?? item.id }))
+    const hasTool = (toolName: string) => parent.ctx.tools.get(toolName, parent) !== undefined
+    return {
+      currentDate,
+      compactDate,
+      timeZone,
+      selectedMcp,
+      capabilities: {
+        webSearch: hasTool('web_search'),
+        webFetch: hasTool('web_fetch'),
+        browser: hasTool('browser_navigate'),
+        shell: hasTool('bash') || hasTool('pwsh'),
+      },
+      scriptsDir: team.scriptsDir,
+    }
+  }
   /** Host-owned pre-step operation; its promise includes workflow and child cleanup. */
   async execute(parent: Agent, context: TaskContext, prompt: string, signal: AbortSignal): Promise<RunState> {
     if (this.closed || !context.team || context.sessionId !== parent.id || JSON.stringify(readContext(parent.session.snapshotEvents())) !== JSON.stringify(context)) throw new Error('experts/context-mismatch')
@@ -222,10 +301,23 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     const { state, parent } = live
     try {
       live.abort.signal.throwIfAborted()
+      const runtime = await this.collectRuntimeFacts(parent, state.context, team)
+      const isStructured = team.mode === 'structured-research'
+      const maxRevisions = isStructured ? (team.review?.maxRevisions ?? 1) : 0
+      const maxTotalAgents = (isStructured && team.preflight ? 1 : 0) + team.members.length + 2 + (maxRevisions * 2)
+      const phaseList = [...(isStructured && team.preflight ? ['preflight'] : []), ...team.phases, 'synthesis', 'review']
       const workflow = this.ctx.workflowEngine.start({ parent, signal: live.abort.signal,
-        subagentProvider: 'spawn', maxTotalAgents: team.members.length + 2,
-        meta: { name: team.name, description: team.name, phases: [...team.phases, 'synthesis', 'review'].map(title => ({ title })) },
-        script: workflowScript(team), args: { ...team, prompt, directory: state.directory, policy: team.adapter } })
+        subagentProvider: 'spawn', maxTotalAgents,
+        meta: { name: team.name, description: team.name, phases: phaseList.map(title => ({ title })) },
+        script: workflowScript(team),
+        args: {
+          ...team,
+          prompt,
+          directory: state.directory,
+          policy: team.adapter,
+          runtime,
+          ...(isStructured ? { schemas: { preflight: PREFLIGHT_SCHEMA, review: REVIEW_SCHEMA } } : {}),
+        } })
       live.workflow = workflow
       parent.session.append('tool-workflow/run-start', { runId: workflow.id, name: team.name })
       state.workflowId = workflow.id
@@ -238,7 +330,10 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       const succeeded = new Set(finished.filter(event => event.status === 'succeeded').map(event => event.memberId))
       for (const member of team.members) {
         if (!succeeded.has(member.id)) continue
-        const file = await this.file(parent, `${state.directory}/${member.id}.md`, live.abort.signal)
+        const preferred = `${state.directory}/${memberOutputFile(member)}`
+        const fallback = `${state.directory}/${member.id}.md`
+        const file = await this.file(parent, preferred, live.abort.signal)
+          ?? (preferred !== fallback ? await this.file(parent, fallback, live.abort.signal) : undefined)
         if (!file) {
           updateTeamTask(parent.session, member.name, 'pending')
           const child = [...live.children.values()].find(child => child.memberId === member.id)
@@ -250,13 +345,33 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
         state.artifacts.push(artifact)
         this.event(live, { type: 'artifact', memberId: member.id, artifactId: artifact.id })
       }
-      if (!state.artifacts.length || !succeeded.has('lead-synthesis') || !succeeded.has('lead-review')
+      const reviewSucceeded = succeeded.has('lead-review') || succeeded.has('lead-rereview')
+      if (!state.artifacts.length || !succeeded.has('lead-synthesis') || !reviewSucceeded
         || !await this.file(parent, `${state.directory}/review.md`, live.abort.signal)) throw new ResearchFailure('no_verified_research')
-      for (const [suffix, kind] of [['md', 'markdown'], ['html', 'html']] as const) {
-        const file = await this.file(parent, `${state.directory}/report.${suffix}`, live.abort.signal)
-        if (!file) throw new ResearchFailure('report_missing')
-        state.artifacts.push({ id: `${state.runId}/${kind}`, path: file, kind })
+
+      const outcome = result.value && typeof result.value === 'object' ? result.value as Record<string, unknown> : undefined
+      const mdRelPath = isStructured ? safeRunMarkdownPath(state.directory, outcome?.reportMdPath) : `${state.directory}/report.md`
+      const htmlRelPath = isStructured ? mdRelPath.replace(/\.md$/i, '.html') : `${state.directory}/report.html`
+
+      const mdVerified = await this.readVerifiedFile(parent, mdRelPath, live.abort.signal)
+      if (!mdVerified) throw new ResearchFailure('report_missing')
+
+      if (team.htmlRenderer === 'deterministic-investment') {
+        const reviewObj = outcome?.review && typeof outcome.review === 'object' ? outcome.review as Record<string, unknown> : undefined
+        const verdict = typeof reviewObj?.verdict === 'string' ? reviewObj.verdict : undefined
+        const auditStatus = verdict === 'PASS' ? '已通过 15% 数据抽检准出' : verdict === 'FAIL' ? '修订复审存在关注项（详见 review.md）' : undefined
+        const html = renderInvestmentReportHtml(mdVerified.text, {
+          currentDate: runtime.currentDate,
+          ...(auditStatus ? { auditStatus } : {}),
+        })
+        await this.writeFile(parent, htmlRelPath, html, live.abort.signal)
       }
+
+      const htmlPath = await this.file(parent, htmlRelPath, live.abort.signal)
+      if (!htmlPath) throw new ResearchFailure('report_missing')
+      state.artifacts.push({ id: `${state.runId}/markdown`, path: mdVerified.path, kind: 'markdown' })
+      state.artifacts.push({ id: `${state.runId}/html`, path: htmlPath, kind: 'html' })
+
       const phase = state.events.findLast(event => event.type === 'phase_started')?.phaseId
       if (phase) this.event(live, { type: 'phase_finished', phaseId: phase, status: 'succeeded' })
       state.researchDone = true
@@ -275,7 +390,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       if (['failed', 'cancelled'].includes(state.settlement.execution)) this.clearActivePlan(parent, state)
     }
   }
-  private async file(agent: Agent, path: string, signal: AbortSignal): Promise<string | undefined> {
+  private async readVerifiedFile(agent: Agent, path: string, signal: AbortSignal): Promise<{ path: string; text: string } | undefined> {
     const fs = agent.ctx.get('fs')!
     const cwd = this.ctx.workingDirectory.get(agent.session)
     const target = await fs.resolve(path, { cwd, signal })
@@ -283,7 +398,16 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     if (info?.type !== 'file') return
     const text = await fs.readText(target, signal)
     if (!text.trim() || (path.endsWith('.html') && !/<html[\s>]/i.test(text))) return
-    return fs.processPath(target)
+    return { path: fs.processPath(target), text }
+  }
+  private async file(agent: Agent, path: string, signal: AbortSignal): Promise<string | undefined> {
+    return (await this.readVerifiedFile(agent, path, signal))?.path
+  }
+  private async writeFile(agent: Agent, path: string, content: string, signal: AbortSignal): Promise<void> {
+    const fs = agent.ctx.get('fs')!
+    const cwd = this.ctx.workingDirectory.get(agent.session)
+    const target = await fs.resolve(path, { cwd, signal })
+    await fs.writeText(target, content, undefined, signal)
   }
   private clearActivePlan(parent: Agent, state: RunState): void {
     const plan = parent.session.snapshotEvents().findLast(event => event.seq >= state.startSeq && event.type === 'todo/write')
