@@ -1780,3 +1780,178 @@ body[data-ds-dark-theme] .tpcowork-about-ok {
   .tpcowork-feedback-previews { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .tpcowork-feedback-drop-footer { flex-wrap: wrap; }
 }
+
+/* Current-session search trigger matches ExpandButton / More compact ghost Button geometry. */
+body[data-tpcowork-ui] .tpcowork-session-search-trigger {
+  flex: none;
+  width: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+body[data-tpcowork-ui] .tpcowork-session-search-trigger svg {
+  width: 15px;
+  height: 15px;
+}
+body[data-tpcowork-ui] .tpcowork-session-search-trigger:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+body[data-tpcowork-ui] .tpcowork-session-search-trigger[aria-pressed='true'] {
+  background: var(--dsw-alias-interactive-bg-active);
+  color: var(--dsw-alias-label-primary);
+}
+body[data-tpcowork-ui] .tpcowork-session-search-trigger:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+/* Floating session search bar anchored top-right inside the conversation column. */
+body[data-tpcowork-ui] .tpcowork-session-search {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: 10;
+  box-sizing: border-box;
+  width: min(360px, calc(100% - 32px));
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 12px;
+  background: var(--dsw-specific-menu);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-panel, 0 4px 16px rgb(0 0 0 / 12%));
+  -webkit-app-region: no-drag;
+}
+body[data-tpcowork-ui] .tpcowork-session-search:focus-within {
+  border-color: var(--dsw-alias-border-l4);
+}
+body[data-tpcowork-ui] [data-conversation-content]:has(.tpcowork-session-search) [data-chat-flow] {
+  padding-top: 64px;
+}
+body[data-tpcowork-ui] [data-conversation-content]:has(.tpcowork-session-search-empty) [data-chat-flow] {
+  padding-top: 92px;
+}
+body[data-tpcowork-ui] [data-conversation-content]:has(.tpcowork-session-search) .tpcowork-task-panel {
+  top: 68px;
+}
+body[data-tpcowork-ui] [data-conversation-content]:has(.tpcowork-session-search-empty) .tpcowork-task-panel {
+  top: 96px;
+}
+body[data-tpcowork-ui] .tpcowork-session-search-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 4px 6px 4px 10px;
+}
+body[data-tpcowork-ui] .tpcowork-session-search-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+  pointer-events: none;
+}
+body[data-tpcowork-ui] .tpcowork-session-search-input {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  outline: none;
+}
+body[data-tpcowork-ui] .tpcowork-session-search-input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+body[data-tpcowork-ui] .tpcowork-session-search-clear,
+body[data-tpcowork-ui] .tpcowork-session-search-nav {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+body[data-tpcowork-ui] .tpcowork-session-search-clear {
+  width: 22px;
+  height: 22px;
+  color: var(--dsw-alias-label-tertiary);
+}
+body[data-tpcowork-ui] .tpcowork-session-search-nav {
+  width: 26px;
+  height: 26px;
+}
+body[data-tpcowork-ui] .tpcowork-session-search-clear:hover,
+body[data-tpcowork-ui] .tpcowork-session-search-nav:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+body[data-tpcowork-ui] .tpcowork-session-search-clear:active,
+body[data-tpcowork-ui] .tpcowork-session-search-nav:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+body[data-tpcowork-ui] .tpcowork-session-search-nav:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+body[data-tpcowork-ui] .tpcowork-session-search-clear:focus-visible,
+body[data-tpcowork-ui] .tpcowork-session-search-nav:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+body[data-tpcowork-ui] .tpcowork-session-search-count {
+  flex: none;
+  padding: 0 4px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+body[data-tpcowork-ui] .tpcowork-session-search-count[data-empty='true'] {
+  color: var(--dsw-alias-state-error-primary, #e03131);
+}
+body[data-tpcowork-ui] .tpcowork-session-search-divider {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--dsw-alias-border-l3);
+}
+body[data-tpcowork-ui] .tpcowork-session-search-empty {
+  padding: 5px 12px 7px;
+  border-top: 0.5px solid var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+@media (max-width: 520px) {
+  body[data-tpcowork-ui] .tpcowork-session-search {
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+  }
+}
+
+/* Non-destructive search match highlights via CSS Custom Highlight API. */
+body[data-tpcowork-ui]::highlight(tpcowork-session-search),
+body[data-tpcowork-ui] ::highlight(tpcowork-session-search) {
+  background-color: var(--tpcowork-search-match-bg, rgba(255, 212, 59, 0.45));
+}
+body[data-tpcowork-ui]::highlight(tpcowork-session-search-active),
+body[data-tpcowork-ui] ::highlight(tpcowork-session-search-active) {
+  background-color: var(--tpcowork-search-active-bg, #f59f00);
+  color: var(--tpcowork-search-active-fg, #111111);
+}

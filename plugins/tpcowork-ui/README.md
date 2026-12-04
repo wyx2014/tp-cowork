@@ -13,6 +13,7 @@
 | `src/layout-adapter.js` | 通过上游共享布局 store 的现有动作适配侧栏宽度 |
 | `src/navigation.js` | 顶部前进、后退、窗口访问历史与原生导航接口 |
 | `src/task-panel.js` | 当前会话任务投影、右上角任务卡及展开/收起交互 |
+| `src/session-search.js` | 当前会话页内搜索入口、浮动搜索条、无侵入高亮、循环跳转与快捷键监听 |
 | `src/model-controls.js` | 输入框的组合式模型菜单与思考强度滑块 |
 | `src/settings-launcher.js`、`src/tpcoworkhub-account.js`、`src/interface-preferences.js` | 侧栏账号、外观菜单与 TP Cowork Hub 桌面账号状态 |
 | `src/upstream-css.js`、`src/upstream-styles.js` | 读取 DSH 已构建的 CSS 类名并生成原版组件的覆盖样式 |
@@ -145,3 +146,5 @@ TP Cowork 默认关闭开发者模式，通用设置中隐藏开关，设置和�
 聊天模型选择的供应商子菜单在左右展开时都保留透明鼠标通道，离开后有 250ms 缓冲，跨越菜单空隙不会立即关闭。供应商行统一图标、名称、API 标签与勾选列的对齐；浏览器回归覆盖左右方向缓慢移动和在空隙停留。
 
 连接使用菜单参照 ZCode 增加「使用统计」，不要求账号登录；入口直接调用共享设置 shell 的 `openSection("usage")`，主页和设置页内均定位到已安装的真实用量页。入口随 usage 插件注册／卸载更新；未安装时隐藏。头像使用 32px 正圆与 Lucide User，登录／退出使用 LogIn／LogOut，统计入口使用 ChartColumn；图标路径与参考产品一致。统计数据仍由独立的 tpcowork-usage 服务记录与汇总，不显示虚构套餐额度。
+
+当前会话搜索由 `src/session-search.js` 通过既有 `conversation.session.header.utilities` 插槽（`order: 10`，紧邻右侧「文件资源管理器」展开按钮左侧）实现，无需修改底座：仅在活跃会话视图显示，首页、设置页等非会话场景不显示也不拦截快捷键；支持 `Ctrl+F`（全平台）与 `Cmd+F`（macOS）打开／聚焦并全选、Esc 关闭并恢复焦点、`Enter`／`Shift+Enter` 循环跳转。搜索范围严格限定在当前会话主体 `[data-chat-flow]`（含用户消息、助手回复、Markdown／代码块与已展开思考／工具内容，排除侧栏、顶栏、搜索条本身、底部输入框、任务卡及右侧文件资源管理器），默认大小写不敏感并按字面量安全转义正则字符；高亮通过浏览器原生 CSS Custom Highlight API（`::highlight(tpcowork-session-search)` 与 `::highlight(tpcowork-session-search-active)`）绘制，不改动 React DOM 树，配合防抖观察器随流式输出平滑更新，并在切换或离开会话时自动清理。展开搜索条时会为消息流预留顶部留白并与任务卡错位，避免遮挡首条消息。浏览器回归位于 `scripts/tests/session-search.spec.mjs`，在同级 `deepseek-harness` 执行 `node node_modules/vitest/vitest.mjs run --config ../tp-coworkdsh/scripts/tests/session-search.config.mjs --configLoader native --cache=false`，验收截图位于 `artifacts/session-search/`。

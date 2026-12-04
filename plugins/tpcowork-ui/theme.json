@@ -422,5 +422,17 @@
   "--tpcowork-guide-success-fg": {
     "light": "#ffffff",
     "dark": "#000000"
+  },
+  "--tpcowork-search-match-bg": {
+    "light": "rgba(255, 212, 59, 0.45)",
+    "dark": "rgba(234, 179, 8, 0.34)"
+  },
+  "--tpcowork-search-active-bg": {
+    "light": "#f59f00",
+    "dark": "#d97706"
+  },
+  "--tpcowork-search-active-fg": {
+    "light": "#111111",
+    "dark": "#ffffff"
   }
 }
