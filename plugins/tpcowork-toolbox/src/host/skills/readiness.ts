@@ -44,16 +44,24 @@ export async function readiness(ctx: Context, files: readonly SkillFile[], optio
   const reasons: Readiness['reasons'] = []
   const dependencyFile = files.find(file => file.path === 'toolbox.json')
   if (dependencyFile) {
-    const dependencies = dependencySchema.parse(JSON.parse(Buffer.from(dependencyFile.bytes).toString('utf8')))
-    for (const path of dependencies.requiredFiles) if (!files.some(file => file.path === path)) reasons.push({ code: 'missing-resource', message: `缺少资源：${path}` })
-    const tools = ctx.get('tools')
-    for (const tool of dependencies.tools) if (!tools?.get(tool, options.scope)) reasons.push({ code: 'missing-tool', message: `当前会话未提供工具：${tool}` })
-    if (dependencies.pythonModules.length) {
-      const missing = await pythonChecks.missing(python, dependencies.pythonModules)
-      if (missing === null) reasons.push({ code: 'python-unavailable', message: 'Python 依赖检测失败，请配置可用的 Python 环境。' })
-      else for (const module of missing) reasons.push({ code: 'missing-python-module', message: `缺少 Python 依赖：${module}` })
+    let dependencies: z.infer<typeof dependencySchema> | undefined
+    try {
+      dependencies = dependencySchema.parse(JSON.parse(Buffer.from(dependencyFile.bytes).toString('utf8')))
+    } catch (error) {
+      const reason = error instanceof Error ? error.name : 'invalid-manifest'
+      ctx.logger.warn(`[toolbox-skills] ignoring non-standard toolbox.json during readiness check (${reason})`)
     }
-    for (const message of dependencies.limitations) reasons.push({ code: 'needs-configuration', message })
+    if (dependencies) {
+      for (const path of dependencies.requiredFiles) if (!files.some(file => file.path === path)) reasons.push({ code: 'missing-resource', message: `缺少资源：${path}` })
+      const tools = ctx.get('tools')
+      for (const tool of dependencies.tools) if (!tools?.get(tool, options.scope)) reasons.push({ code: 'missing-tool', message: `当前会话未提供工具：${tool}` })
+      if (dependencies.pythonModules.length) {
+        const missing = await pythonChecks.missing(python, dependencies.pythonModules)
+        if (missing === null) reasons.push({ code: 'python-unavailable', message: 'Python 依赖检测失败，请配置可用的 Python 环境。' })
+        else for (const module of missing) reasons.push({ code: 'missing-python-module', message: `缺少 Python 依赖：${module}` })
+      }
+      for (const message of dependencies.limitations) reasons.push({ code: 'needs-configuration', message })
+    }
   }
   const entry = files.find(file => file.path === 'SKILL.md')
   try {

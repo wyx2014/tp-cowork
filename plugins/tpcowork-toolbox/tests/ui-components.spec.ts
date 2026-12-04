@@ -577,7 +577,7 @@ describe('toolbox user paths', () => {
     await screen.findByText('SKILL.md (10)')
     expect(api.hubDetail).toHaveBeenCalledWith({ id: 'hub-1', preview: true }, expect.anything())
     fireEvent.click(screen.getByRole('button', { name: 'Download to My skills' }))
-    await waitFor(() => expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'tpcoworkhub', skillId: 'hub-1', versionId: 'v1', fingerprint: 'sha256:1' } }), expect.objectContaining({ aborted: false })))
+    await waitFor(() => expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'tpcoworkhub', skillId: 'hub-1', versionId: 'v1' } }), expect.objectContaining({ aborted: false })))
     expect(api.hubPublish).not.toHaveBeenCalled()
   })
   it('hides account controls when the store requires authentication', async () => {

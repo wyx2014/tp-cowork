@@ -10,7 +10,8 @@ import { randomUUID, webcrypto } from 'node:crypto'
 import type {} from '../../host.ts'
 import type { InstallSource, TpcoworkHubApi, TpcoworkHubFile, TpcoworkHubLoginChannel, TpcoworkHubSkill } from '../../contracts/index.ts'
 import type { ResolvedSourcePackage, SkillInstaller } from '../installer/index.ts'
-import { parseSkill, sha256, validateFiles, type SkillFile } from '../installer/files.ts'
+import { parseSkill, safeResource, sha256, type SkillFile } from '../installer/files.ts'
+import { extractZipEntries } from '../installer/archive.ts'
 import { SkillError } from '../installer/errors.ts'
 import { parse, TpcoworkHubError } from './errors.ts'
 import { allowedHubUrl, hubApiUrl } from './hub-url.ts'
@@ -61,6 +62,87 @@ const VERIFY_INTERVAL_MS = 5 * 60_000
 const VERIFY_TIMEOUT_MS = 5_000
 const MODEL_REFRESH_MS = 5 * 60_000
 const FALLBACK_CHECK_MS = 30_000
+const FILE_DOWNLOAD_CONCURRENCY = 6
+const DEFAULT_DOWNLOAD_RETRY_DELAYS_MS = [300, 1000] as const
+const retryableErrors = new WeakSet<TpcoworkHubError>()
+function markRetryable(error: TpcoworkHubError): TpcoworkHubError {
+  retryableErrors.add(error)
+  return error
+}
+function safeOrigin(raw: string): string {
+  try { return new URL(raw).origin } catch { return 'unconfigured' }
+}
+function safeRoute(path: string): string {
+  return path.split('?')[0] ?? path
+}
+function sanitizeErrorCause(error: unknown): string {
+  if (error instanceof TpcoworkHubError) return error.details?.field ? `${error.code}(${error.details.field})` : error.code
+  if (error instanceof SkillError) return error.code
+  if (error instanceof Error) {
+    const osCode = 'code' in error && typeof error.code === 'string' ? error.code : undefined
+    const cleanMsg = error.message
+      .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+      .replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, '[REDACTED]')
+      .replace(/https?:\/\/([^/\s?#]+)(\/[^\s?#]*)?\?[^\s)]+/gi, '$1$2?[REDACTED]')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 160)
+    return osCode ? `${error.name}(${osCode}):${cleanMsg}` : `${error.name}:${cleanMsg}`
+  }
+  return typeof error
+}
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    signal?.throwIfAborted()
+    return Promise.resolve()
+  }
+  return new Promise((resolvePromise, rejectPromise) => {
+    if (signal?.aborted) { rejectPromise(signal.reason ?? new DOMException('Aborted', 'AbortError')); return }
+    const onAbort = () => {
+      clearTimeout(timer)
+      rejectPromise(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolvePromise()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  signal: AbortSignal,
+  worker: (item: T, active: AbortSignal) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  const poolController = new AbortController()
+  const active = AbortSignal.any([signal, poolController.signal])
+  let cursor = 0
+  let firstError: unknown
+  let hasError = false
+  const workers = Array.from({ length: Math.min(Math.max(1, concurrency), items.length) }, async () => {
+    while (!hasError && !active.aborted) {
+      const index = cursor++
+      if (index >= items.length) return
+      try {
+        results[index] = await worker(items[index]!, active)
+      } catch (error) {
+        if (!hasError) {
+          hasError = true
+          firstError = error
+          poolController.abort()
+        }
+        return
+      }
+    }
+  })
+  await Promise.all(workers)
+  if (hasError) throw firstError
+  signal.throwIfAborted()
+  return results
+}
 type Session = { endpoint: string; token?: string; expiresAt?: number; expired?: boolean; user?: import('../../contracts/tpcoworkhub.ts').TpcoworkHubUser }
 type PublishResult = Awaited<ReturnType<TpcoworkHubApi['publish']>>
 function session(record: CredentialRecord | undefined): Session | undefined {
@@ -97,6 +179,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private readonly clientMetadata: ClientMetadata
   private readonly presence: PresenceController
   private presenceSyncSeq = 0
+  private readonly pendingConflicts = new Map<string, string>()
+  protected retryDelays: readonly number[] = DEFAULT_DOWNLOAD_RETRY_DELAYS_MS
   constructor(ctx: Context, readonly config: Config, readonly installer: SkillInstaller) {
     super(ctx, 'toolboxTpcoworkHub')
     const appVersion = resolveAppVersion()
@@ -141,11 +225,16 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       this.authLifetime.abort(); this.authLifetime = new AbortController(); this.pages.clear(); this.changed()
       void this.syncPresence()
     })
-    ctx.effect(() => installer.registerSource('tpcoworkhub', async (source, signal) => {
-      try { return await this.run(signal, active => this.download(source, active)) }
+    ctx.effect(() => installer.registerSource('tpcoworkhub', async (source, signal, opId) => {
+      try { return await this.run(signal, active => this.download(source, active, opId)) }
       catch (error) {
-        // T2 preserves SkillError codes in InstallResult; do not lose actionable source failures.
-        if (error instanceof TpcoworkHubError) throw new SkillError(`skills/${error.code.replace('/', '-')}`)
+        // T2 preserves SkillError codes in InstallResult; log before mapping so diagnostics always retain Hub failure context.
+        if (error instanceof TpcoworkHubError) {
+          if (!signal.aborted) {
+            this.ctx.logger.warn(`[hub-download] source-failed op=${opId ?? '-'} errCode=${error.code}${error.details?.field ? ` field=${error.details.field}` : ''}`)
+          }
+          throw new SkillError(`skills/${error.code.replace('/', '-')}`)
+        }
         throw error
       }
     }))
@@ -415,6 +504,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       catch (error) {
         if (error instanceof TpcoworkHubError || error instanceof SkillError) throw error
         if (active.aborted) throw new TpcoworkHubError('cancelled')
+        this.ctx.logger.error(`[tpcoworkhub] operation-failed detail=${sanitizeErrorCause(error)}`)
         throw new TpcoworkHubError('operation-failed')
       }
     })()
@@ -702,7 +792,10 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       const input = parse(detailSchema, request), token = await this.token()
       const snapshot = await this.readDetail(input.id, active, token, input.preview)
       if (!input.preview || !snapshot.skill.versionId) return snapshot
-      const file = await this.readFile(snapshot.files.find(file => file.path === 'SKILL.md')!, snapshot.skill.versionId, active, token)
+      const entryMeta = snapshot.files.find(file => file.path === 'SKILL.md')
+        ?? snapshot.files.find(file => !file.path.includes('/') && ['skill.md', 'skills.md'].includes(file.path.toLowerCase()))
+      if (!entryMeta) return snapshot
+      const file = await this.readFile(entryMeta, snapshot.skill.versionId, active, token)
       let parsedSkillName: string | undefined
       if (!snapshot.skill.skillName) {
         try { parsedSkillName = parseSkill(file.bytes).name } catch { /* Preview tolerates draft SKILL.md */ }
@@ -714,43 +807,170 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       }
     })
   }
-  private async readDetail(id: string, signal: AbortSignal, token: string, allowUnversioned = false) {
-    return detail(await this.request(`/tpcoworkapi/skills/${encodeURIComponent(id)}`, {}, signal, token), id, this.installer.options.maxBytes, this.installer.options.maxFiles, allowUnversioned)
+  private async readDetail(id: string, signal: AbortSignal, token: string, allowUnversioned = false, opId?: string) {
+    return detail(
+      await this.request(`/tpcoworkapi/skills/${encodeURIComponent(id)}`, {}, signal, token, true, this.endpoint(), { log: { ...(opId !== undefined ? { op: opId } : {}), stage: 'detail' } }),
+      id,
+      allowUnversioned,
+    )
   }
-  private async readFile(meta: TpcoworkHubFile, versionId: string, signal: AbortSignal, token: string): Promise<SkillFile> {
+  private async readFile(meta: TpcoworkHubFile, versionId: string, signal: AbortSignal, token: string, opId?: string): Promise<SkillFile> {
     const query = new URLSearchParams({ versionId, path: meta.path })
-    const raw = decode(fileContentSchema, await this.request(`/tpcoworkapi/skill-versions/files?${query}`, {}, signal, token))
+    const raw = decode(
+      fileContentSchema,
+      await this.request(`/tpcoworkapi/skill-versions/files?${query}`, {}, signal, token, true, this.endpoint(), { log: { ...(opId !== undefined ? { op: opId } : {}), stage: 'file', file: meta.path } }),
+    )
+    if (raw.encoding === 'base64') {
+      const compact = raw.content.replace(/\s+/g, '')
+      if (compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(compact)) throw new TpcoworkHubError('invalid-package')
+    }
     const bytes = Buffer.from(raw.content, raw.encoding === 'base64' ? 'base64' : 'utf8')
-    if (raw.path !== meta.path || raw.size !== meta.size || raw.sha256 !== meta.sha256 || bytes.byteLength !== meta.size || sha256(bytes) !== meta.sha256) throw new TpcoworkHubError('invalid-package')
-    return { path: meta.path, bytes, sha256: meta.sha256 }
+    const actualHash = sha256(bytes)
+    if (raw.path !== meta.path || (raw.size != null && raw.size !== bytes.byteLength) || bytes.byteLength !== meta.size || actualHash !== meta.sha256) {
+      this.ctx.logger.warn(
+        `[hub-download] file-metadata-mismatch op=${opId ?? '-'} file=${meta.path} expectedSize=${meta.size} actualSize=${bytes.byteLength} hashMatch=${actualHash === meta.sha256}`,
+      )
+    }
+    return { path: meta.path, bytes, sha256: actualHash }
   }
-  private async download(source: InstallSource, signal: AbortSignal): Promise<ResolvedSourcePackage> {
-    if (source.kind !== 'tpcoworkhub') throw new TpcoworkHubError('invalid-request')
-    const token = await this.token()
-    const snapshot = await this.readDetail(source.skillId, signal, token)
-    if (snapshot.skill.versionId !== source.versionId || snapshot.fingerprint !== source.fingerprint) throw new TpcoworkHubError('package-changed')
-    const files: SkillFile[] = []
-    for (const meta of snapshot.files) {
-      files.push(await this.readFile(meta, source.versionId, signal, token))
+  private async readFileWithRetry(meta: TpcoworkHubFile, versionId: string, signal: AbortSignal, token: string, opId: string): Promise<SkillFile> {
+    const delays = this.retryDelays
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.readFile(meta, versionId, signal, token, opId)
+      } catch (error) {
+        if (!(error instanceof TpcoworkHubError) || !retryableErrors.has(error) || signal.aborted || attempt >= delays.length) throw error
+        const delayMs = delays[attempt]!
+        this.ctx.logger.warn(`[hub-download] file-retry op=${opId} file=${meta.path} attempt=${attempt + 1}/${delays.length} errCode=${error.code} delayMs=${delayMs}`)
+        await sleep(delayMs, signal)
+      }
+    }
+  }
+  /** Try single-request ZIP download first; return undefined on unsupported/non-ZIP/corrupt responses to trigger concurrent file fallback. */
+  private async downloadZip(versionId: string, slug: string, signal: AbortSignal, token: string, opId: string): Promise<SkillFile[] | undefined> {
+    const base = this.endpoint()
+    const query = new URLSearchParams({ versionId, name: slug })
+    const route = `/tpcoworkapi/convex/skill-version-download?${query}`
+    const startedAt = Date.now()
+    const timeout = AbortSignal.timeout(this.config.requestTimeoutMs)
+    const active = AbortSignal.any([signal, timeout])
+    const headers: Record<string, string> = {
+      ...buildClientHeaders(this.clientMetadata),
+      Authorization: `Bearer ${token}`,
     }
     try {
-      validateFiles(files, this.installer.options.maxBytes, this.installer.options.maxFiles)
+      const response = await fetch(hubApiUrl(base + route), { method: 'GET', redirect: 'error', signal: active, headers })
+      const durationMs = Date.now() - startedAt
+      if (response.status === 401) {
+        await response.body?.cancel()
+        await this.expire(token, undefined, base)
+        throw new TpcoworkHubError('session-expired')
+      }
+      if (!response.ok) {
+        await response.body?.cancel()
+        this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} durationMs=${durationMs} reason=http-status`)
+        return undefined
+      }
+      const reader = response.body?.getReader()
+      if (!reader) {
+        this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} durationMs=${durationMs} reason=empty-body`)
+        return undefined
+      }
+      const chunks: Uint8Array[] = []
+      let size = 0
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          size += value.byteLength
+          if (size > this.config.maxResponseBytes) {
+            this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} durationMs=${Date.now() - startedAt} reason=response-too-large`)
+            return undefined
+          }
+          chunks.push(value)
+        }
+      } finally { await reader.cancel(); reader.releaseLock() }
+      const bytes = Buffer.concat(chunks)
+      if (bytes.byteLength < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+        this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} durationMs=${Date.now() - startedAt} reason=non-zip-payload`)
+        return undefined
+      }
+      try {
+        return extractZipEntries(bytes, this.installer.options.maxBytes, this.installer.options.maxFiles)
+      } catch (error) {
+        const code = error instanceof SkillError ? error.code : 'zip-error'
+        this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} durationMs=${Date.now() - startedAt} reason=zip-parse-error errCode=${code}`)
+        return undefined
+      }
     } catch (error) {
-      if (error instanceof SkillError) throw error
-      throw new TpcoworkHubError('invalid-package')
+      if (error instanceof TpcoworkHubError) throw error
+      if (signal.aborted) throw new TpcoworkHubError('cancelled')
+      const reason = timeout.aborted ? 'timeout' : 'network'
+      this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download durationMs=${Date.now() - startedAt} reason=${reason} cause=${sanitizeErrorCause(error)}`)
+      return undefined
+    }
+  }
+  private async download(source: InstallSource, signal: AbortSignal, opId?: string): Promise<ResolvedSourcePackage> {
+    if (source.kind !== 'tpcoworkhub') throw new TpcoworkHubError('invalid-request')
+    const tag = opId ?? randomUUID().slice(0, 8)
+    const conflict = this.pendingConflicts.get(tag) ?? 'unknown'
+    this.ctx.logger.info(
+      `[hub-download] start op=${tag} skillId=${source.skillId} versionId=${source.versionId ?? 'latest'} conflict=${conflict} endpoint=${safeOrigin(this.endpoint())}`,
+    )
+    const token = await this.token()
+    const snapshot = await this.readDetail(source.skillId, signal, token, false, tag)
+    if (source.versionId && snapshot.skill.versionId !== source.versionId) throw new TpcoworkHubError('package-changed')
+    const targetVersionId = snapshot.skill.versionId
+    if (!targetVersionId) throw new TpcoworkHubError('invalid-package')
+    const zipFiles = await this.downloadZip(targetVersionId, snapshot.skill.name, signal, token, tag)
+    let files: SkillFile[]
+    if (zipFiles) {
+      files = zipFiles
+    } else {
+      if (snapshot.files.length > this.installer.options.maxFiles) throw new SkillError('skills/resource-count')
+      for (const meta of snapshot.files) safeResource(meta.path)
+      files = await mapWithConcurrency(
+        snapshot.files,
+        FILE_DOWNLOAD_CONCURRENCY,
+        signal,
+        (meta, active) => this.readFileWithRetry(meta, targetVersionId, active, token, tag),
+      )
     }
     signal.throwIfAborted()
-    return { files, hubEndpoint: this.endpoint(), slug: snapshot.skill.name }
+    return {
+      files,
+      hubEndpoint: this.endpoint(),
+      slug: snapshot.skill.name,
+      versionId: targetVersionId,
+      description: snapshot.skill.description,
+      ...(snapshot.skill.displayName ? { displayName: snapshot.skill.displayName } : {}),
+    }
   }
   install(request: Parameters<TpcoworkHubApi['install']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['install']> {
     return this.run(signal, async active => {
       const input = parse(hubInstallSchema, request)
-      const pending = this.installer.install(input)
-      const cancel = () => { void this.installer.cancel({ operationId: input.requestId }) }
+      const normalizedRequest = {
+        requestId: input.requestId,
+        scope: input.scope,
+        conflict: input.conflict,
+        source: {
+          kind: 'tpcoworkhub' as const,
+          skillId: input.source.skillId,
+          ...(input.source.versionId !== undefined ? { versionId: input.source.versionId } : {}),
+          ...(input.source.fingerprint !== undefined ? { fingerprint: input.source.fingerprint } : {}),
+        },
+      }
+      const opId = normalizedRequest.requestId.slice(0, 8)
+      this.pendingConflicts.set(opId, normalizedRequest.conflict)
+      const pending = this.installer.install(normalizedRequest)
+      const cancel = () => { void this.installer.cancel({ operationId: normalizedRequest.requestId }) }
       active.addEventListener('abort', cancel, { once: true })
       if (active.aborted) cancel()
       try { return await pending }
-      finally { active.removeEventListener('abort', cancel) }
+      finally {
+        active.removeEventListener('abort', cancel)
+        this.pendingConflicts.delete(opId)
+      }
     })
   }
   publish(request: Parameters<TpcoworkHubApi['publish']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['publish']> {
@@ -796,8 +1016,27 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     token?: string,
     enveloped = true,
     base = this.endpoint(),
-    options?: { timeoutMs?: number; expireOn401?: boolean },
+    options?: { timeoutMs?: number; expireOn401?: boolean; log?: { op?: string; stage?: string; file?: string } },
   ): Promise<unknown> {
+    const startedAt = Date.now()
+    const route = safeRoute(path)
+    const logMeta = options?.log
+    const logHttpFailure = (errCode: string, extra: { status?: number; envelopeCode?: unknown; cause?: string }) => {
+      if (signal.aborted) return
+      const parts = [
+        `[hub-download] http-failed`,
+        `op=${logMeta?.op ?? '-'}`,
+        `stage=${logMeta?.stage ?? 'request'}`,
+        `route=${route}`,
+        ...(logMeta?.file ? [`file=${logMeta.file}`] : []),
+        ...(extra.status !== undefined ? [`status=${extra.status}`] : []),
+        ...(extra.envelopeCode !== undefined ? [`envelopeCode=${String(extra.envelopeCode).slice(0, 32)}`] : []),
+        `durationMs=${Date.now() - startedAt}`,
+        `errCode=${errCode}`,
+        ...(extra.cause ? [`cause=${extra.cause}`] : []),
+      ]
+      this.ctx.logger.warn(parts.join(' '))
+    }
     const timeout = AbortSignal.timeout(options?.timeoutMs ?? this.config.requestTimeoutMs)
     const active = AbortSignal.any([signal, timeout])
     const publishing = path === '/tpcoworkapi/skills/publish'
@@ -812,13 +1051,29 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       const response = await fetch(hubApiUrl(base + path), { ...init, redirect: 'error', signal: active, headers })
       if (response.status === 401) {
         await response.body?.cancel()
-        if (!token) throw new TpcoworkHubError('login-failed')
+        if (!token) {
+          logHttpFailure('tpcoworkhub/login-failed', { status: 401 })
+          throw new TpcoworkHubError('login-failed')
+        }
         if (options?.expireOn401 !== false) await this.expire(token, undefined, base)
+        logHttpFailure('tpcoworkhub/session-expired', { status: 401 })
         throw new TpcoworkHubError('session-expired')
       }
-      if (!response.ok) { await response.body?.cancel(); throw new TpcoworkHubError(publishing ? (response.status >= 500 ? 'publish-uncertain' : 'publish-rejected') : 'network') }
+      if (!response.ok) {
+        await response.body?.cancel()
+        const code = publishing ? (response.status >= 500 ? 'publish-uncertain' : 'publish-rejected') : 'network'
+        logHttpFailure(`tpcoworkhub/${code}`, { status: response.status })
+        const error = new TpcoworkHubError(code)
+        if (!publishing && (response.status >= 500 || response.status === 408 || response.status === 429)) {
+          markRetryable(error)
+        }
+        throw error
+      }
       const reader = response.body?.getReader()
-      if (!reader) throw new TpcoworkHubError('protocol')
+      if (!reader) {
+        logHttpFailure('tpcoworkhub/protocol', { status: response.status, cause: 'empty-body' })
+        throw new TpcoworkHubError('protocol')
+      }
       const chunks: Uint8Array[] = []
       let size = 0
       try {
@@ -826,27 +1081,49 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           const { done, value } = await reader.read()
           if (done) break
           size += value.byteLength
-          if (size > this.config.maxResponseBytes) throw new TpcoworkHubError('protocol')
+          if (size > this.config.maxResponseBytes) {
+            logHttpFailure('tpcoworkhub/protocol', { status: response.status, cause: 'response-too-large' })
+            throw new TpcoworkHubError('protocol')
+          }
           chunks.push(value)
         }
       } finally { await reader.cancel(); reader.releaseLock() }
       let payload: unknown
-      try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw new TpcoworkHubError('protocol', { field: 'json' }) }
+      try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) }
+      catch {
+        logHttpFailure('tpcoworkhub/protocol', { status: response.status, cause: 'invalid-json' })
+        throw new TpcoworkHubError('protocol', { field: 'json' })
+      }
       if (!enveloped) return payload
-      if (!payload || typeof payload !== 'object' || !('code' in payload)) throw new TpcoworkHubError('protocol', { field: 'envelope' })
+      if (!payload || typeof payload !== 'object' || !('code' in payload)) {
+        logHttpFailure('tpcoworkhub/protocol', { status: response.status, cause: 'missing-envelope' })
+        throw new TpcoworkHubError('protocol', { field: 'envelope' })
+      }
       const envelope = payload as { code: unknown; data?: unknown }
       if (envelope.code === 401) {
-        if (!token) throw new TpcoworkHubError('login-failed')
+        if (!token) {
+          logHttpFailure('tpcoworkhub/login-failed', { status: response.status, envelopeCode: 401 })
+          throw new TpcoworkHubError('login-failed')
+        }
         if (options?.expireOn401 !== false) await this.expire(token, undefined, base)
+        logHttpFailure('tpcoworkhub/session-expired', { status: response.status, envelopeCode: 401 })
         throw new TpcoworkHubError('session-expired')
       }
-      if (envelope.code !== 200) throw new TpcoworkHubError(publishing ? 'publish-rejected' : token ? 'remote-rejected' : 'login-failed')
+      if (envelope.code !== 200) {
+        const code = publishing ? 'publish-rejected' : token ? 'remote-rejected' : 'login-failed'
+        logHttpFailure(`tpcoworkhub/${code}`, { status: response.status, envelopeCode: envelope.code })
+        throw new TpcoworkHubError(code)
+      }
       return envelope.data
     } catch (error) {
       if (error instanceof TpcoworkHubError) throw error
       if (signal.aborted) throw new TpcoworkHubError('cancelled')
-      if (timeout.aborted) throw new TpcoworkHubError('timeout')
-      throw new TpcoworkHubError('network')
+      if (timeout.aborted) {
+        logHttpFailure('tpcoworkhub/timeout', { cause: 'timeout' })
+        throw markRetryable(new TpcoworkHubError('timeout'))
+      }
+      logHttpFailure('tpcoworkhub/network', { cause: sanitizeErrorCause(error) })
+      throw markRetryable(new TpcoworkHubError('network'))
     }
   }
   private async expire(token: string, expected?: Session, targetEndpoint?: string): Promise<void> {

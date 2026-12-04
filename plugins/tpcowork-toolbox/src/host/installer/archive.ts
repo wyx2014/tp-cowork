@@ -20,10 +20,22 @@ export async function readPackage(path: string, maxBytes: number, maxFiles: numb
   return files
 }
 
-/** Validate ZIP metadata, output limits and CRC before returning a single complete skill tree. */
-export function readZip(bytes: Uint8Array, maxBytes: number, maxFiles: number): SkillFile[] {
+/** Extract and verify ZIP structure, output bounds, CRC32, and single-root unwrapping without frontmatter parsing. */
+export function extractZipEntries(bytes: Uint8Array, maxBytes: number, maxFiles: number): SkillFile[] {
   try { return parseZip(Buffer.from(bytes), maxBytes, maxFiles) }
   catch (error) { if (error instanceof SkillError) throw error; throw new SkillError('skills/invalid-archive') }
+}
+
+/** Validate ZIP metadata, output limits and CRC before returning a single complete skill tree. */
+export function readZip(bytes: Uint8Array, maxBytes: number, maxFiles: number): SkillFile[] {
+  const result = extractZipEntries(bytes, maxBytes, maxFiles)
+  validateFiles(result, maxBytes, maxFiles)
+  return result
+}
+
+function isSkillEntryFileName(name: string): boolean {
+  const lower = name.toLowerCase()
+  return lower === 'skill.md' || lower === 'skills.md'
 }
 
 function parseZip(archive: Buffer, maxBytes: number, maxFiles: number): SkillFile[] {
@@ -63,6 +75,7 @@ function parseZip(archive: Buffer, maxBytes: number, maxFiles: number): SkillFil
     const mode = attributes >>> 16 & 0xf000
     if (mode === 0xa000) throw new SkillError('skills/symlink')
     if (mode && mode !== (directory ? 0x4000 : 0x8000)) throw new SkillError('skills/special-file')
+    // Data-descriptor entries (bit 3, e.g. Java ZipOutputStream) zero local sizes/CRC and carry authoritative values in the central directory.
     if (offset + 30 > centralStart || archive.readUInt32LE(offset) !== 0x04034b50
       || archive.readUInt16LE(offset + 6) !== flags || archive.readUInt16LE(offset + 8) !== method) throw new SkillError('skills/invalid-archive')
     const localNameLength = archive.readUInt16LE(offset + 26)
@@ -83,12 +96,24 @@ function parseZip(archive: Buffer, maxBytes: number, maxFiles: number): SkillFil
   }
   if (cursor !== end) throw new SkillError('skills/invalid-archive')
   // Common exports wrap all files in a single directory. Never combine multiple skill packages.
-  const entries = files.some(file => file.path === 'SKILL.md') ? files.filter(file => file.path === 'SKILL.md')
-    : files.filter(file => file.path.endsWith('/SKILL.md') && file.path.split('/').length === 2)
-  if (entries.length !== 1) throw new SkillError('skills/missing-entry')
-  const prefix = entries[0]!.path.slice(0, -'SKILL.md'.length)
-  if (prefix && (prefix.split('/').length !== 2 || files.some(file => !file.path.startsWith(prefix)))) throw new SkillError('skills/invalid-archive')
-  const result = files.map(file => ({ ...file, path: file.path.slice(prefix.length) }))
-  validateFiles(result, maxBytes, maxFiles)
-  return result
+  let prefix = ''
+  const hasRootExact = files.some(file => file.path === 'SKILL.md')
+  const hasRootVariant = !hasRootExact && files.some(file => !file.path.includes('/') && isSkillEntryFileName(file.path))
+  if (!hasRootExact && !hasRootVariant) {
+    const wrappedExact = files.filter(file => {
+      const parts = file.path.split('/')
+      return parts.length === 2 && parts[1] === 'SKILL.md'
+    })
+    const wrappedCandidates = wrappedExact.length > 0
+      ? wrappedExact
+      : files.filter(file => {
+        const parts = file.path.split('/')
+        return parts.length === 2 && isSkillEntryFileName(parts[1]!)
+      })
+    const prefixes = [...new Set(wrappedCandidates.map(file => file.path.slice(0, file.path.indexOf('/') + 1)))]
+    if (prefixes.length !== 1) throw new SkillError('skills/missing-entry')
+    prefix = prefixes[0]!
+    if (files.some(file => !file.path.startsWith(prefix))) throw new SkillError('skills/invalid-archive')
+  }
+  return prefix ? files.map(file => ({ ...file, path: file.path.slice(prefix.length) })) : files
 }

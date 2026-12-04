@@ -254,9 +254,8 @@ it('preserves user-modified bundled and retired skills carrying toolbox.json che
   expect((await upgraded.toolbox.retryInitialization()).initialization).toEqual({ state: 'ready', issues: [] })
 }, 30000)
 
-it('coalesces repeated incomplete-inventory failures into one resources issue with a diagnostic warning and recovers on retry', async () => {
+it('continues bundled initialization with a warning when an unrelated provider reports incomplete inventory, and still coalesces explicit incomplete-inventory errors', async () => {
   const { start } = await fixture()
-  let complete = false
   const warnings: string[] = []
   const ctx = await start(root => {
     const warn = root.logger.warn.bind(root.logger)
@@ -267,21 +266,46 @@ it('coalesces repeated incomplete-inventory failures into one resources issue wi
     root.inject(['skills'], inner => {
       inner.skills.registerProvider(() => ({
         name: 'flaky-provider',
-        list: async () => ({ candidates: [], complete }),
+        list: async () => ({ candidates: [], complete: false }),
         get: async () => undefined,
       }))
     })
   })
-  const failed = (await ctx.toolbox.describe()).initialization
-  expect(failed).toEqual({
+  expect((await ctx.toolbox.describe()).initialization).toEqual({ state: 'ready', issues: [] })
+  expect(warnings.some(line => line.includes('incomplete-inventory'))).toBe(true)
+  expect((await ctx.skills.get('sample'))?.content).toContain('v1')
+  expect((await ctx.skills.get('override'))?.content).toContain('v1')
+  await ctx.fiber.dispose()
+
+  // Coalescing in composition.ts remains intact whenever bundled installation returns skills/incomplete-inventory.
+  const second = await fixture()
+  const coalescedWarnings: string[] = []
+  let failBundled = true
+  const ctx2 = await second.start(root => {
+    const warn = root.logger.warn.bind(root.logger)
+    vi.spyOn(root.logger, 'warn').mockImplementation((...args: unknown[]) => {
+      coalescedWarnings.push(args.map(String).join(' '))
+      return warn(...args as [string])
+    })
+    root.inject(['toolboxInstaller'], inner => {
+      const installer = requireInstaller(inner)
+      const origInstall = installer.install.bind(installer)
+      vi.spyOn(installer, 'install').mockImplementation(async req => {
+        if (failBundled && req.source.kind === 'bundled') {
+          return { operationId: req.requestId, state: 'failed', error: { code: 'skills/incomplete-inventory', message: 'incomplete' } }
+        }
+        return origInstall(req)
+      })
+    })
+  })
+  expect((await ctx2.toolbox.describe()).initialization).toEqual({
     state: 'failed',
     issues: [{ kind: 'resources', resourceId: 'bundled-skills', code: 'skills/incomplete-inventory' }],
   })
-  expect(warnings.some(line => line.includes('incomplete skill inventory') && line.includes('3 skill(s)'))).toBe(true)
+  expect(coalescedWarnings.some(line => line.includes('incomplete skill inventory') && line.includes('3 skill(s)'))).toBe(true)
 
-  complete = true
-  const recovered = await ctx.toolbox.retryInitialization()
+  failBundled = false
+  const recovered = await ctx2.toolbox.retryInitialization()
   expect(recovered.initialization).toEqual({ state: 'ready', issues: [] })
-  expect((await ctx.skills.get('sample'))?.content).toContain('v1')
-  expect((await ctx.skills.get('override'))?.content).toContain('v1')
+  expect((await ctx2.skills.get('sample'))?.content).toContain('v1')
 }, 30000)

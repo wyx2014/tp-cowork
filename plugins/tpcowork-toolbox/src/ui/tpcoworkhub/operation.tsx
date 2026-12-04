@@ -10,6 +10,10 @@ export function failureKey(error: unknown): UiKey {
   if (/tpcoworkhub\/protocol$|skills\/tpcoworkhub-protocol$/.test(code)) return 'hubProtocol'
   if (/tpcoworkhub\/network$|skills\/tpcoworkhub-network$/.test(code)) return 'hubNetwork'
   if (/tpcoworkhub\/timeout$|skills\/tpcoworkhub-timeout$/.test(code)) return 'hubTimeout'
+  if (/tpcoworkhub\/remote-rejected$|skills\/tpcoworkhub-remote-rejected$/.test(code)) return 'hubRemoteRejected'
+  if (/tpcoworkhub\/credentials-unavailable$|skills\/tpcoworkhub-credentials-unavailable$/.test(code)) return 'hubCredentialsUnavailable'
+  if (/tpcoworkhub\/invalid-request$|skills\/tpcoworkhub-invalid-request$/.test(code)) return 'hubInvalidRequest'
+  if (/tpcoworkhub\/operation-failed$|skills\/tpcoworkhub-operation-failed$/.test(code)) return 'skillInstallFailed'
   if (/source-mismatch/.test(code)) return 'hubSourceMismatch'
   if (/not-owned/.test(code)) return 'hubNotOwned'
   if (/user-modified/.test(code)) return 'hubUserModified'
@@ -22,6 +26,7 @@ export function failureKey(error: unknown): UiKey {
   if (/unsafe-upload/.test(code)) return 'hubUnsafe'
   if (/publish-uncertain/.test(code)) return 'hubUncertain'
   if (/cancelled/.test(code)) return 'cancelled'
+  if (code.startsWith('gateway/')) return 'hubGatewayError'
   return 'failed'
 }
 export function visibleFailure(key: UiKey | null): UiKey | null {

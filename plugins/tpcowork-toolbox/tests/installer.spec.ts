@@ -27,7 +27,8 @@ describe('unified installer', () => {
     const conflict = await installer.prepareSkill({ content: text('Replacement instructions.') })
     expect((await installer.install({ ...request, requestId: 'manual-conflict', source: { kind: 'local', importId: conflict.importId } })).error?.code).toBe('skills/name-conflict')
     expect(await readFile(join(dir, 'skills/sample/SKILL.md'), 'utf8')).toContain('Manually authored instructions.')
-    await expect(installer.prepareSkill({ content: text('Missing [script](scripts/missing.py)') })).rejects.toMatchObject({ code: 'skills/missing-resource' })
+    // Relative Markdown links without bundled scripts are allowed so authoring is not blocked by prose examples.
+    expect(await installer.prepareSkill({ content: text('Missing [script](scripts/missing.py)') })).toMatchObject({ name: 'sample' })
   })
   it('releases completed imports and expires old previews without permanently exhausting import slots', async () => {
     const { installer } = await skillsFixture()
@@ -73,12 +74,17 @@ describe('unified installer', () => {
     await expect(installer.prepareLocalImport({ path })).rejects.toMatchObject({ code: 'skills/symlink' })
     const bytes = Buffer.from(text('safe'))
     const file = { path: 'SKILL.md', bytes, sha256: sha256(bytes) }
-    for (const bad of ['../evil','/absolute','a\\b','a//b','.toolbox-install.json','C:/escape']) expect(() => validateFiles([file, { ...file, path: bad }], 99999, 100)).toThrow()
+    for (const bad of ['../evil','/absolute','a\\b','a//b','.toolbox-install.json','C:/escape','bad<name>.md','trailing.','trailing ','CON','sub/nul.txt','COM1.md','LPT9']) {
+      expect(() => validateFiles([file, { ...file, path: bad }], 99999, 100)).toThrowError(expect.objectContaining({ code: 'skills/unsafe-resource-path' }))
+    }
     expect(() => validateFiles([file, { ...file, path: 'skill.md' }], 99999, 100)).toThrowError(expect.objectContaining({ code: 'skills/resource-conflict' }))
-    expect(() => validateFiles([{ ...file, sha256: 'bad' }], 99999, 100)).toThrowError(expect.objectContaining({ code: 'skills/resource-hash' }))
     expect(() => validateFiles([file], 1, 100)).toThrowError(expect.objectContaining({ code: 'skills/resource-size' }))
     const meta = Buffer.from(JSON.stringify({ requiredFiles: ['missing.bin'] }))
-    expect(() => validateFiles([file, { path: 'toolbox.json', bytes: meta, sha256: sha256(meta) }], 99999, 100)).toThrowError(expect.objectContaining({ code: 'skills/missing-resource' }))
+    // Non-bundled skills ignore toolbox.json requiredFiles/checksums; bundled strictManifest still enforces them.
+    expect(() => validateFiles([file, { path: 'toolbox.json', bytes: meta, sha256: sha256(meta) }], 99999, 100)).not.toThrow()
+    expect(() => validateFiles([file, { path: 'toolbox.json', bytes: meta, sha256: sha256(meta) }], 99999, 100, { strictManifest: true })).toThrowError(expect.objectContaining({ code: 'skills/missing-resource' }))
+    const badHashMeta = Buffer.from(JSON.stringify({ requiredFiles: ['SKILL.md'], checksums: { 'SKILL.md': '0'.repeat(64) } }))
+    expect(() => validateFiles([file, { path: 'toolbox.json', bytes: badHashMeta, sha256: sha256(badHashMeta) }], 99999, 100, { strictManifest: true })).toThrowError(expect.objectContaining({ code: 'skills/resource-hash' }))
     await mkdir(join(dir, 'skills/sample'), { recursive: true })
     await writeFile(join(dir, 'skills/sample/SKILL.md'), text('foreign'))
     const source = join(home, 'clean'); await mkdir(source); await writeFile(join(source, 'SKILL.md'), bytes)
@@ -86,18 +92,20 @@ describe('unified installer', () => {
     expect((await installer.install({ requestId: 'foreign', source: { kind: 'local', importId: prepared.importId }, scope: { kind: 'user' }, conflict: 'replace-owned' })).error?.code).toBe('skills/not-owned')
     expect(await readFile(join(dir, 'skills/sample/SKILL.md'), 'utf8')).toContain('foreign')
   })
-  it('shares TpcoworkHub validation, rejects fingerprint mismatches, and cancels before commit', async () => {
+  it('shares TpcoworkHub safety validation, accepts optional version/fingerprint, and cancels before commit', async () => {
     const { installer, home, dir } = await skillsFixture()
     const path = await draft(home)
     const files = await readTree(path, 99999, 100)
     const release = installer.registerSource('tpcoworkhub', async () => files)
-    const source = { kind: 'tpcoworkhub' as const, skillId: 'public-1', versionId: 'v1', fingerprint: fingerprint(files) }
+    const source = { kind: 'tpcoworkhub' as const, skillId: 'public-1' }
     const request = { requestId: 'hub', source, scope: { kind: 'user' as const }, conflict: 'reject' as const }
-    expect((await installer.install({ ...request, requestId: 'bad-hub', source: { ...source, fingerprint: '0'.repeat(64) } })).error?.code).toBe('skills/package-hash')
     const pending = installer.install({ ...request, requestId: 'cancel' }); await installer.cancel({ operationId: 'cancel' })
     expect((await pending).state).toBe('cancelled')
     expect((await installer.install(request)).state).toBe('installed')
-    expect(JSON.parse(await readFile(join(dir, 'skills/sample/.toolbox-install.json'), 'utf8')).source).toBe('tpcoworkhub:public-1')
+    expect(JSON.parse(await readFile(join(dir, 'skills/sample/.toolbox-install.json'), 'utf8'))).toMatchObject({
+      source: 'tpcoworkhub:public-1',
+      fingerprint: fingerprint(files),
+    })
     release()
     expect((await installer.install({ ...request, requestId: 'no-hub' })).error?.code).toBe('skills/source-unavailable')
   })
@@ -110,14 +118,28 @@ describe('unified installer', () => {
     expect(result).toMatchObject({ state: 'failed', error: { code: 'skills/name-conflict' } })
     expect((await ctx.skills.get('sample'))?.content).toBe('Keep this definition')
   })
-  it('refuses installation when another provider cannot complete discovery', async () => {
+  it('continues installation with a warning when an unrelated provider reports incomplete discovery, while still protecting known runtime skills', async () => {
     const { ctx, installer, home, dir } = await skillsFixture()
-    ctx.skills.registerProvider(() => ({ name: 'offline', list: async () => ({ candidates: [], complete: false }), get: async () => undefined }))
-    const path = await draft(home)
-    const source = await installer.prepareLocalImport({ path })
-    const result = await installer.install({ requestId: 'incomplete', source: { kind: 'local', importId: source.importId }, scope: { kind: 'user' }, conflict: 'reject' })
-    expect(result).toMatchObject({ state: 'failed', error: { code: 'skills/incomplete-inventory' } })
-    await expect(readFile(join(dir, 'skills/sample/SKILL.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const warnings: string[] = []
+    const origWarn = ctx.logger.warn.bind(ctx.logger)
+    const warnSpy = vi.spyOn(ctx.logger, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+      return origWarn(...args as [string])
+    })
+    try {
+      ctx.skills.registerProvider(() => ({ name: 'offline', list: async () => ({ candidates: [], complete: false }), get: async () => undefined }))
+      const path = await draft(home)
+      const source = await installer.prepareLocalImport({ path })
+      const result = await installer.install({ requestId: 'incomplete-ok', source: { kind: 'local', importId: source.importId }, scope: { kind: 'user' }, conflict: 'reject' })
+      expect(result.state).toBe('installed')
+      expect(await readFile(join(dir, 'skills/sample/SKILL.md'), 'utf8')).toContain('first')
+      expect(warnings.some(line => line.includes('incomplete-inventory'))).toBe(true)
+
+      // Protected runtime skills returned by other providers remain protected even when catalog.complete is false.
+      ctx.skills.register({ name: 'protected-runtime', description: 'Protected', source: 'runtime', content: 'Keep' })
+      const colliding = await installer.prepareSkill({ content: '---\nname: protected-runtime\ndescription: Colliding\n---\nAttempt\n' })
+      expect((await installer.install({ requestId: 'incomplete-protected', source: { kind: 'local', importId: colliding.importId }, scope: { kind: 'user' }, conflict: 'replace-user' })).error?.code).toBe('skills/name-conflict')
+    } finally { warnSpy.mockRestore() }
   })
   it('separates source-mismatch, not-owned, user-modified and name-conflict and supports explicit replace-user across all 6 legacy/conflict cases', async () => {
     const { ctx, installer, userRoot } = await skillsFixture({ separateUserRoot: true })
@@ -406,15 +428,15 @@ describe('unified installer', () => {
     const entryV1 = text('checked v1')
     const validMeta = JSON.stringify({ requiredFiles: ['SKILL.md'], checksums: { 'SKILL.md': sha256(entryV1) } })
 
-    // 1. Incoming sources (local folder, ZIP archive, and bundled tree) still strictly enforce toolbox.json checksums.
-    const corruptLocal = join(home, 'corrupt-local')
-    await mkdir(corruptLocal, { recursive: true })
-    await writeFile(join(corruptLocal, 'SKILL.md'), text('tampered content'))
-    await writeFile(join(corruptLocal, 'toolbox.json'), validMeta)
-    await expect(installer.prepareLocalImport({ path: corruptLocal })).rejects.toMatchObject({ code: 'skills/resource-hash' })
+    // 1. Non-bundled incoming sources (local folder and ZIP archive) tolerate arbitrary toolbox.json, while bundled trees still strictly enforce checksums.
+    const customLocal = join(home, 'custom-local')
+    await mkdir(customLocal, { recursive: true })
+    await writeFile(join(customLocal, 'SKILL.md'), text('custom content'))
+    await writeFile(join(customLocal, 'toolbox.json'), validMeta)
+    expect(await installer.prepareLocalImport({ path: customLocal })).toMatchObject({ name: 'sample' })
 
-    const corruptZip = zipSync({ 'SKILL.md': Buffer.from(text('tampered zip')), 'toolbox.json': Buffer.from(validMeta) })
-    await expect(installer.prepareArchive({ contentBase64: Buffer.from(corruptZip).toString('base64') })).rejects.toMatchObject({ code: 'skills/resource-hash' })
+    const customZip = zipSync({ 'SKILL.md': Buffer.from(text('custom zip')), 'toolbox.json': Buffer.from(validMeta) })
+    expect(await installer.prepareArchive({ contentBase64: Buffer.from(customZip).toString('base64') })).toMatchObject({ name: 'sample' })
 
     const bundledTampered = await skillsFixture({ separateUserRoot: true })
     const tamperedBundled = join(bundledTampered.home, 'bad-bundled')
@@ -477,7 +499,7 @@ describe('unified installer', () => {
     let manifestsChecked = 0
     for (const id of entries) {
       const folder = join(bundledRoot, id)
-      const files = await readTree(folder, 16 * 1024 * 1024, 512)
+      const files = await readTree(folder, 16 * 1024 * 1024, 512, false, { strictManifest: true })
       const byPath = new Map(files.map(file => [file.path, file]))
       expect(byPath.has('SKILL.md'), `${id} must contain SKILL.md`).toBe(true)
       const manifest = byPath.get('toolbox.json')
@@ -492,63 +514,21 @@ describe('unified installer', () => {
     expect(manifestsChecked).toBe(entries.length)
   })
 
-  it('ignores relative links inside Markdown code blocks and inline code, keeps outside links strict, and rejects malformed percent-encoding', () => {
+  it('does not block skills on Markdown relative links, prose examples, or malformed percent-encoding in SKILL.md body', () => {
     const file = (path: string, content: string) => {
       const bytes = Buffer.from(content, 'utf8')
       return { path, bytes, sha256: sha256(bytes) }
     }
 
-    // Fenced backtick/tilde blocks, nested fences, blockquote fences, and inline code spans should not require files.
-    const codeExamples = [
+    const bodyWithLinks = [
       'Example usage:',
       '```markdown',
       'See [demo](scripts/example.py) and [asset](assets/sample.bin).',
       '```',
-      '',
-      '~~~md',
-      'Also [guide](references/nonexistent.md).',
-      '~~~',
-      '',
-      '````markdown',
-      '```',
-      '[nested](scripts/nested.py)',
-      '```',
-      '````',
-      '',
-      '> ```python',
-      '> # [quoted](scripts/quoted.py)',
-      '> ```',
-      '',
-      'Inline `[demo](scripts/inline.py)` and double ``use `ticks` [demo](assets/inline.bin)`` and ```[triple](references/inline.md)```.',
+      'Run [real](scripts/missing.py) and inspect [guide](references/nonexistent.md).',
+      'Unmatched ` tick before [run](scripts/missing.py).',
+      'Percent examples: [pct](references/100%.md) and [bad](scripts/%E0%A4%A.py).',
     ].join('\n')
-    expect(() => validateFiles([file('SKILL.md', text(codeExamples))], 99999, 100)).not.toThrow()
-
-    // Real links outside code blocks/spans still strictly require the referenced file.
-    const realMissingAfterFence = [
-      '```markdown',
-      '[demo](scripts/example.py)',
-      '```',
-      'Run [real](scripts/missing.py) next.',
-    ].join('\n')
-    expect(() => validateFiles([file('SKILL.md', text(realMissingAfterFence))], 99999, 100))
-      .toThrowError(expect.objectContaining({ code: 'skills/missing-resource' }))
-
-    // Unmatched or backslash-escaped backticks must not hide a real missing link.
-    expect(() => validateFiles([file('SKILL.md', text('Unmatched ` tick before [run](scripts/missing.py).'))], 99999, 100))
-      .toThrowError(expect.objectContaining({ code: 'skills/missing-resource' }))
-    expect(() => validateFiles([file('SKILL.md', text('Escaped \\`[run](scripts/missing.py)\\` still counts.'))], 99999, 100))
-      .toThrowError(expect.objectContaining({ code: 'skills/missing-resource' }))
-
-    // Valid real link passes when the referenced resource is present.
-    expect(() => validateFiles([
-      file('SKILL.md', text('```md\n[demo](scripts/example.py)\n```\nRun [real](scripts/real.py).')),
-      file('scripts/real.py', 'print("ok")\n'),
-    ], 99999, 100)).not.toThrow()
-
-    // Malformed percent-encoding safely throws skills/unsafe-resource-path instead of uncaught URIError.
-    expect(() => validateFiles([file('SKILL.md', text('Broken [bad](scripts/%E0%A4%A.py).'))], 99999, 100))
-      .toThrowError(expect.objectContaining({ code: 'skills/unsafe-resource-path' }))
-    expect(() => validateFiles([file('SKILL.md', text('Broken [pct](references/100%.md).'))], 99999, 100))
-      .toThrowError(expect.objectContaining({ code: 'skills/unsafe-resource-path' }))
+    expect(() => validateFiles([file('SKILL.md', text(bodyWithLinks))], 99999, 100)).not.toThrow()
   })
 })

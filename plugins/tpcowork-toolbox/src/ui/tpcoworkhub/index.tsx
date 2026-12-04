@@ -19,8 +19,8 @@ export type StoreSkillStatus =
   | { kind: 'not-installed' }
 
 type PendingConfirm =
-  | { item: TpcoworkHubSkill; conflict: 'replace-owned'; local?: SkillItem; modified: false }
-  | { item: TpcoworkHubSkill; conflict: 'replace-user'; reason: ReplaceableConflictReason | 'modified'; local?: SkillItem; modified: boolean }
+  | { item: TpcoworkHubSkill; conflict: 'replace-owned'; local?: SkillItem; modified: false; snapshot?: Snapshot }
+  | { item: TpcoworkHubSkill; conflict: 'replace-user'; reason: ReplaceableConflictReason | 'modified'; local?: SkillItem; modified: boolean; snapshot?: Snapshot }
 
 function isProtectedConflict(status: StoreSkillStatus): boolean {
   return status.kind === 'conflict-other-source' && status.reason === 'protected'
@@ -173,7 +173,7 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
     return () => { active = false; controller.abort(); generation.current++ }
   }, [available, epoch, query, revision, actions.hubAccount, actions.hubList])
   const statusOf = (item: TpcoworkHubSkill) => resolveStoreSkillStatus(item, skills, installedVersions)
-  const canInstall = !!account?.configured && !!skills?.complete && !installing && !operation.busy
+  const canInstall = !!account?.configured && !installing && !operation.busy
   const cancelInstall = () => { installController.current?.abort() }
   const install = (item: TpcoworkHubSkill, conflict: InstallRequest['conflict'] = 'reject', snapshot?: Snapshot) => {
     if (!canInstall || !downloadable(item) || installController.current) return
@@ -187,9 +187,14 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
     installToast.show('pending', t(pendingKey, { name: item.name }))
     void (async () => {
       try {
-        const source = snapshot ?? await actions.hubDetail({ id: item.id }, current.signal)
-        if (!downloadable({ ...item, ...source.skill })) throw { code: 'tpcoworkhub/package-changed' }
-        const result = await actions.hubInstall({ requestId: crypto.randomUUID(), source: { kind: 'tpcoworkhub', skillId: item.id, versionId: source.skill.versionId, fingerprint: source.fingerprint }, scope: { kind: 'user' }, conflict }, current.signal)
+        if (snapshot && !downloadable({ ...item, ...snapshot.skill })) throw { code: 'tpcoworkhub/package-changed' }
+        const versionId = snapshot?.skill.versionId || undefined
+        const result = await actions.hubInstall({
+          requestId: crypto.randomUUID(),
+          source: { kind: 'tpcoworkhub', skillId: item.id, ...(versionId ? { versionId } : {}) },
+          scope: { kind: 'user' },
+          conflict,
+        }, current.signal)
         if (result.state === 'failed' || result.state === 'cancelled') throw result.error ?? { code: result.state === 'cancelled' ? 'tpcoworkhub/cancelled' : 'tpcoworkhub/operation-failed' }
         if (!mountedRef.current) return
         if (current.signal.aborted) {
@@ -199,7 +204,7 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
         }
         setInstalledVersions(previous => {
           const next = new Map(previous)
-          next.set(item.id, source.skill.versionId)
+          next.set(item.id, versionId ?? item.versionId ?? '')
           return next
         })
         setConfirm(null)
@@ -242,14 +247,14 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
         installToast.show('failure', t('storeDownloadFailedReason', { name: item.name, reason: t('hubNameConflict') }))
         return
       }
-      setConfirm({ item, conflict: 'replace-user', reason: status.reason, local: status.local, modified: status.modified })
+      setConfirm({ item, conflict: 'replace-user', reason: status.reason, local: status.local, modified: status.modified, ...(snapshot ? { snapshot } : {}) })
       return
     }
     if (status.modified) {
-      setConfirm({ item, conflict: 'replace-user', reason: 'modified', ...(status.local ? { local: status.local } : {}), modified: true })
+      setConfirm({ item, conflict: 'replace-user', reason: 'modified', ...(status.local ? { local: status.local } : {}), modified: true, ...(snapshot ? { snapshot } : {}) })
       return
     }
-    setConfirm({ item, conflict: 'replace-owned', ...(status.local ? { local: status.local } : {}), modified: false })
+    setConfirm({ item, conflict: 'replace-owned', ...(status.local ? { local: status.local } : {}), modified: false, ...(snapshot ? { snapshot } : {}) })
   }
   const failure = visibleFailure(failed)
   const toastNode = <FloatingToast toast={installToast.toast} anchor={anchorRef} closeLabel={t('storeToastClose')} cancelLabel={t('storeCancelDownload')} onCancel={cancelInstall} onClose={installToast.clear} />
@@ -267,7 +272,7 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
     footer={<>
       {showOpenFolder && <Button variant="outline" disabled={installing} onClick={() => { void actions.openSkillDirectory(skillDirectoryOf(confirm.local!.path!)) }}><ToolboxIcon name="folder" size={14} />{t('openSkillDirectory')}</Button>}
       <Button variant="outline" data-modal-autofocus disabled={installing} onClick={() => setConfirm(null)}>{t('cancel')}</Button>
-      <Button variant="primary" className={confirm.conflict === 'replace-user' && confirm.modified ? 'tp-dialog-danger' : undefined} disabled={!canInstall} onClick={() => install(confirm.item, confirm.conflict)}>{t(confirm.conflict === 'replace-user' ? 'storeReplaceLocal' : 'update')}</Button>
+      <Button variant="primary" className={confirm.conflict === 'replace-user' && confirm.modified ? 'tp-dialog-danger' : undefined} disabled={!canInstall} onClick={() => install(confirm.item, confirm.conflict, confirm.snapshot)}>{t(confirm.conflict === 'replace-user' ? 'storeReplaceLocal' : 'update')}</Button>
     </>}>
     {showHighRiskWarning && <p className="tp-store-replace-warning" role="alert">{t('storeReplaceModifiedWarning')}</p>}
   </Modal>

@@ -16,7 +16,7 @@ export const installSchema = z.object({
   source: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('bundled'), resourceId: z.string().min(1) }).strict(),
     z.object({ kind: z.literal('local'), importId: z.string().min(1) }).strict(),
-    z.object({ kind: z.literal('tpcoworkhub'), skillId: z.string().min(1), versionId: z.string().min(1), fingerprint: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+    z.object({ kind: z.literal('tpcoworkhub'), skillId: z.string().min(1), versionId: z.string().min(1).optional(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict(),
   ]), scope: z.discriminatedUnion('kind', [z.object({ kind: z.literal('user') }).strict(), z.object({ kind: z.literal('project'), sessionId: z.string() }).strict()]),
   conflict: z.enum(['reject', 'replace-owned', 'replace-user']),
 }).strict()
