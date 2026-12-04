@@ -178,4 +178,24 @@ describe('composer capability chips', () => {
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
   })
+
+  it('shows loading status instead of invalidSelection alert while cold-start MCP catalog is incomplete', () => {
+    const b = mount()
+    b.choice.draft.mcpIds = ['juyuan-ds-mcp']
+    b.choice.draft.expectedRevision = 1
+    b.choice.catalog!.revision = 2
+    b.choice.catalog!.mcp.complete = false
+    b.choice.catalog!.mcp.items = []
+    b.view.rerender(React.createElement(ChoiceDock, b.props))
+    expect(screen.getByRole('status').textContent).toBe(t('loading'))
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    // Once gateway MCP loads and catalog is complete, no alert or loading status remains.
+    b.choice.catalog!.mcp.complete = true
+    b.choice.catalog!.mcp.items = [{ ...catalog().mcp.items[0]!, id: 'juyuan-ds-mcp', managed: true }]
+    b.choice.draft.expectedRevision = 2
+    b.view.rerender(React.createElement(ChoiceDock, b.props))
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 })

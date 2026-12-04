@@ -10,7 +10,9 @@ export function ChoiceDock(props: ChoiceDockProps) {
   if (!choice) return null
   if (!hasSelection(choice.draft)) return null
   if (choice.phase === 'submitting') return <span className="tp-toolbox-selection-status" role="status">{props.t('submitting')}</span>
-  if (!choice.catalog && !choice.unavailable) return <span className="tp-toolbox-selection-status" role="status">{props.t('loading')}</span>
+  if (!choice.unavailable && (!choice.catalog || !choice.catalog.mcp.complete)) {
+    return <span className="tp-toolbox-selection-status" role="status">{props.t('loading')}</span>
+  }
   const issues = selectionIssues(choice)
   if (choice.phase === 'draft' && issues.length > 0) return <p className="tp-toolbox-selection-error" role="alert">{props.t(issues.length === 1 && issues[0] === 'stale' ? 'stale' : 'invalidSelection')}</p>
   return null

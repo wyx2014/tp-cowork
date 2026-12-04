@@ -11,7 +11,7 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '../../host.ts'
 import type { FirstSubmissionRequest, SelectionCatalog, TaskContext, TaskSubmissionApi, TeamsApi } from '../../contracts/index.ts'
 import type { TaskMcpLease } from '../mcp/index.ts'
-import { pinTaskContext, taskStatus } from '../../task-context.ts'
+import { matchesMcpPin, pinTaskContext, taskStatus } from '../../task-context.ts'
 import { managementContribution } from '../../client/remote.ts'
 import { contextRecord, selectionRecord, admissionSchema } from '../../../../tpcowork-experts/src/schema.ts'
 import { readContext, readSelection, readRun } from '../../../../tpcowork-experts/src/host.ts'
@@ -183,7 +183,7 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
         : item),
     }
     const mcpChoices = normalizedMcp.items.map(item => ({
-      id: item.id, label: item.label, origin: item.origin, configRevision: item.configRevision,
+      id: item.id, label: item.label, origin: item.origin, managed: item.managed, configRevision: item.configRevision,
       installed: item.installed, enabled: item.enabled, credentials: item.credentials,
       readiness: { state: item.readiness.state, reasons: item.readiness.reasons },
     }))
@@ -232,7 +232,7 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
     }
     for (const pin of context.mcp) {
       const item = inventory.mcp.items.find(item => item.id === pin.id)
-      if (!inventory.mcp.complete || !item?.installed || !item.enabled || item.readiness.state !== 'ready' || item.configRevision !== pin.configRevision) throw new Error('toolbox/pinned-mcp-changed')
+      if (!inventory.mcp.complete || !item?.installed || !item.enabled || item.readiness.state !== 'ready' || !matchesMcpPin(item, pin)) throw new Error('toolbox/pinned-mcp-changed')
     }
     if (context.team && !inventory.teams.items.some(item => item.id === context.team?.id && item.version === context.team.version && item.workflowId === context.team.workflowId && item.enabled && item.readiness.state === 'ready')) throw new Error('toolbox/pinned-team-changed')
   }

@@ -280,6 +280,7 @@ export function applySkillsModule(ctx: Context, config: Config): void {
   ctx.inject(['tools', 'credentials'], async inner => {
     await initializeImageExtractCredential(inner.credentials, config.visionKeyRef, await loadImageExtractDeployment())
     applyNativeTools(inner, config)
+    service?.changed()
   })
 }
 export const apply = applySkillsModule

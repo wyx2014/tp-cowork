@@ -1,4 +1,5 @@
 /** MCP configuration is a DSH profile setting; tools, resources and prompts belong to a task's Agent scope. */
+import { createHash } from 'node:crypto'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -10,6 +11,7 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '../../host.ts'
 import type { Catalog, McpApi, McpDefinition, McpItem, McpEditorEntry, TaskContext } from '../../contracts/index.ts'
+import { GATEWAY_CONFIG_REVISION_BASE, matchesMcpPin } from '../../task-context.ts'
 import { connect, DEFAULT_PROBE_FAILURE, McpConnectError, type McpFailureReason } from './connection.ts'
 import type { GatewayMcpConnection } from './gateway.ts'
 import { parseDefinition, editorEntrySchema, importRequestSchema, idSchema } from './schema.ts'
@@ -51,11 +53,26 @@ export interface TaskMcpLease {
   readonly signal: AbortSignal
   close(): Promise<void>
 }
+/**
+ * Derive a deterministic safe-integer configRevision in [2^32, 2^32 + 2^40 - 1]
+ * for a gateway-managed MCP from its stable catalog identity and endpoint.
+ * Volatile login metadata (expiresAt, rotated query/headers, display label, list order)
+ * is excluded so restarts and token refreshes do not falsely invalidate sessions.
+ */
+export function gatewayConfigRevision(id: string, connection: Pick<GatewayMcpConnection, 'name' | 'endpoint'>): number {
+  const digest = createHash('sha256')
+    .update(JSON.stringify({ managed: true, id, name: connection.name, endpoint: connection.endpoint }))
+    .digest('hex')
+  return GATEWAY_CONFIG_REVISION_BASE + Number.parseInt(digest.slice(0, 10), 16)
+}
+
 /** Host-only admission boundary, deliberately absent from Remote. T6 must await it before driving the Agent. */
 export interface McpTaskRuntime {
   openTask(context: TaskContext, agentCtx: Context, signal: AbortSignal): Promise<TaskMcpLease>
   /** Replaces the complete set of gateway-managed servers; an empty set retracts them all. */
   setGatewayMcps?(connections: readonly GatewayMcpConnection[]): void
+  /** Marks whether initial or account-switch gateway MCP discovery is still in flight. */
+  setGatewayLoading?(loading: boolean): void
 }
 declare module '@deepseek-ai/cordis' { interface Context { toolboxMcpRuntime: McpTaskRuntime } }
 
@@ -73,7 +90,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   private readonly sessions = new WeakSet<object>()
   /** Gateway-managed servers by catalog id. */
   private readonly gateway = new Map<string, { connection: GatewayMcpConnection; row: AvailableMcpRecord }>()
-  private gatewayRevision = 0
+  private gatewayLoading = false
   private gatewayExpiry: ReturnType<typeof setTimeout> | undefined
   /** Unshadowed owning plugin context so probe scopes bind to this fiber, not a caller RPC shadow. */
   private readonly ownerCtx: Context
@@ -105,10 +122,16 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     const alias = `${name}_newapi`
     return !localIds.has(alias) && idSchema.safeParse(alias).success ? alias : undefined
   }
-  private sameConnection(a: GatewayMcpConnection, b: GatewayMcpConnection): boolean {
-    return a.name === b.name && a.endpoint === b.endpoint && a.label === b.label && a.expiresAt === b.expiresAt
+  /** Compare transport and credential parameters excluding expiresAt so deadline extensions update in place. */
+  private sameConnectionParams(a: GatewayMcpConnection, b: GatewayMcpConnection): boolean {
+    return a.name === b.name && a.endpoint === b.endpoint && a.label === b.label
       && JSON.stringify(Object.entries(a.query).sort()) === JSON.stringify(Object.entries(b.query).sort())
       && JSON.stringify(Object.entries(a.headers).sort()) === JSON.stringify(Object.entries(b.headers).sort())
+  }
+  setGatewayLoading(loading: boolean): void {
+    if (this.closed || this.gatewayLoading === loading) return
+    this.gatewayLoading = loading
+    this.changed()
   }
   private dropGateway(id: string): void {
     this.gateway.delete(id)
@@ -131,15 +154,18 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     let changed = false
     for (const [id, current] of [...this.gateway]) {
       const replacement = next.get(id)
-      if (replacement && this.sameConnection(current.connection, replacement)) { next.delete(id); continue }
+      if (replacement && this.sameConnectionParams(current.connection, replacement)) {
+        current.connection = replacement
+        next.delete(id)
+        continue
+      }
       this.dropGateway(id)
       changed = true
     }
     for (const [id, connection] of next) {
       const definition = parseDefinition({ id, label: connection.label, origin: 'bundled', enabled: true, credentials: [],
         transport: 'streamable-http', endpoint: connection.endpoint })
-      this.gatewayRevision = Math.max(this.gatewayRevision + 1, this.nextConfigRevision())
-      this.gateway.set(id, { connection, row: { definition, revision: this.gatewayRevision, managed: true } })
+      this.gateway.set(id, { connection, row: { definition, revision: gatewayConfigRevision(id, connection), managed: true } })
       changed = true
     }
     clearTimeout(this.gatewayExpiry)
@@ -182,7 +208,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   async inventory(): Promise<Catalog<McpItem>> {
     const revision = this.revision
     const items = await Promise.all(this.records().map(row => this.item(row)))
-    return { revision, complete: true, items }
+    return { revision, complete: !this.gatewayLoading, items }
   }
   async definition(request: { id: string }): Promise<McpDefinition> { return structuredClone(this.find(request.id).definition) }
   private serialize<T>(work: () => Promise<T>): Promise<T> {
@@ -196,7 +222,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     try {
       await this.ctx.settings.mutate(this.config.settingsEntry, [
         { op: 'set', path: [...this.config.settingsPath, 'servers'], value: rows },
-        { op: 'set', path: [...this.config.settingsPath, 'configRevision'], value: Math.max(this.config.configRevision.get(), ...this.records().map(row => row.revision), ...rows.map(row => row.revision)) },
+        { op: 'set', path: [...this.config.settingsPath, 'configRevision'], value: Math.max(this.config.configRevision.get(), ...this.localRecords().map(row => row.revision), ...rows.map(row => row.revision)) },
         ...(removed ? [{ op: 'set' as const, path: [...this.config.settingsPath, 'removedBundled'], value: removed }] : []),
       ], descriptor.revision)
     } catch { throw new Error('toolbox/mcp-settings-write-failed: 配置已变化或无法保存，请刷新后重试。') }
@@ -215,7 +241,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       {}, managed?.connection)
   }
   private nextConfigRevision(): number {
-    const revision = Math.max(this.config.configRevision.get(), ...this.records().map(row => row.revision)) + 1
+    const revision = Math.max(this.config.configRevision.get(), ...this.localRecords().map(row => row.revision)) + 1
     if (!Number.isSafeInteger(revision)) throw new Error('toolbox/mcp-config-version-exhausted')
     return revision
   }
@@ -401,7 +427,9 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     if (new Set(context.mcp.map(row => row.id)).size !== context.mcp.length) throw new Error('toolbox/mcp-duplicate-selection')
     const rows = context.mcp.map(selection => {
       const row = this.find(selection.id)
-      if (row.revision !== selection.configRevision || !row.definition.enabled) throw new Error('toolbox/mcp-stale-config')
+      if (!row.definition.enabled || !matchesMcpPin({ ...(row.managed ? { managed: true } : {}), configRevision: row.revision }, selection)) {
+        throw new Error('toolbox/mcp-stale-config')
+      }
       return row
     })
     pins.set(context.taskId, pin); this.pinned.set(key, pins); this.sessions.add(key)
@@ -457,6 +485,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   }
   async dispose(): Promise<void> {
     this.closed = true
+    this.gatewayLoading = false
     clearTimeout(this.gatewayExpiry)
     this.gateway.clear()
     await this.reconfigure()

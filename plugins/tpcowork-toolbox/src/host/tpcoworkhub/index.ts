@@ -92,6 +92,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private loginChannel: TpcoworkHubLoginChannel = 'internal'
   private activeSessionEndpoint: string | undefined
   private gatewayMcps: readonly GatewayMcpConnection[] = []
+  private gatewayLoading = false
   private resetGatewaySession: (() => void) | undefined
   private readonly clientMetadata: ClientMetadata
   private readonly presence: PresenceController
@@ -166,7 +167,14 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       const timer = setInterval(check, 60_000)
       return () => { clearInterval(timer) }
     })
-    ctx.inject(['toolboxMcpRuntime'], scope => { scope.toolboxMcpRuntime.setGatewayMcps?.(this.gatewayMcps) })
+    ctx.inject(['toolboxMcpRuntime'], scope => {
+      scope.toolboxMcpRuntime.setGatewayMcps?.(this.gatewayMcps)
+      scope.toolboxMcpRuntime.setGatewayLoading?.(this.gatewayLoading)
+      scope.effect(() => () => {
+        scope.toolboxMcpRuntime.setGatewayMcps?.([])
+        scope.toolboxMcpRuntime.setGatewayLoading?.(false)
+      })
+    })
     // The Hub session stays owned by this module; the personal gateway key is used only in Host services.
     ctx.inject(['tpcoworkGateway'], scope => {
       let revision = 0
@@ -186,6 +194,10 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         if (!configuredSessionId) {
           fallbackRevision = null
           scope.tpcoworkGateway.clear('loading')
+          this.setGatewayLoading(true)
+        }
+        const finishGatewayLoading = () => {
+          if (current === revision) this.setGatewayLoading(false)
         }
         const promise = this.run(AbortSignal.any([loading.signal, AbortSignal.timeout(15_000)]), async active => {
           const allowed = this.allowedEndpoints()
@@ -195,8 +207,9 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           if (!record || !allowed.has(record.endpoint) || !record.token || record.expired || !record.user) {
             configuredSessionId = undefined
             fallbackRevision = null
-            scope.tpcoworkGateway.clear(record?.expired ? 'expired' : 'signed_out')
             this.setGatewayMcps([])
+            finishGatewayLoading()
+            scope.tpcoworkGateway.clear(record?.expired ? 'expired' : 'signed_out')
             return
           }
           const sessionId = `${record.endpoint}\0${record.user.id}\0${record.token}`
@@ -205,6 +218,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             fallbackRevision = null
             scope.tpcoworkGateway.clear('loading')
             this.setGatewayMcps([])
+            this.setGatewayLoading(true)
           }
           const config = await this.request('/tpcoworkapi/client-config', { method: 'GET' }, active, await this.token(), false, record.endpoint)
           active.throwIfAborted()
@@ -225,6 +239,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           fallbackRevision = typeof fallback === 'string' ? fallback : null
           if (fallbackRevision !== null) {
             this.setGatewayMcps([])
+            finishGatewayLoading()
             return
           }
           const connection = scope.tpcoworkGateway.modelConnection()
@@ -241,22 +256,29 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               this.setGatewayMcps([])
               scope.logger.warn('Personal gateway MCP catalog is unavailable.')
             }
+          } finally {
+            finishGatewayLoading()
           }
         }).catch(error => {
           if (current !== revision) return
           const authLost = error instanceof TpcoworkHubError && ['tpcoworkhub/session-expired', 'tpcoworkhub/login-required', 'tpcoworkhub/not-configured', 'tpcoworkhub/protocol'].includes(error.code)
           if (configuredSessionId && !authLost && scope.tpcoworkGateway.status !== 'signed_out' && scope.tpcoworkGateway.status !== 'expired') {
             nextFullRefresh = Date.now() + FALLBACK_CHECK_MS
+            finishGatewayLoading()
             scope.logger.warn('Personal model configuration refresh failed; keeping active configuration.')
             return
           }
           configuredSessionId = undefined
           fallbackRevision = null
           const expired = error instanceof TpcoworkHubError && error.code === 'tpcoworkhub/session-expired'
-          scope.tpcoworkGateway.clear(expired ? 'expired' : 'unavailable')
           this.setGatewayMcps([])
+          finishGatewayLoading()
+          scope.tpcoworkGateway.clear(expired ? 'expired' : 'unavailable')
           scope.logger.warn('Personal model configuration is unavailable; sign in or check the Hub configuration.')
-        }).finally(() => { if (inFlight?.controller === loading) inFlight = undefined })
+        }).finally(() => {
+          if (inFlight?.controller === loading) inFlight = undefined
+          finishGatewayLoading()
+        })
         inFlight = { controller: loading, promise }
         return promise
       }
@@ -309,6 +331,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           checkController = undefined
           clearInterval(timer)
           this.setGatewayMcps([])
+          this.setGatewayLoading(false)
           scope.tpcoworkGateway.clear()
         }
       })
@@ -351,6 +374,11 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private setGatewayMcps(connections: readonly GatewayMcpConnection[]): void {
     this.gatewayMcps = connections
     this.ctx.get('toolboxMcpRuntime')?.setGatewayMcps?.(connections)
+  }
+  private setGatewayLoading(loading: boolean): void {
+    if (this.gatewayLoading === loading) return
+    this.gatewayLoading = loading
+    this.ctx.get('toolboxMcpRuntime')?.setGatewayLoading?.(loading)
   }
   /** The relay allowlist: configured internal APIs, and the Hub itself as `hub` when it is configured. */
   private relayApis(): Map<string, string> {

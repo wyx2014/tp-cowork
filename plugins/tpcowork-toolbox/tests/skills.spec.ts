@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { skillsFixture } from './skills-fixture.ts'
 import { ToolboxSkills } from '../src/host/skills/index.ts'
 import { ownerPeer } from '../../../../deepseek-harness/packages/api/gateway/tests/peer.ts'
@@ -71,5 +73,25 @@ describe('skills profile lifecycle through real Loader and Gateway', () => {
     expect(await ctx.skills.get('create-skill')).toBeUndefined()
     expect(await ctx.skills.get('skill-creator')).toMatchObject({ name: 'skill-creator', resourceBase: { kind: 'directory' } })
     expect(ctx.get('toolboxSkills')).toBeInstanceOf(ToolboxSkills)
+  })
+
+  it('emits toolbox/changed after applyNativeTools mounts asynchronously', async () => {
+    const { ctx } = await skillsFixture()
+    const notices: Array<{ domain: string; revision: number }> = []
+    ctx.on('toolbox/changed', event => { notices.push(event) })
+    const before = (await ctx.toolboxSkills.inventory({})).revision
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin({
+      apply(inner) {
+        inner.provide('credentials', {
+          describe: async () => ({ configured: true, writable: false }),
+          resolve: async () => ({ value: 'existing-key', source: 'test' }),
+          set: async () => {},
+          unset: async () => {},
+        } as never)
+      },
+    })
+    await vi.waitFor(() => expect(notices.some(event => event.domain === 'skills' && event.revision > before)).toBe(true))
   })
 })

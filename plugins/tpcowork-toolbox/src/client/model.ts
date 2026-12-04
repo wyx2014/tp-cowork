@@ -3,6 +3,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionPromptRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { Catalog, Change, McpItem, SelectionCatalog, SelectionDraft, SkillItem, TaskContext, TeamItem, ToolboxDescription } from '../contracts/index.ts'
+import { matchesMcpPin } from '../task-context.ts'
 import type { SkillsClientApi } from './remote.ts'
 import { unwrap } from './remote.ts'
 import { visibleMcp } from './visibility.ts'
@@ -80,8 +81,8 @@ export class ToolboxModel {
   private readonly choiceGeneration = new Map<string, number>()
   private readonly choiceReads = new Map<string, Promise<void>>()
   private readonly confirmingChoices = new Set<string>()
-  /** Identity of the capabilities last selected or admitted, independent of catalog counters. */
-  private readonly choiceSignatures = new Map<string, string>()
+  /** Capabilities last selected or admitted, independent of catalog counters. */
+  private readonly choicePins = new Map<string, CapabilityPins>()
   private disposed = false
   constructor(readonly remote: Remote) {}
 
@@ -133,7 +134,10 @@ export class ToolboxModel {
 
   private async refreshChoices(): Promise<void> {
     await Promise.all(Object.entries(this.state.getSnapshot().choices)
-      .filter(([, choice]) => choice.phase === 'draft' && hasSelection(choice.draft))
+      .filter(([, choice]) => choice.phase !== 'submitting' && (
+        hasSelection(choice.draft)
+        || (choice.catalog !== null && !isCatalogComplete(choice.catalog))
+      ))
       .map(([id]) => this.loadChoice(id)))
   }
 
@@ -226,7 +230,8 @@ export class ToolboxModel {
       if (this.choiceGeneration.get(sessionId) !== generation || this.disposed) return
       this.state.update(s => {
         const choice = s.choices[sessionId]!
-        const first = choice.catalog === null
+        const previousCatalog = choice.catalog
+        const first = previousCatalog === null
         const submitting = choice.phase === 'submitting'
         const changed = context !== null && choice.context?.taskId !== context.taskId
         choice.catalog = catalog; choice.unavailable = false
@@ -234,17 +239,27 @@ export class ToolboxModel {
           choice.context = context
           if (context.team || first || changed) {
             choice.draft = fromContext(context)
-            this.choiceSignatures.set(sessionId, capabilitySignature(context))
+            this.choicePins.set(sessionId, pinsFromContext(context))
           }
           if (!submitting) choice.phase = context.team ? 'fixed' : 'draft'
         }
         const confirming = this.confirmingChoices.has(sessionId)
-        const signature = selectionSignature(choice.draft, catalog)
-        if ((!context && first) || confirming) this.rememberSelection(sessionId, signature)
+        const firstComplete = !context && !this.choicePins.has(sessionId) && !isCatalogComplete(previousCatalog) && isCatalogComplete(catalog)
+        const currentPins = selectionPins(choice.draft, catalog)
+        const savedPins = this.choicePins.get(sessionId)
+        const matched = savedPins !== undefined && pinsMatchCatalog(savedPins, choice.draft, catalog)
+        if (firstComplete || confirming) {
+          this.rememberSelection(sessionId, currentPins, choice.context !== null)
+        } else if (matched && currentPins !== null) {
+          // Upgrade matched legacy gateway pins (< 2^32) in memory to the current deterministic pin
+          // so a subsequent genuine endpoint change in the same session still requires review.
+          this.choicePins.set(sessionId, currentPins)
+        }
         // A restored context has a historical counter. Revalidate its actual pins instead;
         // unrelated catalog changes and Host restarts do not change selected capabilities.
-        if ((!context && first) || !hasSelection(choice.draft) || confirming
-          || (signature !== null && signature === this.choiceSignatures.get(sessionId))) choice.draft.expectedRevision = catalog.revision
+        if ((!context && first) || firstComplete || !hasSelection(choice.draft) || confirming || matched) {
+          choice.draft.expectedRevision = catalog.revision
+        }
         this.confirmingChoices.delete(sessionId)
       })
     } catch (error) {
@@ -258,12 +273,12 @@ export class ToolboxModel {
   choose(sessionId: string, update: Partial<Pick<SelectionDraft, 'team' | 'skillIds' | 'mcpIds'>>): void {
     this.state.update(s => {
       const choice = s.choices[sessionId]
-      if (!choice?.catalog || choice.phase !== 'draft' || choice.unavailable) return
+      if (!choice?.catalog || !isCatalogComplete(choice.catalog) || choice.phase !== 'draft' || choice.unavailable) return
       const draft = { ...choice.draft, ...update, expectedRevision: choice.catalog.revision }
       // Restoring identical editor references does not confirm changed skill content.
       if (sameSelection(choice.draft, draft)) return
       choice.draft = draft
-      this.rememberSelection(sessionId, selectionSignature(choice.draft, choice.catalog))
+      this.rememberSelection(sessionId, selectionPins(choice.draft, choice.catalog), choice.context !== null)
     })
   }
 
@@ -278,7 +293,7 @@ export class ToolboxModel {
       choice.draft.team = { id: team.id, version: team.version, workflowId: team.workflowId }
       choice.draft.skillIds = [...team.requiredSkillIds]
       choice.draft.mcpIds = mcpIds
-      this.rememberSelection(sessionId, choice.catalog ? selectionSignature(choice.draft, choice.catalog) : null)
+      this.rememberSelection(sessionId, choice.catalog ? selectionPins(choice.draft, choice.catalog) : null, choice.context !== null)
     })
   }
 
@@ -293,9 +308,13 @@ export class ToolboxModel {
       if (!this.disposed) this.state.update(s => {
         const current = s.choices[message.sessionId]!
         current.phase = result.context.team ? 'fixed' : 'draft'; current.context = result.context; current.draft = fromContext(result.context)
-        const signature = capabilitySignature(result.context)
-        this.choiceSignatures.set(message.sessionId, signature)
-        if (current.catalog && selectionSignature(current.draft, current.catalog) === signature) current.draft.expectedRevision = current.catalog.revision
+        const pins = pinsFromContext(result.context)
+        this.choicePins.set(message.sessionId, pins)
+        if (current.catalog && pinsMatchCatalog(pins, current.draft, current.catalog)) {
+          current.draft.expectedRevision = current.catalog.revision
+          const upgraded = selectionPins(current.draft, current.catalog)
+          if (upgraded) this.choicePins.set(message.sessionId, upgraded)
+        }
       })
       return { accepted: true }
     } catch (error) {
@@ -307,12 +326,12 @@ export class ToolboxModel {
     }
   }
 
-  private rememberSelection(sessionId: string, signature: string | null): void {
-    if (signature === null) this.choiceSignatures.delete(sessionId)
-    else this.choiceSignatures.set(sessionId, signature)
+  private rememberSelection(sessionId: string, pins: CapabilityPins | null, preserveExisting = false): void {
+    if (pins !== null) this.choicePins.set(sessionId, pins)
+    else if (!preserveExisting) this.choicePins.delete(sessionId)
   }
 
-  dispose(): void { this.disposed = true; this.generation++; this.refreshAgain.clear(); this.choiceGeneration.clear(); this.choiceReads.clear(); this.confirmingChoices.clear(); this.choiceSignatures.clear() }
+  dispose(): void { this.disposed = true; this.generation++; this.refreshAgain.clear(); this.choiceGeneration.clear(); this.choiceReads.clear(); this.confirmingChoices.clear(); this.choicePins.clear() }
 }
 
 function fromContext(context: TaskContext): SelectionDraft {
@@ -353,19 +372,51 @@ function capabilityIssues(draft: SelectionDraft, catalog: SelectionCatalog): str
   return issues
 }
 
-function capabilitySignature(pins: Pick<TaskContext, 'team' | 'skills' | 'mcp'>): string {
-  return JSON.stringify([
-    pins.team ? [pins.team.id, pins.team.version, pins.team.workflowId] : null,
-    pins.skills.map(item => [item.id, item.version, item.fingerprint]),
-    pins.mcp.map(item => [item.id, item.configRevision]),
-  ])
+type CapabilityPins = Pick<TaskContext, 'team' | 'skills' | 'mcp'>
+
+function isCatalogComplete(catalog: SelectionCatalog | null): catalog is SelectionCatalog {
+  return catalog !== null && catalog.skills.complete && catalog.mcp.complete && catalog.teams.complete
 }
 
-function selectionSignature(draft: SelectionDraft, catalog: SelectionCatalog): string | null {
-  if ([catalog.skills, catalog.mcp, catalog.teams].some(value => !value.complete) || capabilityIssues(draft, catalog).length) return null
-  return capabilitySignature({
-    team: draft.team,
-    skills: draft.skillIds.map(id => catalog.skills.items.find(item => item.id === id)!),
-    mcp: draft.mcpIds.map(id => catalog.mcp.items.find(item => item.id === id)!),
-  })
+function pinsFromContext(context: TaskContext): CapabilityPins {
+  return {
+    team: context.team ? { ...context.team } : null,
+    skills: context.skills.map(item => ({ id: item.id, version: item.version, fingerprint: item.fingerprint })),
+    mcp: context.mcp.map(item => ({ id: item.id, configRevision: item.configRevision })),
+  }
+}
+
+function selectionPins(draft: SelectionDraft, catalog: SelectionCatalog): CapabilityPins | null {
+  if (!isCatalogComplete(catalog) || capabilityIssues(draft, catalog).length) return null
+  return {
+    team: draft.team ? { ...draft.team } : null,
+    skills: draft.skillIds.map(id => {
+      const item = catalog.skills.items.find(row => row.id === id)!
+      return { id: item.id, version: item.version, fingerprint: item.fingerprint }
+    }),
+    mcp: draft.mcpIds.map(id => {
+      const item = catalog.mcp.items.find(row => row.id === id)!
+      return { id: item.id, configRevision: item.configRevision }
+    }),
+  }
+}
+
+function pinsMatchCatalog(saved: CapabilityPins, draft: SelectionDraft, catalog: SelectionCatalog): boolean {
+  if (!isCatalogComplete(catalog) || capabilityIssues(draft, catalog).length) return false
+  if (saved.team?.id !== draft.team?.id || saved.team?.version !== draft.team?.version || saved.team?.workflowId !== draft.team?.workflowId) return false
+  if (saved.skills.length !== draft.skillIds.length) return false
+  for (let index = 0; index < saved.skills.length; index++) {
+    const pin = saved.skills[index]!
+    if (pin.id !== draft.skillIds[index]) return false
+    const item = catalog.skills.items.find(row => row.id === pin.id)
+    if (!item || item.version !== pin.version || item.fingerprint !== pin.fingerprint) return false
+  }
+  if (saved.mcp.length !== draft.mcpIds.length) return false
+  for (let index = 0; index < saved.mcp.length; index++) {
+    const pin = saved.mcp[index]!
+    if (pin.id !== draft.mcpIds[index]) return false
+    const item = catalog.mcp.items.find(row => row.id === pin.id)
+    if (!item || !matchesMcpPin(item, pin)) return false
+  }
+  return true
 }
