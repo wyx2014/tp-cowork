@@ -81,7 +81,7 @@ export const ANIMATION_EXT = '.webm';
 export const BUILTIN_WEBM_DIRECTORY = 'webm';
 
 /** 素材重新编码后，浏览器和桌面 Helper 都需刷新已有缓存。 */
-export const BUILTIN_WEBM_ASSET_VERSION = 'webm-alpha-4';
+export const BUILTIN_WEBM_ASSET_VERSION = 'webm-alpha-5';
 
 /** 通知图标替换后刷新浏览器缓存（/pic 路由按 pathname 寻址，忽略查询串）。 */
 export const BUILTIN_NOTIFY_ICON_VERSION = 'robot-1';
