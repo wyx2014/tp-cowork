@@ -40,7 +40,7 @@ import * as Experts from '../src/host.ts'
 import * as Teams from '../../tpcowork-toolbox/src/host/teams/index.ts'
 import type { SessionPromptRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 
-export async function fixture(options: { gap?: string; fail?: string; hang?: boolean; hangLead?: boolean; allFail?: boolean; mcp?: boolean; skill?: boolean; noDelivery?: boolean; noPlan?: boolean; failFirstReview?: boolean; patchInPlace?: boolean; preflightExtraSteps?: number; preflightCompany?: string; root?: string } = {}) {
+export async function fixture(options: { gap?: string; fail?: string; hang?: boolean; hangLead?: boolean; allFail?: boolean; mcp?: boolean; skill?: boolean; noDelivery?: boolean; noPlan?: boolean; failFirstReview?: boolean; patchInPlace?: boolean; preflightExtraSteps?: number; preflightCompany?: string; synthesisNarrateBeforeWrite?: boolean; synthesisForgetStructuredOutput?: boolean; synthesisNeverWrites?: boolean; root?: string } = {}) {
   const root = options.root ?? await mkdtemp(join(tmpdir(), 'experts-e2e-'))
   const cwd = join(root, 'workspace')
   await mkdir(cwd, { recursive: true })
@@ -150,6 +150,7 @@ export async function fixture(options: { gap?: string; fail?: string; hang?: boo
     const calls = current.filter(message => message.role === 'tool').length
     const isLead = messages.includes('团队研究状态：')
     if (isLead) {
+      if (messages.includes('团队未完成研究')) return textResponse('团队研究未能完成，已向用户说明失败原因及已完成底稿，未自行重写报告。')
       if (options.noDelivery) return textResponse('回合结束，没有交付文件。')
       if (calls === 0) {
         const presentList = /调用 present 一次交付这两份文件：(\[[^\]]+\])/.exec(messages)
@@ -235,8 +236,31 @@ export async function fixture(options: { gap?: string; fail?: string; hang?: boo
     }
     if (isStructuredSynthesis) {
       const mdPath = /【目标单一真源 Markdown 文件路径】\\n(reports\/experts\/[^"\\\s]+)/.exec(messages)?.[1]
+      if (options.synthesisNeverWrites) {
+        if (!messages.includes('【补写指令') && calls === 0 && mdPath) {
+          return toolCallResponse('structured-cheat-' + ++serial, 'structured_output', {
+            reportWritten: true,
+            reportMdPath: mdPath,
+            summary: '假装已写盘，用于验证磁盘硬门禁。',
+          })
+        }
+        return textResponse('仍未写入主报告，结束。')
+      }
+      if (options.synthesisNarrateBeforeWrite && !messages.includes('【强制落盘提醒') && calls === 0) {
+        return textResponse('4 份专家底稿已读取完毕。我先完成跨维度交叉质证，再一次性写出综合报告。现在开始撰写综合报告并执行自检。')
+      }
       if (calls === 0 && mdPath) {
         return toolCallResponse('write-' + ++serial, 'write', { file_path: mdPath, content: sampleReportMd() })
+      }
+      if (options.synthesisForgetStructuredOutput && calls === 1 && !messages.includes('【强制提交提醒')) {
+        return textResponse('8 章节单一真源 Markdown 报告已写入磁盘并完成自检。')
+      }
+      if (calls === 1 && mdPath) {
+        return toolCallResponse('structured-' + ++serial, 'structured_output', {
+          reportWritten: true,
+          reportMdPath: mdPath,
+          summary: '综合研判已完成，8 章节单一真源 Markdown 报告已落盘。',
+        })
       }
       return textResponse('单一真源 Markdown 报告已写入。')
     }

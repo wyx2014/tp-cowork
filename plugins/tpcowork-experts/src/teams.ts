@@ -137,6 +137,18 @@ export const PREFLIGHT_SCHEMA: ObjectJsonSchema = {
   },
 }
 
+/** Structured output schema for synthesis so PTC can deterministically gate review on disk persistence. */
+export const SYNTHESIS_SCHEMA: ObjectJsonSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['reportWritten', 'reportMdPath', 'summary'],
+  properties: {
+    reportWritten: { type: 'boolean', description: '是否已通过 write 工具将完整 8 章节单一真源 Markdown 报告成功写入目标路径（未写盘禁止填 true）' },
+    reportMdPath: { type: 'string', description: '已写入的目标单一真源 Markdown 相对路径' },
+    summary: { type: 'string', description: '简明综合结论摘要（含一句话结论、综合评分与关键数据缺口，2-5 句）' },
+  },
+}
+
 /** Structured output schema for the independent audit & 15% sampling review gate. */
 export const REVIEW_SCHEMA: ObjectJsonSchema = {
   type: 'object',
@@ -355,55 +367,65 @@ const synthesisVars = {
   market: safePreflight.market,
   infoRichness: safePreflight.infoRichness,
 };
-const synthesisPrompt = [
+const buildSynthesisPrompt = (isRetry) => [
   fill(prompts.common, synthesisVars),
   runtimeBlock,
   preflightBlock,
   fill(prompts.synthesis || '', synthesisVars),
+  ...(isRetry ? ['【补写指令（硬性要求）】上一轮综合未能将主报告落盘至 ' + reportMdPath + '。请一次性并发 read 全部 4 份专家底稿，紧接着直接调用 write 将完整 8 章节 Markdown 报告写入 ' + reportMdPath + '，落盘后再调用 structured_output（reportWritten: true）。严禁仅输出过程说明而不调 write！'] : []),
   '【用户研究任务】\\n' + args.prompt,
   '【4 位专家完整底稿清单（请一次性并发使用 read 工具读取全文后再综合）】\\n' + memberManifest,
-  '【目标单一真源 Markdown 文件路径】\\n' + reportMdPath + '\\n（无需手写 HTML；审阅与确定性校验通过后，系统将基于此 Markdown 确定性渲染静态出版级 HTML。）',
+  '【目标单一真源 Markdown 文件路径】\\n' + reportMdPath + '\\n（无需手写 HTML；审阅与确定性校验通过后，系统将基于此 Markdown 确定性渲染静态出版级 HTML。写盘完成后必须调用 structured_output 提交结果。）',
 ].join('\\n\\n---\\n\\n');
-const synthesis = await agent(synthesisPrompt, { label: ${synthesisLabel}, phase: 'synthesis' });
+let synthesis = await agent(buildSynthesisPrompt(false), { label: ${synthesisLabel}, phase: 'synthesis', schema: args.schemas.synthesis });
+if (!synthesis || typeof synthesis !== 'object' || !synthesis.reportWritten) {
+  synthesis = await agent(buildSynthesisPrompt(true), { label: ${synthesisLabel}, phase: 'synthesis', schema: args.schemas.synthesis });
+}
 
-phase('review');
-const reviewVars = { ...synthesisVars, reviewPath };
-const buildReviewPrompt = (round) => [
-  fill(prompts.common, reviewVars),
-  runtimeBlock,
-  preflightBlock,
-  fill(prompts.review || '', reviewVars),
-  '【审阅模式】' + (${maxRevisions} === 0
-    ? '单阶段审阅与原地定点修正（Review-and-Patch-in-Place）：抽检并校验主报告；仅在发现实质硬错时用单次批量补丁原地修正主报告，严禁修改 4 份专家底稿；完成后写入精炼 review.md 并返回 structured_output。'
-    : ('第 ' + round + ' 轮' + (round > 1 ? '（定向修订后复审，重点复核此前阻塞项是否已全部修正且未引入新错误）' : ''))),
-  '【用户研究任务】\\n' + args.prompt,
-  '【待审阅主报告路径】' + reportMdPath,
-  '【审阅报告写入路径】' + reviewPath,
-  '【4 位专家底稿索引（仅在主报告出现数据冲突或疑似失真时按需读取对应单份，严禁无条件全量重读）】\\n' + memberManifest,
-  '【综合阶段返回摘要】\\n' + (typeof synthesis === 'string' ? synthesis.slice(0, 1500) : String(synthesis)),
-].join('\\n\\n---\\n\\n');
-
-let review = await agent(buildReviewPrompt(1), { label: ${reviewLabel}, phase: 'review', schema: args.schemas.review });
+let review = null;
 let revisionCount = 0;
 let revision = null;
-
-if (review && typeof review === 'object' && review.verdict === 'FAIL' && ${maxRevisions} > 0) {
-  revisionCount = 1;
-  const issuesList = Array.isArray(review.blockingIssues) && review.blockingIssues.length
-    ? review.blockingIssues.map((item, idx) => (idx + 1) + '. ' + item).join('\\n')
-    : '请按 review.md 中的全部审阅意见逐项修正。';
-  const revisionPrompt = [
+if (synthesis && typeof synthesis === 'object' && synthesis.reportWritten) {
+  phase('review');
+  const reviewVars = { ...synthesisVars, reviewPath };
+  const synthesisSummaryText = typeof synthesis.summary === 'string' && synthesis.summary.trim()
+    ? synthesis.summary.slice(0, 1500)
+    : JSON.stringify(synthesis).slice(0, 1500);
+  const buildReviewPrompt = (round) => [
     fill(prompts.common, reviewVars),
     runtimeBlock,
     preflightBlock,
-    fill(prompts.revision || '', reviewVars),
+    fill(prompts.review || '', reviewVars),
+    '【审阅模式】' + (${maxRevisions} === 0
+      ? '单阶段审阅与原地定点修正（Review-and-Patch-in-Place）：抽检并校验主报告；仅在发现实质硬错时用单次批量补丁原地修正主报告，严禁修改 4 份专家底稿；完成后写入精炼 review.md 并返回 structured_output。'
+      : ('第 ' + round + ' 轮' + (round > 1 ? '（定向修订后复审，重点复核此前阻塞项是否已全部修正且未引入新错误）' : ''))),
     '【用户研究任务】\\n' + args.prompt,
-    '【待修订主报告路径】' + reportMdPath,
-    '【审阅报告路径】' + reviewPath,
-    '【本次打回阻塞项清单（必须逐条在主报告内一次性批量修复，严禁修改专家底稿）】\\n' + issuesList,
+    '【待审阅主报告路径】' + reportMdPath,
+    '【审阅报告写入路径】' + reviewPath,
+    '【4 位专家底稿索引（仅在主报告出现数据冲突或疑似失真时按需读取对应单份，严禁无条件全量重读）】\\n' + memberManifest,
+    '【综合阶段返回摘要】\\n' + synthesisSummaryText,
   ].join('\\n\\n---\\n\\n');
-  revision = await agent(revisionPrompt, { label: ${revisionLabel}, phase: 'revision' });
-  review = await agent(buildReviewPrompt(2), { label: ${reviewLabel} + '（复审）', phase: 'review', schema: args.schemas.review });
+
+  review = await agent(buildReviewPrompt(1), { label: ${reviewLabel}, phase: 'review', schema: args.schemas.review });
+
+  if (review && typeof review === 'object' && review.verdict === 'FAIL' && ${maxRevisions} > 0) {
+    revisionCount = 1;
+    const issuesList = Array.isArray(review.blockingIssues) && review.blockingIssues.length
+      ? review.blockingIssues.map((item, idx) => (idx + 1) + '. ' + item).join('\\n')
+      : '请按 review.md 中的全部审阅意见逐项修正。';
+    const revisionPrompt = [
+      fill(prompts.common, reviewVars),
+      runtimeBlock,
+      preflightBlock,
+      fill(prompts.revision || '', reviewVars),
+      '【用户研究任务】\\n' + args.prompt,
+      '【待修订主报告路径】' + reportMdPath,
+      '【审阅报告路径】' + reviewPath,
+      '【本次打回阻塞项清单（必须逐条在主报告内一次性批量修复，严禁修改专家底稿）】\\n' + issuesList,
+    ].join('\\n\\n---\\n\\n');
+    revision = await agent(revisionPrompt, { label: ${revisionLabel}, phase: 'revision' });
+    review = await agent(buildReviewPrompt(2), { label: ${reviewLabel} + '（复审）', phase: 'review', schema: args.schemas.review });
+  }
 }
 
 return { preflight: safePreflight, results, synthesis, revision, review, revisionCount, reportBaseName, reportMdPath, reportHtmlPath };`

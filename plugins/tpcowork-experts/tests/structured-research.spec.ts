@@ -174,6 +174,86 @@ describe('structured investment research team v3', () => {
     expect(preflightReqs.some(req => JSON.stringify(req.messages).includes('【步数护栏收尾指令】'))).toBe(true)
   })
 
+  it('recovers in-place via agent/turn-stopping when synthesis emits narration text without writing the report', async () => {
+    const h = await fixture({ synthesisNarrateBeforeWrite: true, preflightCompany: '贵州茅台' })
+    await h.submit('asset-research-team')
+    const settled = await h.wait()
+
+    expect(settled.status, JSON.stringify(settled.run)).toBe('completed')
+    const run = settled.run!
+    const finishedRoles = run.events
+      .filter(event => event.type === 'member_finished')
+      .map(event => event.memberId)
+
+    // Recovered within the exact same synthesis child turn — no second synthesis retry needed
+    expect(finishedRoles.filter(role => role === 'lead-synthesis')).toHaveLength(1)
+    expect(finishedRoles).toContain('lead-review')
+    expect(run.artifacts.some(item => item.kind === 'markdown')).toBe(true)
+    expect(run.artifacts.some(item => item.kind === 'html')).toBe(true)
+
+    const synthesisReqs = h.adapter.requests.filter(req => JSON.stringify(req.messages).includes('【目标单一真源 Markdown 文件路径】'))
+    expect(synthesisReqs.some(req => JSON.stringify(req.messages).includes('【强制落盘提醒（第 1/2 次）】'))).toBe(true)
+  })
+
+  it('recovers in-place via agent/turn-stopping when synthesis writes the report but forgets structured_output', async () => {
+    const h = await fixture({ synthesisForgetStructuredOutput: true, preflightCompany: '五粮液' })
+    await h.submit('asset-research-team')
+    const settled = await h.wait()
+
+    expect(settled.status, JSON.stringify(settled.run)).toBe('completed')
+    const run = settled.run!
+    const finishedRoles = run.events
+      .filter(event => event.type === 'member_finished')
+      .map(event => event.memberId)
+
+    expect(finishedRoles.filter(role => role === 'lead-synthesis')).toHaveLength(1)
+    expect(finishedRoles).toContain('lead-review')
+
+    const synthesisReqs = h.adapter.requests.filter(req => JSON.stringify(req.messages).includes('【目标单一真源 Markdown 文件路径】'))
+    expect(synthesisReqs.some(req => JSON.stringify(req.messages).includes('【强制提交提醒（第 1/2 次）】'))).toBe(true)
+  })
+
+  it('blocks premature structured_output without disk report, skips review completely, fails fast with report_missing, and forbids Lead manual redo', async () => {
+    const h = await fixture({ synthesisNeverWrites: true, preflightCompany: '贵州茅台' })
+    await h.submit('asset-research-team')
+    const settled = await h.wait()
+
+    expect(settled.status).toBe('failed')
+    const run = settled.run!
+    expect(run.code).toBe('report_missing')
+    expect(run.researchDone).toBe(false)
+
+    const finishedRoles = run.events
+      .filter(event => event.type === 'member_finished')
+      .map(event => event.memberId)
+    // Synthesis attempted once + 1 fallback retry; review MUST NEVER be started without a persisted report
+    expect(finishedRoles.filter(role => role === 'lead-synthesis')).toHaveLength(2)
+    expect(finishedRoles).not.toContain('lead-review')
+    expect(finishedRoles).not.toContain('lead-rereview')
+
+    // Verify tools.guard rejected the premature structured_output call before any file was written
+    const synthesisReqs = h.adapter.requests.filter(req => JSON.stringify(req.messages).includes('【目标单一真源 Markdown 文件路径】'))
+    expect(synthesisReqs.some(req => JSON.stringify(req.messages).includes('尚未写入磁盘或内容为空，必须先调用 write 写入完整报告后再调用 structured_output'))).toBe(true)
+    expect(synthesisReqs.some(req => JSON.stringify(req.messages).includes('【补写指令（硬性要求）】'))).toBe(true)
+
+    // Verify native todo plan did NOT falsely mark 综合研究结论 as completed
+    const finalPlan = h.agent.session.snapshotEvents().findLast(event => event.type === 'todo/write')!
+    expect(finalPlan.type).toBe('todo/write')
+    if (finalPlan.type === 'todo/write') {
+      expect(finalPlan.data.todos).toContainEqual({ content: '综合研究结论', status: 'pending' })
+      expect(finalPlan.data.todos).toContainEqual({ content: '独立审阅报告', status: 'pending' })
+      expect(finalPlan.data.todos.every(item => item.status !== 'in_progress')).toBe(true)
+    }
+
+    // Verify Lead received exact failure code, directory, and explicit prohibition against manual redo
+    const leadReq = h.adapter.requests.find(req => JSON.stringify(req.messages).includes('团队研究状态：'))
+    expect(leadReq).toBeDefined()
+    const leadText = JSON.stringify(leadReq!.messages)
+    expect(leadText).toContain('失败原因代码：report_missing')
+    expect(leadText).toContain(run.directory)
+    expect(leadText).toContain('严禁主代理绕过专家团队流程')
+  })
+
   it('runs bundled zero-dependency financial_rigor.py and report_audit.py scripts cleanly with python3', async () => {
     const teams = await loadTeams()
     const stock = teams.find(team => team.id === 'asset-research-team')!

@@ -92,11 +92,14 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
         const task = skillText + '\n' + prompt + (attachments.length ? '\n用户附件（仅通过可用工具读取；不能读取时说明缺口）：\n' + JSON.stringify(attachments) : '')
         const run = await ctx.experts.execute(agent, context, task, signal)
         const final = run.artifacts.filter(item => item.kind !== 'member')
+        const memberArtifacts = run.artifacts.filter(item => item.kind === 'member').map(item => item.path)
         notice += `\n团队研究状态：${taskStatus(run.settlement)}。runId=${run.runId}。`
+          + (run.code ? `失败原因代码：${run.code}。` : '')
           + `\n当前任务清单：${JSON.stringify(agent.session.snapshotEvents().findLast(event => event.type === 'todo/write')?.data)}。沿用这份清单，保留每位专家和未完成项，不另建一份计划。`
           + (run.researchDone ? `\n请审阅真实报告并调用 present 一次交付这两份文件：${JSON.stringify(final.map(item => ({ path: item.path })))}。`
             + '\n然后调用 todo_write 核对完整计划，必须包含名为「交付 Markdown/HTML 报告」的步骤。成功的研究/综合/审阅/文件交付项标记 completed；失败成员项保留 pending 并说明，不能伪造完成。交付步骤实际成功后必须 completed，不得长期 in_progress。'
-            : '\n团队未完成研究。明确说明失败/取消及证据缺口，不得把回合结束描述为任务完成。')
+            : `\n团队未完成研究（run 目录：${run.directory}；已落盘专家底稿：${memberArtifacts.length ? memberArtifacts.join('、') : '无'}）。`
+              + '\n【主代理收尾约束】严禁主代理绕过专家团队流程去全盘搜索文件、重读底稿自行综合撰写 Markdown 主报告或手写 HTML 报告，也不要假装交付或把未完成步骤标为 completed。请立即直接向用户简洁、诚实地说明失败/取消原因、已完成阶段与已落盘底稿路径、未完成环节的缺口，并提示用户可重新发起研究。')
       }
       const decision = await next()
       if (decision.kind !== 'enter' || !notice) return decision

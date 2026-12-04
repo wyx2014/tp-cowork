@@ -137,9 +137,11 @@ export function stepBudgetNotice(phase: string | undefined, step: number): strin
   if (step >= budget.limit) {
     return phase === 'preflight'
       ? `【步数护栏收尾指令】前置定级已达到建议上限（第 ${step}/${budget.limit} 步），请立即停止查询并在本步调用 structured_output 返回定级结果。`
-      : phase === 'review'
-        ? `【步数护栏收尾指令】审阅与原地修订已达到建议上限（第 ${step}/${budget.limit} 步），请立即停止继续查数或逐行微调，完成必要的单次批量补丁（若有）、写入精炼 review.md 并在本步调用 structured_output 返回判决。`
-        : `【步数护栏收尾指令】当前阶段已达到建议上限（第 ${step}/${budget.limit} 步），请立即停止新增检索或重复验证，在本步直接完成目标 Markdown 文件落盘并返回简明摘要。`
+      : phase === 'synthesis'
+        ? `【步数护栏收尾指令】综合研究已达到建议上限（第 ${step}/${budget.limit} 步），请立即确保已调用 write 将完整 8 章节 Markdown 主报告落盘至目标路径，随后在本步直接调用 structured_output 提交结果（严禁未写盘就仅输出纯文字结束）。`
+        : phase === 'review'
+          ? `【步数护栏收尾指令】审阅与原地修订已达到建议上限（第 ${step}/${budget.limit} 步），请立即停止继续查数或逐行微调，完成必要的单次批量补丁（若有）、写入精炼 review.md 并在本步调用 structured_output 返回判决。`
+          : `【步数护栏收尾指令】当前阶段已达到建议上限（第 ${step}/${budget.limit} 步），请立即停止新增检索或重复验证，在本步直接完成目标 Markdown 文件落盘并返回简明摘要。`
   }
   return `【步数护栏提醒】当前阶段已执行至第 ${step}/${budget.limit} 步，请收敛工具调用，避免单步零碎 grep/edit，尽快批量完成落盘与收尾。`
 }
