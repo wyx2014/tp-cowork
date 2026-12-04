@@ -5,6 +5,8 @@ import { managementContribution } from '../../tpcowork-toolbox/src/client/remote
 import { ToolboxService } from '../../tpcowork-toolbox/src/host.ts'
 import { join } from 'node:path'
 import { bundledTeamIds } from '../src/teams.ts'
+import { teamInputRecord } from '../src/team-input.ts'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session'
 import { ownerPeer } from '../../../../deepseek-harness/packages/api/gateway/tests/peer.ts'
 
 it.each(bundledTeamIds)('current Client → codecs → Gateway → native %s preserves pins, uploads and request identity', async teamId => {
@@ -42,9 +44,14 @@ it.each(bundledTeamIds)('current Client → codecs → Gateway → native %s pre
   model.choose(id, { team: null, mcpIds: [] })
   expect(model.state.getSnapshot().choices[id]!.context).toEqual(pinned)
   expect(model.state.getSnapshot().choices[id]!.phase).toBe('fixed')
-  const messages = h.agent.session.snapshotEvents().filter(event => event.type === 'user/message' && event.data.source.kind === 'user')
+  const events = h.agent.session.snapshotEvents()
+  const messages = events.filter(event => event.type === 'user/message' && event.data.source.kind === 'user')
   expect(messages).toHaveLength(1)
   expect(messages[0]!.data).toMatchObject({ source: { rpcId: 'client-boundary', clientTimeZone: 'Asia/Shanghai' }, content: [{ type: 'file', attachment: upload.file }, { type: 'text' }] })
+  const inputs = events.map(pluginRecordOf).filter(record => record?.type === teamInputRecord)
+  expect(inputs).toHaveLength(1)
+  expect(inputs[0]!.data).toEqual({ version: 1, requestId: 'client-boundary', content: messages[0]!.data.content })
+  expect(inputs[0]!.seq).toBeLessThan(events.find(event => event.type === 'tool-workflow/agent-start')!.seq)
   const run = (await h.ctx.experts.snapshot({ sessionId: id })).run!
   expect(run.artifacts.filter(row => row.sessionEventId)).toHaveLength(2)
 })

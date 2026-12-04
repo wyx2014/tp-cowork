@@ -552,16 +552,20 @@ describe('toolbox user paths', () => {
     expect(signal?.aborted).toBe(true)
     expect(screen.getByText('Operation cancelled')).toBeTruthy()
   })
-  it('prepares a selected team draft and leaves execution to submission', () => {
+  it('prepares a selected team draft, shows connector status hint and leaves execution to submission', () => {
     const api = actions(), current = catalog()
-    render(React.createElement(Teams, { load: { value: current.teams, failed: false, loading: false }, available: true, query: '', t, actions: api }))
+    const view = render(React.createElement(Teams, { load: { value: current.teams, failed: false, loading: false }, available: true, mcp: current.mcp, query: '', t, actions: api }))
     fireEvent.click(screen.getByRole('button', { name: 'Details' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.getByRole('heading', { name: 'Team members' })).toBeTruthy()
+    expect(screen.getByTestId('team-connector-hint').textContent).toContain('聚源')
     expect(api.prepareTeam).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Use team' }))
     expect(api.prepareTeam).toHaveBeenCalledWith(current.teams.items[0], t('stockResearchPrompt'))
     expect(api.mcpCreate).not.toHaveBeenCalled()
+    // When no financial connector is ready, show graceful fallback guidance
+    view.rerender(React.createElement(Teams, { load: { value: current.teams, failed: false, loading: false }, available: true, mcp: { ...current.mcp, items: [] }, query: '', t, actions: api }))
+    expect(screen.getByTestId('team-connector-hint').textContent).toContain('Juyuan / iFinD / Caihui')
   })
   it('loads store details and installs the exact version through the shared installer', async () => {
     const api = actions()

@@ -1,14 +1,20 @@
 /** Team execution lives here; Session records are its only durable state. */
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-fs'
+import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-tool-present/types'
 import type {} from '@deepseek-ai/dsh-tool-todo'
 import type {} from '@deepseek-ai/dsh-tool-workflow/types'
 import type {} from '@deepseek-ai/dsh-subagent'
+import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { appendPluginRecord, pluginRecordOf, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -18,10 +24,70 @@ import type { ExpertsApi, TaskContext, TeamRunEvent } from '../../tpcowork-toolb
 import type { TaskMcpLease } from '../../tpcowork-toolbox/src/host/mcp/index.ts'
 import { taskStatus } from '../../tpcowork-toolbox/src/task-context.ts'
 import { contextRecord, selectionRecord, admissionSchema, runRecord, runSchema, type RunState } from './schema.ts'
-import { loadTeams, type TeamDefinition, workflowScript } from './teams.ts'
+import {
+  loadTeams, memberOutputFile, PREFLIGHT_SCHEMA, REVIEW_SCHEMA, SYNTHESIS_SCHEMA,
+  type TeamDefinition, type TeamRuntimeFacts, workflowScript,
+} from './teams.ts'
 import { hostContribution } from './remote.ts'
 import { registerExpertsProjection } from '../../tpcowork-workbench/experts/projection.ts'
-import { beginTeamPlan, deliveryTask, memberId, memberName, nameTeamSession, phaseName, restoreTeamPresentation, updateTeamTask } from './native-presentation.ts'
+import {
+  beginTeamPlan, deliveryTask, memberId, memberName, nameTeamSession,
+  phaseName, restoreTeamPresentation, todoLabelForMember, updateTeamTask,
+} from './native-presentation.ts'
+import { renderInvestmentReportHtml } from './report-html.ts'
+import { filterTeamTools, shouldMountChildMcp, stepBudgetNotice } from './tool-policy.ts'
+
+const execFileAsync = promisify(execFile)
+
+interface StructureCheckResult {
+  passed: boolean
+  errors: string[]
+  warnings: string[]
+  stats: Record<string, unknown>
+}
+
+async function runDeterministicStructureCheck(scriptsDir: string, reportPath: string, signal: AbortSignal): Promise<StructureCheckResult | undefined> {
+  const scriptPath = join(scriptsDir, 'report_audit.py')
+  const candidates = [process.env.DSH_TPCOWORK_PYTHON, 'python3', 'python'].filter((v): v is string => Boolean(v && v.trim()))
+  for (const bin of candidates) {
+    try {
+      const { stdout } = await execFileAsync(bin, [scriptPath, 'check-structure', '--report', reportPath, '--output-json'], {
+        timeout: 10_000,
+        maxBuffer: 1024 * 1024,
+        signal,
+      })
+      const parsed = JSON.parse(stdout) as StructureCheckResult
+      if (typeof parsed.passed === 'boolean' && Array.isArray(parsed.errors)) return parsed
+    } catch (error) {
+      const err = error as { code?: unknown; stdout?: string; name?: string }
+      if (signal.aborted || err.name === 'AbortError') throw error
+      if (err.code === 1 && typeof err.stdout === 'string' && err.stdout.trim()) {
+        try {
+          const parsed = JSON.parse(err.stdout) as StructureCheckResult
+          if (typeof parsed.passed === 'boolean' && Array.isArray(parsed.errors)) return parsed
+        } catch { /* ignore malformed output */ }
+      }
+      if (err.code === 'ENOENT') continue
+      return undefined
+    }
+  }
+  return undefined
+}
+
+function formatStructureCheckMarkdown(check: StructureCheckResult): string {
+  const lines = [
+    '',
+    '---',
+    '',
+    '## Host 确定性结构与算术校验（`report_audit.py check-structure`）',
+    '',
+    `- **结论**：${check.passed ? '✅ PASS（全部硬性结构与算术检查通过）' : `⚠️ 发现 ${check.errors.length} 项结构/算术关注项`}`,
+  ]
+  for (const err of check.errors) lines.push(`- ❌ ${err}`)
+  for (const warn of check.warnings) lines.push(`- ⚠️ ${warn}`)
+  lines.push('')
+  return lines.join('\n')
+}
 
 declare module '@deepseek-ai/cordis' { interface Context { experts: ExpertsRuntime } }
 declare module '@deepseek-ai/dsh-llm' {
@@ -63,6 +129,55 @@ export function readSelection(events: readonly SessionEvent[], requestId?: strin
   }
   return null
 }
+
+function resolveDateInTimeZone(timeZone: string): { currentDate: string; compactDate: string; timeZone: string } {
+  let zone = timeZone
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
+    const year = parts.find(part => part.type === 'year')?.value
+    const month = parts.find(part => part.type === 'month')?.value
+    const day = parts.find(part => part.type === 'day')?.value
+    if (year && month && day) return { currentDate: `${year}-${month}-${day}`, compactDate: `${year}${month}${day}`, timeZone: zone }
+  } catch {
+    zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  }
+  const now = new Date()
+  const year = String(now.getFullYear())
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return { currentDate: `${year}-${month}-${day}`, compactDate: `${year}${month}${day}`, timeZone: zone }
+}
+
+function sessionTimeZone(parent: Agent): string {
+  const events = parent.session.snapshotEvents()
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]!
+    if (event.type === 'user/message' && event.data.source.kind === 'user' && 'clientTimeZone' in event.data.source && typeof event.data.source.clientTimeZone === 'string' && event.data.source.clientTimeZone.trim()) {
+      return event.data.source.clientTimeZone
+    }
+    if (event.type === 'agent/inbox/spliced' && event.data.inserted) {
+      for (const message of [...event.data.inserted].reverse()) {
+        if (message.source.kind === 'user' && 'clientTimeZone' in message.source && typeof message.source.clientTimeZone === 'string' && message.source.clientTimeZone.trim()) {
+          return message.source.clientTimeZone
+        }
+      }
+    }
+  }
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+}
+
+/** Accept only a single-level relative Markdown file directly inside the run directory. */
+function safeRunMarkdownPath(directory: string, candidate: unknown): string {
+  if (typeof candidate !== 'string') return `${directory}/report.md`
+  const prefix = `${directory}/`
+  if (!candidate.startsWith(prefix)) return `${directory}/report.md`
+  const filename = candidate.slice(prefix.length)
+  if (!filename || filename.includes('/') || filename.includes('\\') || filename.includes('..') || !filename.endsWith('.md')) {
+    return `${directory}/report.md`
+  }
+  return candidate
+}
+
 class ResearchFailure extends Error {
   constructor(readonly code: string) { super('experts/' + code) }
 }
@@ -73,7 +188,50 @@ interface LiveRun {
   abort: AbortController
   workflow?: WorkflowRun
   done: Promise<void>
+  currentPhase?: string | undefined
   children: Map<string, { memberId: string; seq: number; lastEventId?: string }>
+}
+
+const MAX_OUTPUT_NUDGES = 2
+
+/** Extract the stage's declared target Markdown path from the initial step-1 child prompt. */
+function extractExpectedOutputRelPath(phase: string | undefined, messages: readonly UserMessage[]): string | undefined {
+  const text = messages
+    .flatMap(msg => msg.content.filter(part => part.type === 'text').map(part => part.text))
+    .join('\n')
+  if (phase === 'synthesis') {
+    return /【目标单一真源 Markdown 文件路径】\s*\n(reports\/experts\/[^\s\n\r]+)/.exec(text)?.[1]
+  }
+  if (phase === 'review') {
+    return /【审阅报告写入路径】(reports\/experts\/[^\s\n\r]+)/.exec(text)?.[1]
+  }
+  if (phase === 'analysis') {
+    return /中文分析报告写入：(reports\/experts\/[^\s\n\r]+)/.exec(text)?.[1]
+  }
+  return undefined
+}
+
+/** Synchronous non-empty file check used inside tools.guard() before permitting structured_output. */
+function hasNonEmptyFileSync(absPath: string): boolean {
+  try {
+    const info = statSync(absPath)
+    if (!info.isFile() || info.size === 0) return false
+    return readFileSync(absPath, 'utf8').trim().length > 0
+  } catch {
+    return false
+  }
+}
+
+interface ChildMeta {
+  live: LiveRun
+  team: TeamDefinition
+  phase: string | undefined
+  deniedTools: Set<string>
+  expectedOutputRelPath: string | undefined
+  expectedOutputAbsPath: string | undefined
+  requiresStructuredOutput: boolean
+  structuredOutputRecorded: boolean
+  outputNudgeCount: number
 }
 
 export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
@@ -81,12 +239,14 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
   private readonly observers = new Set<(event: TeamRunEvent) => void>()
   private readonly childLeases = new Map<Agent, TaskMcpLease>()
   private readonly childRuns = new Map<string, LiveRun>()
+  private readonly childMeta = new Map<string, ChildMeta>()
   private closed = false
   constructor(ctx: Context, readonly teams: TeamDefinition[]) {
     super(ctx, 'experts')
     ctx.on('workflow/phase', (info, phase) => {
       const live = this.byWorkflow(info.id)
       if (!live) return
+      live.currentPhase = phase
       const previous = live.state.events.findLast(event => event.type === 'phase_started')?.phaseId
       if (previous) {
         const start = live.state.events.findLastIndex(event => event.type === 'phase_started')
@@ -104,7 +264,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       this.childRuns.set(member.childId, live)
       live.parent.session.append('tool-workflow/agent-start', { runId: info.id, seq: member.seq,
         label: memberName(team, id), childId: member.childId, ...(member.phase ? { phase: phaseName(member.phase) } : {}) })
-      updateTeamTask(live.parent.session, memberName(team, id), 'in_progress')
+      updateTeamTask(live.parent.session, todoLabelForMember(team, id), 'in_progress')
       this.event(live, { type: 'member_started', memberId: id, ...(member.phase ? { phaseId: member.phase } : {}), sessionEventId: `${member.childId}:0` })
     })
     ctx.on('workflow/agent-end', (info, member) => {
@@ -113,13 +273,17 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       const team = this.teamOf(live)
       const id = memberId(team, member.label)
       live.parent.session.append('tool-workflow/agent-end', { runId: info.id, seq: member.seq, outcome: member.outcome })
-      updateTeamTask(live.parent.session, memberName(team, id), member.outcome === 'completed' ? 'completed' : 'pending')
+      updateTeamTask(live.parent.session, todoLabelForMember(team, id), member.outcome === 'completed' ? 'completed' : 'pending')
       this.event(live, { type: 'member_finished', memberId: id,
         status: member.outcome === 'completed' ? 'succeeded' : member.outcome === 'cancelled' ? 'cancelled' : 'failed',
         sessionEventId: live.children.get(member.childId)?.lastEventId ?? `${member.childId}:0` })
     })
-    ctx.on('tools/result', exec => {
+    ctx.on('tools/result', (exec, result) => {
       if (!exec.agent) return
+      const meta = this.childMeta.get(exec.agent.id)
+      if (meta && exec.name === 'structured_output' && !result.isError) {
+        meta.structuredOutputRecorded = true
+      }
       const live = this.childRuns.get(exec.agent.id)
       const member = live?.children.get(exec.agent.id)
       // Every Session's tool results arrive here; only team members' logs are worth scanning.
@@ -127,33 +291,146 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       const call = exec.agent.session.snapshotEvents().findLast(event => event.type === 'tool/call' && event.data.callId === exec.callId)
       if (call) this.event(live, { type: 'member_progress', memberId: member.memberId, sessionEventId: `${exec.agent.id}:${call.seq}` })
     })
-    // Awaited publication hook: a fresh child cannot run before its selected MCP scope is ready.
+    // Awaited publication hook: configure child model, tool restrictions, and stage-scoped MCPs.
     ctx.on('agent/created', async ({ agent }) => {
       const parentId = agent.session.header.parentSession
       const live = parentId ? [...this.active.values()].find(run => run.parent.id === parentId) : undefined
       if (!live || agent.session.header.origin !== 'subagent') { this.recover(agent); return }
+      const team = this.teamOf(live)
+      const phase = live.currentPhase
+      const meta: ChildMeta = {
+        live,
+        team,
+        phase,
+        deniedTools: new Set(),
+        expectedOutputRelPath: undefined,
+        expectedOutputAbsPath: undefined,
+        requiresStructuredOutput: false,
+        structuredOutputRecorded: false,
+        outputNudgeCount: 0,
+      }
+      this.childMeta.set(agent.id, meta)
       // The parent step's model is captured before the workflow starts.
       if (live.selection) agent.ctx.effect(() => installModelSelection(agent.ctx, { current: live.selection, assembled: undefined }))
-      if (!live.state.context.mcp.length) return
+      // Child subagent todos are invisible in parent UI; deny todo_write on all team children.
+      if (agent.ctx.tools.get('todo_write', agent)) {
+        agent.ctx.effect(() => agent.ctx.tools.restrict({ deny: ['todo_write'] }))
+      }
+      // Guard filtered-out MCP tools and block structured_output until the stage's required file is on disk.
+      if (team.mode === 'structured-research') {
+        agent.ctx.effect(() => agent.ctx.tools.guard(exec => {
+          if (meta.deniedTools.has(exec.name)) {
+            return `Tool "${exec.name}" is filtered out for this research stage; use the active tools listed in this session.`
+          }
+          if (exec.name === 'structured_output' && meta.expectedOutputRelPath && meta.expectedOutputAbsPath) {
+            if (!hasNonEmptyFileSync(meta.expectedOutputAbsPath)) {
+              return `目标文件「${meta.expectedOutputRelPath}」尚未写入磁盘或内容为空，必须先调用 write 写入完整报告后再调用 structured_output。`
+            }
+          }
+          return undefined
+        }))
+      }
+      if (!live.state.context.mcp.length || !shouldMountChildMcp(team.mode, phase)) return
       const runtime = ctx.get('toolboxMcpRuntime')
       if (!runtime) throw new Error('experts/mcp-runtime-unavailable')
       const lease = await runtime.openTask({ ...live.state.context, sessionId: agent.id }, agent.ctx, live.abort.signal)
       this.childLeases.set(agent, lease)
       lease.signal.addEventListener('abort', () => {
         if (this.childLeases.get(agent) !== lease || live.abort.signal.aborted || agent.status === 'idle') return
-        live.state.code = 'mcp_revoked'
-        live.abort.abort()
+        this.revoke(live.parent)
         agent.cancel({ kind: 'hook', reason: 'experts/mcp_revoked' })
       }, { once: true })
     })
-    ctx.on('agent/pre-step', async ({ agent }, next) => {
+    ctx.on('system-prompt/assemble', async (_assembly, request, next) => {
+      const result = await next()
+      const agent = request.agent
+      if (!agent) return result
+      const meta = this.childMeta.get(agent.id)
+      if (!meta || meta.team.mode !== 'structured-research') return result
+      const allowMcp = shouldMountChildMcp(meta.team.mode, meta.phase)
+      const { kept, deniedNames } = filterTeamTools(result.tools, { allowMcp })
+      meta.deniedTools = deniedNames
+      if (kept.length === result.tools.length) return result
+      return { ...result, tools: kept }
+    })
+    ctx.on('agent/pre-step', async ({ agent, step, signal }, next) => {
       const lease = this.childLeases.get(agent)
       if (lease?.signal.aborted) {
         const live = [...this.active.values()].find(run => run.parent.id === agent.session.header.parentSession)
         if (live) this.revoke(live.parent)
         throw new ResearchFailure('mcp_revoked')
       }
-      return next()
+      const decision = await next()
+      const meta = this.childMeta.get(agent.id)
+      if (decision.kind === 'enter' && meta?.team.mode === 'structured-research') {
+        if (step === 1) {
+          meta.requiresStructuredOutput = agent.ctx.tools.get('structured_output', agent) !== undefined
+          if (meta.expectedOutputRelPath === undefined) {
+            const rel = extractExpectedOutputRelPath(meta.phase, decision.messages)
+            if (rel) {
+              meta.expectedOutputRelPath = rel
+              const fs = agent.ctx.get('fs')
+              if (fs) {
+                try {
+                  const target = await fs.resolve(rel, { cwd: this.ctx.workingDirectory.get(agent.session), signal })
+                  meta.expectedOutputAbsPath = fs.processPath(target)
+                } catch { /* fallback to async fs check in agent/turn-stopping */ }
+              }
+            }
+          }
+        }
+        const notice = stepBudgetNotice(meta.phase, step)
+        if (notice) {
+          return {
+            ...decision,
+            messages: [
+              ...decision.messages,
+              createUserMessage({ content: [{ type: 'text', text: notice }], source: { kind: 'tpcowork-experts', runId: meta.live.state.runId } }),
+            ],
+          }
+        }
+      }
+      return decision
+    })
+    // In-turn recovery guard: if a structured-research child emits plain narration text (stop with 0 tool calls)
+    // before writing its required Markdown artifact or submitting structured_output, steer it on the same warm turn.
+    ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
+      if (signal.aborted) return
+      const meta = this.childMeta.get(agent.id)
+      if (!meta || meta.team.mode !== 'structured-research') return
+      if (meta.outputNudgeCount >= MAX_OUTPUT_NUDGES) return
+      const lastMessage = agent.session.snapshotEvents().findLast(event =>
+        event.type === 'assistant/message' && event.data.turn === turn)
+      if (lastMessage?.type !== 'assistant/message') return
+      const finish = lastMessage.data.stream?.at(-1)
+      // Token limits, tool-directed stops (e.g. structured_output), and aborts must not trigger extra work.
+      if (finish?.type !== 'chunk' || finish.chunk.type !== 'finish'
+        || finish.chunk.reason.kind !== 'stop') return
+      const expectedRel = meta.expectedOutputRelPath
+      let fileMissing = false
+      if (expectedRel) {
+        try {
+          fileMissing = !(await this.file(agent, expectedRel, signal))
+        } catch {
+          if (signal.aborted) return
+          fileMissing = true
+        }
+        if (signal.aborted) return
+      }
+      const schemaMissing = meta.requiresStructuredOutput && !meta.structuredOutputRecorded
+      if (!fileMissing && !schemaMissing) return
+      meta.outputNudgeCount++
+      const text = fileMissing
+        ? (meta.phase === 'synthesis'
+          ? `【强制落盘提醒（第 ${meta.outputNudgeCount}/${MAX_OUTPUT_NUDGES} 次）】目标单一真源主报告「${expectedRel}」尚未写入磁盘！严禁仅输出过程说明或纯文字（无工具调用会立刻终止本阶段并导致整次研究失败）。请立即在本步直接调用 write 工具将完整的 8 章节 Markdown 报告写入「${expectedRel}」；写盘完成后再调用 structured_output（reportWritten: true）结束本阶段。`
+          : meta.phase === 'review'
+            ? `【强制落盘提醒（第 ${meta.outputNudgeCount}/${MAX_OUTPUT_NUDGES} 次）】审阅报告「${expectedRel}」尚未写入磁盘！请立即在本步调用 write 工具写入精炼的独立审阅报告「${expectedRel}」，随后调用 structured_output 提交审阅结论。`
+            : `【强制落盘提醒（第 ${meta.outputNudgeCount}/${MAX_OUTPUT_NUDGES} 次）】本角色目标分析报告「${expectedRel}」尚未写入磁盘！请不要仅输出过程文字，立即在本步调用 write 工具将完整中文分析报告写入「${expectedRel}」，写盘后再返回简明摘要。`)
+        : `【强制提交提醒（第 ${meta.outputNudgeCount}/${MAX_OUTPUT_NUDGES} 次）】本阶段必须调用 structured_output 工具提交结构化结果后才能结束（仅输出纯文本会被判定为阶段失败）。${expectedRel ? `目标文件「${expectedRel}」已落盘，` : ''}请立即在本步直接调用 structured_output 工具完成收尾。`
+      agent.steer(createUserMessage({
+        content: [{ type: 'text', text }],
+        source: { kind: 'tpcowork-experts', runId: meta.live.state.runId },
+      }))
     })
     ctx.on('agent/disposed', async ({ agent }) => {
       const live = this.childRuns.get(agent.id)
@@ -162,6 +439,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
         const end = agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')
         if (end) member.lastEventId = `${agent.id}:${end.seq}`
       }
+      this.childMeta.delete(agent.id)
       const lease = this.childLeases.get(agent)
       this.childLeases.delete(agent)
       await lease?.close()
@@ -191,6 +469,29 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     const live: LiveRun = { parent: agent, state, abort: new AbortController(), done: Promise.resolve(), children: new Map() }
     this.event(live, { type: 'settled', status: 'interrupted' })
   }
+  private async collectRuntimeFacts(parent: Agent, context: TaskContext, team: TeamDefinition): Promise<TeamRuntimeFacts> {
+    const { currentDate, compactDate, timeZone } = resolveDateInTimeZone(sessionTimeZone(parent))
+    const mcpLabels = new Map<string, string>()
+    try {
+      const inventory = await this.ctx.get('toolboxMcp')?.inventory()
+      for (const item of inventory?.items ?? []) mcpLabels.set(item.id, item.label)
+    } catch { /* Optional management catalog may not be mounted in minimal tests. */ }
+    const selectedMcp = context.mcp.map(item => ({ id: item.id, label: mcpLabels.get(item.id) ?? item.id }))
+    const hasTool = (toolName: string) => parent.ctx.tools.get(toolName, parent) !== undefined
+    return {
+      currentDate,
+      compactDate,
+      timeZone,
+      selectedMcp,
+      capabilities: {
+        webSearch: hasTool('web_search'),
+        webFetch: hasTool('web_fetch'),
+        browser: hasTool('browser_navigate'),
+        shell: hasTool('bash') || hasTool('pwsh'),
+      },
+      scriptsDir: team.scriptsDir,
+    }
+  }
   /** Host-owned pre-step operation; its promise includes workflow and child cleanup. */
   async execute(parent: Agent, context: TaskContext, prompt: string, signal: AbortSignal): Promise<RunState> {
     if (this.closed || !context.team || context.sessionId !== parent.id || JSON.stringify(readContext(parent.session.snapshotEvents())) !== JSON.stringify(context)) throw new Error('experts/context-mismatch')
@@ -212,7 +513,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     live.done = this.drive(live, team, prompt).finally(async () => {
       signal.removeEventListener('abort', cancel)
       this.active.delete(runId)
-      for (const id of live.children.keys()) this.childRuns.delete(id)
+      for (const id of live.children.keys()) { this.childRuns.delete(id); this.childMeta.delete(id) }
       await this.ctx.sessions.flush(parent.session)
     })
     await live.done
@@ -222,10 +523,23 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     const { state, parent } = live
     try {
       live.abort.signal.throwIfAborted()
+      const runtime = await this.collectRuntimeFacts(parent, state.context, team)
+      const isStructured = team.mode === 'structured-research'
+      const maxRevisions = isStructured ? (team.review?.maxRevisions ?? 0) : 0
+      const maxTotalAgents = (isStructured && team.preflight ? 1 : 0) + team.members.length + (isStructured ? 3 : 2) + (maxRevisions * 2)
+      const phaseList = [...(isStructured && team.preflight ? ['preflight'] : []), ...team.phases, 'synthesis', 'review']
       const workflow = this.ctx.workflowEngine.start({ parent, signal: live.abort.signal,
-        subagentProvider: 'spawn', maxTotalAgents: team.members.length + 2,
-        meta: { name: team.name, description: team.name, phases: [...team.phases, 'synthesis', 'review'].map(title => ({ title })) },
-        script: workflowScript(team), args: { ...team, prompt, directory: state.directory, policy: team.adapter } })
+        subagentProvider: 'spawn', maxTotalAgents,
+        meta: { name: team.name, description: team.name, phases: phaseList.map(title => ({ title })) },
+        script: workflowScript(team),
+        args: {
+          ...team,
+          prompt,
+          directory: state.directory,
+          policy: team.adapter,
+          runtime,
+          ...(isStructured ? { schemas: { preflight: PREFLIGHT_SCHEMA, synthesis: SYNTHESIS_SCHEMA, review: REVIEW_SCHEMA } } : {}),
+        } })
       live.workflow = workflow
       parent.session.append('tool-workflow/run-start', { runId: workflow.id, name: team.name })
       state.workflowId = workflow.id
@@ -238,7 +552,10 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       const succeeded = new Set(finished.filter(event => event.status === 'succeeded').map(event => event.memberId))
       for (const member of team.members) {
         if (!succeeded.has(member.id)) continue
-        const file = await this.file(parent, `${state.directory}/${member.id}.md`, live.abort.signal)
+        const preferred = `${state.directory}/${memberOutputFile(member)}`
+        const fallback = `${state.directory}/${member.id}.md`
+        const file = await this.file(parent, preferred, live.abort.signal)
+          ?? (preferred !== fallback ? await this.file(parent, fallback, live.abort.signal) : undefined)
         if (!file) {
           updateTeamTask(parent.session, member.name, 'pending')
           const child = [...live.children.values()].find(child => child.memberId === member.id)
@@ -250,13 +567,51 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
         state.artifacts.push(artifact)
         this.event(live, { type: 'artifact', memberId: member.id, artifactId: artifact.id })
       }
-      if (!state.artifacts.length || !succeeded.has('lead-synthesis') || !succeeded.has('lead-review')
-        || !await this.file(parent, `${state.directory}/review.md`, live.abort.signal)) throw new ResearchFailure('no_verified_research')
-      for (const [suffix, kind] of [['md', 'markdown'], ['html', 'html']] as const) {
-        const file = await this.file(parent, `${state.directory}/report.${suffix}`, live.abort.signal)
-        if (!file) throw new ResearchFailure('report_missing')
-        state.artifacts.push({ id: `${state.runId}/${kind}`, path: file, kind })
+      if (!state.artifacts.length) throw new ResearchFailure('no_verified_research')
+
+      const outcome = result.value && typeof result.value === 'object' ? result.value as Record<string, unknown> : undefined
+      const mdRelPath = isStructured ? safeRunMarkdownPath(state.directory, outcome?.reportMdPath) : `${state.directory}/report.md`
+      const htmlRelPath = isStructured ? mdRelPath.replace(/\.md$/i, '.html') : `${state.directory}/report.html`
+
+      const mdVerified = await this.readVerifiedFile(parent, mdRelPath, live.abort.signal)
+      if (!mdVerified || !succeeded.has('lead-synthesis')) {
+        updateTeamTask(parent.session, todoLabelForMember(team, 'lead-synthesis'), 'pending')
+        throw new ResearchFailure('report_missing')
       }
+
+      const reviewSucceeded = succeeded.has('lead-review') || succeeded.has('lead-rereview')
+      if (!reviewSucceeded || !await this.file(parent, `${state.directory}/review.md`, live.abort.signal)) {
+        throw new ResearchFailure('no_verified_research')
+      }
+
+      if (team.htmlRenderer === 'deterministic-investment') {
+        const reviewObj = outcome?.review && typeof outcome.review === 'object' ? outcome.review as Record<string, unknown> : undefined
+        const verdict = typeof reviewObj?.verdict === 'string' ? reviewObj.verdict : undefined
+        const structureCheck = await runDeterministicStructureCheck(team.scriptsDir, mdVerified.path, live.abort.signal)
+        if (structureCheck) {
+          const reviewRelPath = `${state.directory}/review.md`
+          const existingReview = await this.readVerifiedFile(parent, reviewRelPath, live.abort.signal)
+          if (existingReview && !existingReview.text.includes('Host 确定性结构与算术校验')) {
+            await this.writeFile(parent, reviewRelPath, existingReview.text.trimEnd() + '\n' + formatStructureCheckMarkdown(structureCheck), live.abort.signal)
+          }
+        }
+        const auditStatus = verdict === 'PASS' && (!structureCheck || structureCheck.passed)
+          ? '已通过 15% 数据抽检与结构算术校验准出'
+          : (verdict === 'FAIL' || (structureCheck && !structureCheck.passed))
+            ? '已完成审阅与结构校验（存在关注项，详见 review.md）'
+            : undefined
+        const html = renderInvestmentReportHtml(mdVerified.text, {
+          currentDate: runtime.currentDate,
+          ...(auditStatus ? { auditStatus } : {}),
+        })
+        await this.writeFile(parent, htmlRelPath, html, live.abort.signal)
+      }
+
+      const htmlPath = await this.file(parent, htmlRelPath, live.abort.signal)
+      if (!htmlPath) throw new ResearchFailure('report_missing')
+      state.artifacts.push({ id: `${state.runId}/markdown`, path: mdVerified.path, kind: 'markdown' })
+      state.artifacts.push({ id: `${state.runId}/html`, path: htmlPath, kind: 'html' })
+
       const phase = state.events.findLast(event => event.type === 'phase_started')?.phaseId
       if (phase) this.event(live, { type: 'phase_finished', phaseId: phase, status: 'succeeded' })
       state.researchDone = true
@@ -275,7 +630,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       if (['failed', 'cancelled'].includes(state.settlement.execution)) this.clearActivePlan(parent, state)
     }
   }
-  private async file(agent: Agent, path: string, signal: AbortSignal): Promise<string | undefined> {
+  private async readVerifiedFile(agent: Agent, path: string, signal: AbortSignal): Promise<{ path: string; text: string } | undefined> {
     const fs = agent.ctx.get('fs')!
     const cwd = this.ctx.workingDirectory.get(agent.session)
     const target = await fs.resolve(path, { cwd, signal })
@@ -283,7 +638,16 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     if (info?.type !== 'file') return
     const text = await fs.readText(target, signal)
     if (!text.trim() || (path.endsWith('.html') && !/<html[\s>]/i.test(text))) return
-    return fs.processPath(target)
+    return { path: fs.processPath(target), text }
+  }
+  private async file(agent: Agent, path: string, signal: AbortSignal): Promise<string | undefined> {
+    return (await this.readVerifiedFile(agent, path, signal))?.path
+  }
+  private async writeFile(agent: Agent, path: string, content: string, signal: AbortSignal): Promise<void> {
+    const fs = agent.ctx.get('fs')!
+    const cwd = this.ctx.workingDirectory.get(agent.session)
+    const target = await fs.resolve(path, { cwd, signal })
+    await fs.writeText(target, content, undefined, signal)
   }
   private clearActivePlan(parent: Agent, state: RunState): void {
     const plan = parent.session.snapshotEvents().findLast(event => event.seq >= state.startSeq && event.type === 'todo/write')

@@ -16,7 +16,7 @@ import type { InputTriggerController } from '../../../../deepseek-harness/packag
 import type { InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { apply as applySkillUi } from '../../../../deepseek-harness/packages/client/ui-skill/src/client/index.ts'
-import { ToolboxModel } from '../src/client/model.ts'
+import { ToolboxModel, matchingReadyTeamMcps } from '../src/client/model.ts'
 import { choiceCommands } from '../src/ui/choice-commands.ts'
 import { bindInlineCapabilities, capabilityClipboardText, capabilityReferenceSource, capabilityTextReferences, prepareSkillCreationDraft, prependTeamReference, removeInlineCapability } from '../src/ui/inline-capabilities.ts'
 import { en, zh, type UiKey } from '../src/ui/locales.ts'
@@ -268,25 +268,34 @@ describe('inline capability selection', () => {
     expect(b.refs().map(ref => ref.label)).toEqual(['office-docx', '聚源'])
   })
 
-  it('prepares the team on the first line above the prompt while preserving existing references and editable content', async () => {
+  it('prepares the team on the first line while hiding preselected financial connector chips and preserving them in the draft', async () => {
     const b = bench()
     b.shell.setDraft('请深度研究【公司名称或股票代码】。')
     b.model.choose('s1', { skillIds: ['bundled:office-docx'] })
     await vi.waitFor(() => expect(b.refs()).toHaveLength(1))
     const before = b.shell.snapshot.draft
     const team = b.current.teams.items[0]!
-    prependTeamReference(b.ctx, b.shell, team)
-    expect(b.refs().some(item => item.appearance === 'skill')).toBe(true)
+    const preselected = matchingReadyTeamMcps(team, b.current.mcp.items)
+    expect(preselected.map(item => item.id)).toEqual(['juyuan'])
+    prependTeamReference(b.ctx, b.shell, team, preselected)
     expect(b.shell.snapshot.draft).toContain(before)
-    b.model.prepareTeam('s1', team)
-    await vi.waitFor(() => expect(b.refs().find(item => item.appearance === 'team')?.offset).toBe(0))
+    b.model.prepareTeam('s1', team, preselected.map(item => item.id))
+    await vi.waitFor(() => expect(b.refs().map(item => [item.appearance, item.label])).toEqual([['team', '资产投研团队']]))
+    expect(b.refs()[0]!.offset).toBe(0)
+    expect(b.choice().draft.mcpIds).toEqual(['juyuan'])
     expect(b.shell.snapshot.draft).toMatch(/^@资产投研团队 \n\n请深度研究【公司名称或股票代码】。/)
+    expect(b.shell.snapshot.draft).not.toMatch(/#MCP|\$office-docx/)
     const prepared = b.shell.snapshot.draft
-    prependTeamReference(b.ctx, b.shell, team)
-    b.model.prepareTeam('s1', team)
+    prependTeamReference(b.ctx, b.shell, team, preselected)
+    b.model.prepareTeam('s1', team, preselected.map(item => item.id))
     await vi.waitFor(() => expect(b.refs()).toHaveLength(1))
     expect(b.shell.snapshot.draft).toBe(prepared)
+    expect(b.choice().draft.mcpIds).toEqual(['juyuan'])
     expect(b.sink).not.toHaveBeenCalled()
+    // Preselected financial connector remains adjustable via the "+ -> Connectors" choice owner while hidden in the composer
+    b.model.choose('s1', { mcpIds: [] })
+    await vi.waitFor(() => expect(b.choice().draft.mcpIds).toEqual([]))
+    expect(b.refs().map(item => [item.appearance, item.label])).toEqual([['team', '资产投研团队']])
     expect(removeInlineCapability(b.model, 's1', b.refs()[0]!.ref)).toBe(true)
     await vi.waitFor(() => expect(b.choice().draft.team).toBeNull())
     expect(b.shell.snapshot.draft).toContain('请深度研究【公司名称或股票代码】。')
@@ -325,19 +334,76 @@ describe('inline capability selection', () => {
     expect(b.choice().draft.mcpIds).toEqual([])
   })
 
-  it('restores required team references after keyboard deletion and keeps submitted teams fixed', async () => {
+  it('shows only the team after admission pins financial MCPs and restores a deleted fixed team chip', async () => {
     const b = bench()
-    b.model.state.update(state => { state.choices.s1!.catalog!.teams.items[0]!.requiredSkillIds = ['bundled:office-docx'] })
-    b.model.prepareTeam('s1', b.choice().catalog!.teams.items[0]!)
-    await vi.waitFor(() => expect(b.refs()).toHaveLength(2))
-    const skill = b.refs().find(reference => reference.appearance === 'skill')!
-    expect(removeInlineCapability(b.model, 's1', skill.ref)).toBe(false)
-    b.removeNode('office-docx')
-    await vi.waitFor(() => expect(b.refs().some(reference => reference.label === 'office-docx')).toBe(true))
+    const managed = ['juyuan-ds-mcp', 'ifind-ds-stock-mcp'].map(id => ({ ...b.current.mcp.items[0]!, id, label: id, managed: true as const }))
+    b.model.state.update(state => {
+      const catalog = state.choices.s1!.catalog!
+      catalog.teams.items[0]!.requiredSkillIds = ['bundled:office-docx']
+      catalog.teams.items[0]!.optionalMcpIds = ['juyuan-ds-mcp', 'ifind-ds-stock-mcp']
+      catalog.mcp.items.push(...managed)
+    })
+    const team = b.choice().catalog!.teams.items[0]!
+    b.model.prepareTeam('s1', team)
+    await vi.waitFor(() => expect(b.refs().map(ref => ref.label)).toEqual(['资产投研团队']))
+    expect(b.choice().draft).toMatchObject({ team: { id: 'asset-research-team' }, skillIds: ['bundled:office-docx'], mcpIds: ['juyuan-ds-mcp', 'ifind-ds-stock-mcp'] })
     b.model.state.update(state => { state.choices.s1!.phase = 'fixed' })
+    await vi.waitFor(() => expect(b.refs().map(ref => ref.label)).toEqual(['资产投研团队']))
     b.removeNode('资产投研团队')
-    await vi.waitFor(() => expect(b.refs()).toHaveLength(2))
-    expect(b.choice().draft.team?.id).toBe('asset-research-team')
+    await vi.waitFor(() => expect(b.refs().map(ref => ref.label)).toEqual(['资产投研团队']))
+    expect(b.choice().draft).toMatchObject({ team: { id: 'asset-research-team' }, skillIds: ['bundled:office-docx'], mcpIds: ['juyuan-ds-mcp', 'ifind-ds-stock-mcp'] })
+  })
+
+  it('restores explicit and auto-preselected team picks from a single persisted team chip and shows ordinary references after deselection', async () => {
+    const b = bench()
+    const team = b.current.teams.items[0]!
+    const preselected = matchingReadyTeamMcps(team, b.current.mcp.items)
+    b.shell.setDraft('保留正文')
+    prependTeamReference(b.ctx, b.shell, team, preselected)
+    b.model.prepareTeam('s1', team, preselected.map(item => item.id))
+    await vi.waitFor(() => expect(b.refs()[0]?.appearance).toBe('team'))
+    expect(b.refs()).toMatchObject([{ label: team.name, offset: 0 }])
+    const initialRef = b.refs()[0]!.ref
+    const picks = { skillIds: ['bundled:office-docx'], mcpIds: ['juyuan'] }
+    b.model.choose('s1', picks)
+    await vi.waitFor(() => expect(b.refs()[0]?.ref).not.toBe(initialRef))
+    expect(b.refs()).toMatchObject([{ label: team.name, offset: 0 }])
+    const persisted = b.shell.draftSnapshot
+    b.unbind()
+    b.model.choose('s1', { team: null, skillIds: [], mcpIds: [] })
+    b.shell.setDraft(persisted)
+    const rebind = bindInlineCapabilities(b.model, 's1', b.shell, b.popup)
+    await vi.waitFor(() => expect(b.choice().draft).toMatchObject({ team: { id: team.id }, ...picks }))
+    expect(b.refs()).toHaveLength(1)
+    b.shell.submit()
+    await vi.waitFor(() => expect(b.sink).toHaveBeenCalledOnce())
+    expect(b.sink.mock.calls[0]![0]).toContain('保留正文')
+    expect(b.sink.mock.calls[0]![0]).not.toMatch(/#MCP|\$office-docx/)
+    expect(removeInlineCapability(b.model, 's1', b.refs()[0]!.ref)).toBe(true)
+    await vi.waitFor(() => expect(b.refs().map(ref => ref.label)).toEqual(['office-docx', '聚源']))
+    rebind()
+  })
+
+  it('preserves auto-preselected financial MCPs across cold-start prepareTeam before inline binding attaches', async () => {
+    const b = bench()
+    b.unbind()
+    const managed = ['juyuan-ds-mcp', 'ifind-ds-stock-mcp'].map(id => ({ ...b.current.mcp.items[0]!, id, label: id, managed: true as const }))
+    b.model.state.update(state => {
+      const catalog = state.choices.s1!.catalog!
+      catalog.teams.items[0]!.optionalMcpIds = ['juyuan-ds-mcp', 'ifind-ds-stock-mcp']
+      catalog.mcp.items.push(...managed)
+    })
+    const team = b.choice().catalog!.teams.items[0]!
+    const preselected = matchingReadyTeamMcps(team, b.choice().catalog!.mcp.items)
+    expect(preselected.map(item => item.id)).toEqual(['juyuan-ds-mcp', 'ifind-ds-stock-mcp'])
+    b.shell.setDraft('请研究建设银行')
+    prependTeamReference(b.ctx, b.shell, team, preselected)
+    b.model.prepareTeam('s1', team, preselected.map(item => item.id))
+    const rebind = bindInlineCapabilities(b.model, 's1', b.shell, b.popup)
+    await vi.waitFor(() => expect(b.refs().map(ref => [ref.appearance, ref.label])).toEqual([['team', team.name]]))
+    expect(b.choice().draft.mcpIds).toEqual(['juyuan-ds-mcp', 'ifind-ds-stock-mcp'])
+    expect(b.shell.snapshot.draft).toBe(`@${team.name} \n\n请研究建设银行`)
+    rebind()
   })
 
   it('restores an unsent selection from persisted native references when its binding is recreated', async () => {

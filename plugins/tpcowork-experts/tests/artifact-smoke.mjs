@@ -1,13 +1,13 @@
 /** Built Host/Gateway and browser ModuleLoader smoke; execution has its real Loader suite. */
 import assert from 'node:assert/strict'
 import { createRequire, registerHooks } from 'node:module'
-import { readFile, readdir } from 'node:fs/promises'
+import { readFile, readdir, realpath } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const root = process.env.EXPERTS_PACKAGE_ROOT ?? sourceRoot
-const harness = resolve(sourceRoot, '../../../deepseek-harness')
+const harness = await realpath(resolve(sourceRoot, '../../../deepseek-harness'))
 const peers = new Map()
 async function collect(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -24,8 +24,8 @@ async function collect(directory) {
 }
 await collect(resolve(harness, 'packages')); await collect(resolve(harness, 'vendor'))
 const hook = registerHooks({ resolve(specifier, context, next) { return next(peers.get(specifier) ?? specifier, context) } })
-const [{ Context }, Registry, Gateway, Sessions, Agents, Projections, Tools, Prompt, Fs, Directory, Controller, host, teams] = await Promise.all([
-  import('@deepseek-ai/cordis'), import('@deepseek-ai/dsh-typert-registry'), import('@deepseek-ai/dsh-api-gateway'),
+const [{ Context }, Registry, RemoteAccess, Gateway, { Peer }, Sessions, Agents, Projections, Tools, Prompt, Fs, Directory, Controller, host, teams] = await Promise.all([
+  import('@deepseek-ai/cordis'), import('@deepseek-ai/dsh-typert-registry'), import('@deepseek-ai/dsh-api-remote-access'), import('@deepseek-ai/dsh-api-gateway'), import('@deepseek-ai/dsh-client-connection'),
   import('@deepseek-ai/dsh-session'), import('@deepseek-ai/dsh-agent'), import('@deepseek-ai/dsh-session-projection'),
   import('@deepseek-ai/dsh-tools'), import('@deepseek-ai/dsh-system-prompt'), import('@deepseek-ai/dsh-fs-local'), import('@deepseek-ai/dsh-working-directory'), import('@deepseek-ai/dsh-api-session-controller'),
   import(pathToFileURL(resolve(root, 'lib/host.js'))), import(pathToFileURL(resolve(root, 'lib/teams.js'))),
@@ -34,19 +34,23 @@ assert.equal(typeof Controller.SessionController.prototype.promptWithAdmission, 
 assert.equal(typeof Controller.SessionController.prototype.modelSelectionForStep, 'function')
 const ctx = new Context()
 try {
-  for (const module of [Registry, Gateway, Sessions, Projections, Prompt, Tools, Agents, Fs, Directory]) await ctx.plugin(module.default)
+  for (const module of [Registry, RemoteAccess, Gateway, Sessions, Projections, Prompt, Tools, Agents, Fs, Directory]) await ctx.plugin(module.default)
   await ctx.plugin({ apply(inner) {
     // This smoke addresses no active session or workflow; those services are never executed.
     inner.provide('sessionController', { inspect: async () => ({ events: [] }) })
     inner.provide('workflowEngine', {})
     inner.provide('subagents', { getProvider: () => undefined })
+    inner.provide('toolboxSkills', { inventory: async () => ({ revision: 0, complete: true, items: [] }) })
+    inner.provide('toolboxMcp', { inventory: async () => ({ revision: 0, complete: true, items: [] }) })
+    inner.provide('toolboxMcpRuntime', { openTask: async () => { throw new Error('experts/mcp-runtime-unavailable') } })
   } })
   const runtime = await ctx.plugin(host)
   const admission = await ctx.plugin(teams)
-  const catalog = await ctx.typertGateway.invoke({ namespace: 'toolboxTeams', method: 'inventory', args: {} })
+  const peer = new Peer(ctx, { principal: { kind: 'owner' } })
+  const catalog = await ctx.typertGateway.invoke({ peer, namespace: 'toolboxTeams', method: 'inventory', args: {} })
   assert.deepEqual(catalog.items.map(row => row.id), ['asset-research-team', 'supply-chain-bottleneck-team'])
   assert.ok(catalog.items.every(row => row.readiness.state === 'blocked'))
-  const snapshot = await ctx.typertGateway.invoke({ namespace: 'experts', method: 'snapshot', args: { request: { sessionId: 'cold-empty' } } })
+  const snapshot = await ctx.typertGateway.invoke({ peer, namespace: 'experts', method: 'snapshot', args: { request: { sessionId: 'cold-empty' } } })
   assert.deepEqual(snapshot, { run: null, status: null })
   let registration
   runInNewContext(await readFile(resolve(root, 'lib/client.js'), 'utf8'), {
@@ -57,10 +61,17 @@ try {
   assert.equal(typeof client.apply, 'function')
   assert.equal(client.ExpertsPanel, undefined)
   let unmounted = false
+  let restoredInput
   const effects = []
-  await client.apply({ remote: { async $mount() { return () => { unmounted = true } } }, effect(run) { effects.push(run()) } })
+  await client.apply({
+    remote: { async $mount() { return () => { unmounted = true } } },
+    uiConversation: { events: { register(definition) { restoredInput = definition; return () => { restoredInput = undefined } } } },
+    effect(run) { effects.push(run()) },
+  })
+  assert.equal(restoredInput.kind, 'tpcowork-experts-input')
   effects.forEach(dispose => dispose())
   assert.equal(unmounted, true)
+  assert.equal(restoredInput, undefined)
   await admission.dispose(); await runtime.dispose()
   assert.equal(ctx.get('experts'), undefined)
   assert.equal(ctx.get('toolboxTasks'), undefined)

@@ -18,6 +18,7 @@ import { readContext, readSelection, readRun } from '../../../../tpcowork-expert
 import type {} from '../../../../tpcowork-experts/src/host.ts'
 import { teamItem } from '../../../../tpcowork-experts/src/teams.ts'
 import { nameTeamSession } from '../../../../tpcowork-experts/src/native-presentation.ts'
+import { teamInputRecord, teamInputSchema } from '../../../../tpcowork-experts/src/team-input.ts'
 
 export const name = 'toolbox-teams'
 export const inject = ['typert', 'experts', 'agents', 'sessions', 'sessionController', 'workingDirectory', 'systemPrompt', 'toolboxSkills', 'toolboxMcp', 'toolboxMcpRuntime']
@@ -77,17 +78,28 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
         ? `本次消息的技能：${context.skills.map(item => item.id).join('、') || '无'}。本次消息的 MCP：${context.mcp.map(item => item.id).join('、') || '无'}。\n后续执行以本次选择为准，已取消的历史技能不再作为本次任务指令。\n${skillText}` : ''
       if (context.team && (!prior || rerun)) {
         if (!agent.ctx.tools.get('present', agent) || !agent.ctx.tools.get('todo_write', agent)) throw new Error('experts/delivery-tools-unavailable')
+        signal.throwIfAborted()
+        // Children can run for minutes before AgentLoop commits the parent's user messages.
+        // Record the admitted input for Chat without advancing the model's message history.
+        for (const message of messages) {
+          if (message.source.kind !== 'user' || !('rpcId' in message.source)) continue
+          const input = teamInputSchema.safeParse({ version: 1, requestId: message.source.rpcId, content: message.content })
+          if (input.success) appendPluginRecord(agent.session, teamInputRecord, input.data)
+        }
         const prompt = messages.flatMap(message => message.content.filter(part => part.type === 'text').map(part => part.text)).join('\n')
         const attachments = messages.flatMap(message => message.content.filter(part => part.type !== 'text'))
         // Children see only durable attachment references, never browser upload receipts or image base64.
         const task = skillText + '\n' + prompt + (attachments.length ? '\n用户附件（仅通过可用工具读取；不能读取时说明缺口）：\n' + JSON.stringify(attachments) : '')
         const run = await ctx.experts.execute(agent, context, task, signal)
         const final = run.artifacts.filter(item => item.kind !== 'member')
+        const memberArtifacts = run.artifacts.filter(item => item.kind === 'member').map(item => item.path)
         notice += `\n团队研究状态：${taskStatus(run.settlement)}。runId=${run.runId}。`
+          + (run.code ? `失败原因代码：${run.code}。` : '')
           + `\n当前任务清单：${JSON.stringify(agent.session.snapshotEvents().findLast(event => event.type === 'todo/write')?.data)}。沿用这份清单，保留每位专家和未完成项，不另建一份计划。`
           + (run.researchDone ? `\n请审阅真实报告并调用 present 一次交付这两份文件：${JSON.stringify(final.map(item => ({ path: item.path })))}。`
             + '\n然后调用 todo_write 核对完整计划，必须包含名为「交付 Markdown/HTML 报告」的步骤。成功的研究/综合/审阅/文件交付项标记 completed；失败成员项保留 pending 并说明，不能伪造完成。交付步骤实际成功后必须 completed，不得长期 in_progress。'
-            : '\n团队未完成研究。明确说明失败/取消及证据缺口，不得把回合结束描述为任务完成。')
+            : `\n团队未完成研究（run 目录：${run.directory}；已落盘专家底稿：${memberArtifacts.length ? memberArtifacts.join('、') : '无'}）。`
+              + '\n【主代理收尾约束】严禁主代理绕过专家团队流程去全盘搜索文件、重读底稿自行综合撰写 Markdown 主报告或手写 HTML 报告，也不要假装交付或把未完成步骤标为 completed。请立即直接向用户简洁、诚实地说明失败/取消原因、已完成阶段与已落盘底稿路径、未完成环节的缺口，并提示用户可重新发起研究。')
       }
       const decision = await next()
       if (decision.kind !== 'enter' || !notice) return decision
@@ -119,15 +131,21 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
     if (!context) return refresh
     await this.validate(context)
     if (context.mcp.length && !this.leases.has(agent)) {
-      const runtime = this.ctx.get('toolboxMcpRuntime')
-      if (!runtime) throw new Error('toolbox/mcp-runtime-unavailable')
-      const lease = await runtime.openTask(context, agent.ctx, signal)
-      const revoked = () => {
-        if (!signal.aborted) this.ctx.experts.revoke(agent)
+      const team = context.team ? this.ctx.experts.teams.find(item => item.id === context.team!.id) : undefined
+      const prior = readRun(agent.session.snapshotEvents())
+      const skipLeadMcp = Boolean(team?.mode === 'structured-research'
+        && (!prior || this.reruns.has(agent.id) || prior.settlement.delivery !== 'delivered'))
+      if (!skipLeadMcp) {
+        const runtime = this.ctx.get('toolboxMcpRuntime')
+        if (!runtime) throw new Error('toolbox/mcp-runtime-unavailable')
+        const lease = await runtime.openTask(context, agent.ctx, signal)
+        const revoked = () => {
+          if (!signal.aborted) this.ctx.experts.revoke(agent)
+        }
+        lease.signal.addEventListener('abort', revoked, { once: true })
+        this.leases.set(agent, { lease, release: async () => { lease.signal.removeEventListener('abort', revoked); await lease.close() } })
+        refresh = true
       }
-      lease.signal.addEventListener('abort', revoked, { once: true })
-      this.leases.set(agent, { lease, release: async () => { lease.signal.removeEventListener('abort', revoked); await lease.close() } })
-      refresh = true
     }
     return refresh
   }

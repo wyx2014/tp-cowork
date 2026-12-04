@@ -57,5 +57,5 @@ export function teamProfile(team: TeamItem, t: T): TeamProfile {
     examples: [{ title: t('teamGeneralExample'), prompt: t('teamPrompt') }], cases: [], outputs: [] }
 }
 
-const phases: Record<string, UiKey> = { analysis: 'teamPhaseAnalysis', discovery: 'teamPhaseDiscovery', validation: 'teamPhaseValidation', synthesis: 'teamPhaseSynthesis', review: 'teamPhaseReview' }
+const phases: Record<string, UiKey> = { preflight: 'teamPhasePreflight', analysis: 'teamPhaseAnalysis', discovery: 'teamPhaseDiscovery', validation: 'teamPhaseValidation', synthesis: 'teamPhaseSynthesis', review: 'teamPhaseReview' }
 export function phaseLabel(phase: string, t: T) { return phases[phase] ? t(phases[phase]) : phase }

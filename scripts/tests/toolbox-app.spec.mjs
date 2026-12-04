@@ -609,18 +609,18 @@ it('integrates capabilities into the native Add menu and delivers both teams', a
     expect(await page.getByRole('button', { name: '取消团队', exact: true }).count()).toBe(0)
     const runHeader = progress.locator('[data-disclosure-row]').first()
     if (await runHeader.getAttribute('aria-expanded') !== 'true') await runHeader.click()
-    const phases = index ? ['发现机会', '验证证据', '综合研究结论', '独立审阅报告'] : ['并行研究', '综合研究结论', '独立审阅报告']
+    const phases = index ? ['发现机会', '验证证据', '综合研究结论', '独立审阅报告'] : ['前置定级', '并行研究', '综合研究结论', '独立审阅报告']
     for (const phase of phases) {
       const header = progress.getByRole('button', { name: new RegExp('^' + phase) })
       if (await header.getAttribute('aria-expanded') !== 'true') await header.click()
     }
-    expect(await progress.locator('[data-member-label]').count()).toBe(index ? 7 : 6)
+    expect(await progress.locator('[data-member-label]').count()).toBe(7)
     const todos = page.getByTestId('todo-panel')
     await todos.waitFor()
     const todoHeader = todos.getByRole('button').first()
     if (await todoHeader.getAttribute('aria-expanded') !== 'true') await todoHeader.click()
-    expect(await todos.locator('li').count()).toBe(index ? 8 : 7)
-    expect(await todos.locator('li[data-status=completed]').count()).toBe(index ? 8 : 7)
+    expect(await todos.locator('li').count()).toBe(8)
+    expect(await todos.locator('li[data-status=completed]').count()).toBe(8)
     const reports = run.artifacts.filter(row => row.kind !== 'member' && row.sessionEventId)
     expect(reports).toHaveLength(2)
     for (const report of reports) {
@@ -963,14 +963,24 @@ async function selectReports(page) {
 // Only model output is scripted; native workflow, tools, files and Session events run normally.
 function reportAdapter(ctx) {
   let serial = 0
-  const adapter = new MockAdapter(Array.from({ length: 180 }, () => request => {
+  const adapter = new MockAdapter(Array.from({ length: 220 }, () => request => {
     const start = request.messages.findLastIndex(message => JSON.stringify(message).includes('团队研究状态：'))
     const current = start < 0 ? request.messages : request.messages.slice(start)
     const messages = JSON.stringify(current)
-    const paths = [...new Set([...messages.matchAll(/reports\/experts\/[a-zA-Z0-9_.-]+\/(?:[a-z-]+\.md|report\.html)/g)].map(match => match[0]))]
     const calls = current.filter(message => message.role === 'tool').length
     if (messages.includes('团队研究状态：')) {
-      if (calls === 0) return toolCallResponse('present-' + ++serial, 'present', { files: paths.filter(path => /report\.(md|html)$/.test(path)).map(path => ({ path })) })
+      if (calls === 0) {
+        const presentList = /调用 present 一次交付这两份文件：(\[[^\]]+\])/.exec(messages)
+        let files = []
+        if (presentList) {
+          try { files = JSON.parse(presentList[1].replace(/\\"/g, '"')) } catch { files = [] }
+        }
+        if (!files.length) {
+          const fallbackPaths = [...new Set([...messages.matchAll(/reports\/experts\/[a-zA-Z0-9_.-]+\/(?:[a-z-]+\.md|report\.html)/g)].map(match => match[0]))]
+          files = fallbackPaths.filter(path => /report\.(md|html)$/.test(path)).map(path => ({ path }))
+        }
+        return toolCallResponse('present-' + ++serial, 'present', { files })
+      }
       if (calls === 1) {
         const parent = ctx.sessions.list().findLast(session => session.header.origin !== 'subagent')
         const plan = parent?.snapshotEvents().findLast(event => event.type === 'todo/write')
@@ -978,6 +988,43 @@ function reportAdapter(ctx) {
       }
       return textResponse('已交付验收报告；缺少实时金融数据。')
     }
+    if (messages.includes('阶段任务：研究前置定级（Preflight）')) {
+      if (calls === 0) return toolCallResponse('structured-' + ++serial, 'structured_output', {
+        companyName: '隔离验收标的', ticker: '未确认', market: 'A股', currency: 'CNY',
+        fiscalYearNote: '以验收材料为准', infoRichness: 'C', infoRichnessReason: '隔离验收无实时数据',
+        strategyDirective: '如实声明缺少实时金融数据', dataSourcePlan: '降级声明', filePrefix: '隔离验收标的',
+      })
+      return textResponse('前置定级已完成。')
+    }
+    if (messages.includes('【审阅轮次】')) {
+      const reviewPath = /【审阅报告写入路径】(reports\/experts\/[^"\\\s]+)/.exec(messages)?.[1]
+        ?? /reports\/experts\/[a-zA-Z0-9_.-]+\/review\.md/.exec(messages)?.[0]
+      if (calls === 0 && reviewPath) return toolCallResponse('write-' + ++serial, 'write', {
+        file_path: reviewPath, content: '# 独立审阅报告\n\n审阅结论：PASS。缺少实时金融数据已注明。\n',
+      })
+      if (calls === 1) return toolCallResponse('structured-' + ++serial, 'structured_output', {
+        verdict: 'PASS', summary: '隔离验收审阅通过。', blockingIssues: [],
+        auditExecuted: false, auditSummary: '隔离验收无实时数据，已完成结构核查。',
+      })
+      return textResponse('独立审阅已完成。')
+    }
+    if (messages.includes('【目标单一真源 Markdown 文件路径】')) {
+      const mdPath = /【目标单一真源 Markdown 文件路径】\\n(reports\/experts\/[^"\\\s]+)/.exec(messages)?.[1]
+      if (calls === 0 && mdPath) return toolCallResponse('write-' + ++serial, 'write', {
+        file_path: mdPath,
+        content: '# 隔离验收报告\n\n研究日期：2026-10-15 | 信息丰富度：C级 | 数据源：未联网降级\n\n> ⚠️ **未能获取实时数据警告**：缺少实时金融数据，置信度低。\n\n## 一、核心投资结论\n\n来源：测试材料。日期：2026-10-15。缺少实时金融数据，置信度低。\n',
+      })
+      return textResponse('单一真源 Markdown 报告已写入。')
+    }
+    const structuredMemberPath = /中文分析报告写入：(reports\/experts\/[^"\\\s]+)/.exec(messages)?.[1]
+    if (structuredMemberPath) {
+      if (calls === 0) return toolCallResponse('write-' + ++serial, 'write', {
+        file_path: structuredMemberPath,
+        content: '# 隔离验收维度报告\n\n来源：测试材料。日期：2026-10-15。缺少实时金融数据，置信度低。\n',
+      })
+      return textResponse('已写入验收维度文件。')
+    }
+    const paths = [...new Set([...messages.matchAll(/reports\/experts\/[a-zA-Z0-9_.-]+\/(?:[a-z-]+\.md|report\.html)/g)].map(match => match[0]))]
     const targets = messages.includes('综合并交叉质证；') ? paths.filter(path => /report\.(md|html)$/.test(path)) : paths.slice(-1)
     if (calls < targets.length) {
       const path = targets[calls]

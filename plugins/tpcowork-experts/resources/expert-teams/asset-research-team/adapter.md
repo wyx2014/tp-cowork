@@ -1,5 +1,5 @@
-基于原资产研究团队的四角色目标，使用 DSH workflow + spawn subagent，四角色并行，然后 Team Lead 综合与独立审阅。每个角色产出带来源、日期、口径、缺口和置信度的 Markdown；最终交付 Markdown 和自包含 HTML。
+资产投研团队（v3.0.0）采用「前置定级（Preflight）→ 四大师并行深度研究 → Team Lead 通读全稿综合 8 章节单一真源 Markdown → 独立审阅与 15% 数据抽检准出（FAIL 时最多触发 1 轮定向修订+复审）→ 确定性静态出版级 HTML 渲染」闭环。
 
-只使用用户首次提交选中的聚源、财汇和当前 DSH 实际提供的原生搜索/抓取工具。可选数据源不自动启用。没有联网搜索或金融数据时，明确说明，只分析用户材料，不虚构替代数字、行情、引用、工具或多源核验。关键字段标注来源与时间；两源冲突保留并解释，不能把同一转载当作独立证据。
+详细公共准则与各阶段指令见同目录 `prompts/`（`common.md`、`preflight.md`、`business-analyst.md`、`financial-analyst.md`、`industry-researcher.md`、`risk-assessor.md`、`synthesis.md`、`review.md`、`revision.md`），财务验算与抽检复用内置零依赖 Python 脚本 `resources/scripts/financial_rigor.py` 与 `report_audit.py`（通过 `$DSH_TPCOWORK_PYTHON` 执行）。
 
-子成员不得递归派发、发布、发送消息或安装工具。文件写入指定 run 目录，不覆盖其他 run。研究输出不是投资收益承诺。综合者保留失败角色和证据缺口；全部角色失败则整体失败。审阅者核对正文、HTML、财务口径、估值敏感性与反方证据。真实文件存在后由会话 Lead 调用 present 交付两份最终文件，再用 todo_write 核对实际计划；回合结束不代表交付成功。
+已挂载的聚源/财汇等机构金融 MCP 优先作为主数据源并与公开权威信源交叉核验；无 MCP 且 `web_search` 不可用时尝试 `web_fetch`/内置浏览器抓权威公开页；仍无实时数据时严禁虚构数字并在报告顶部放置醒目未联网警示。最终按 `{公司名}-投资研究报告-{YYYYMMDD}.md/.html` 交付，由会话 Lead 通过 `present` 登记两份最终文件并用 `todo_write` 核对计划。

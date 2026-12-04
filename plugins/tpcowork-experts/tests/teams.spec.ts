@@ -17,7 +17,8 @@ describe('native team submission and delivery', () => {
     const settled = await h.wait()
     expect(settled.status, JSON.stringify(settled.run)).toBe('completed')
     const definition = (await loadTeams()).find(team => team.id === teamId)!
-    expect(phases).toEqual([...definition.phases, 'synthesis', 'review'])
+    const expectedPhases = [...(definition.mode === 'structured-research' && definition.preflight ? ['preflight'] : []), ...definition.phases, 'synthesis', 'review']
+    expect(phases).toEqual(expectedPhases)
     expect({ phases, settlement: settled.run!.settlement, roles: settled.run!.events.filter(event => event.type === 'member_finished').map(({ memberId, status }) => ({ memberId, status })).sort((a, b) => a.memberId!.localeCompare(b.memberId!)), outputs: settled.run!.artifacts.map(item => item.kind).sort() }).toMatchSnapshot()
     expect(peak).toBe(teamId === 'asset-research-team' ? 4 : 3)
     expect(settled.run!.artifacts.filter(item => item.kind === 'member')).toHaveLength(definition.members.length)
@@ -28,8 +29,14 @@ describe('native team submission and delivery', () => {
     const workflowStart = log.find(event => event.type === 'tool-workflow/run-start')!
     const workflowMembers = log.filter(event => event.type === 'tool-workflow/agent-start')
     expect(workflowStart.data).toMatchObject({ name: definition.name })
-    expect(workflowMembers).toHaveLength(definition.members.length + 2)
-    expect(workflowMembers.map(event => event.data.label).sort()).toEqual([...definition.members.map(member => member.name), '综合研究结论', '独立审阅报告'].sort())
+    const expectedLabels = [
+      ...(definition.mode === 'structured-research' && definition.preflight ? [definition.preflight.label ?? '研究前置定级'] : []),
+      ...definition.members.map(member => member.name),
+      definition.synthesis?.label ?? '综合研究结论',
+      definition.review?.label ?? '独立审阅报告',
+    ]
+    expect(workflowMembers).toHaveLength(expectedLabels.length)
+    expect(workflowMembers.map(event => event.data.label).sort()).toEqual(expectedLabels.sort())
     expect(log.findLast(event => event.type === 'tool-workflow/run-end')!.data).toMatchObject({ stopReason: 'completed' })
     const initialPlan = log.find(event => event.type === 'todo/write')!
     expect(initialPlan.seq).toBeLessThan(workflowStart.seq)
