@@ -282,6 +282,14 @@
     "guideProcess_standard_body": "结果优先，仅展示重要步骤和关键操作",
     "guideProcess_detailed": "完整过程",
     "guideProcess_detailed_body": "查看完整工作过程，方便调试和排查问题",
-    "loginAction": "开始登录"
+    "loginAction": "开始登录",
+    "sessionSearch": "搜索当前会话",
+    "sessionSearchInput": "搜索当前会话内容",
+    "sessionSearchPlaceholder": "搜索当前会话…",
+    "sessionSearchPrev": "上一个匹配项",
+    "sessionSearchNext": "下一个匹配项",
+    "sessionSearchClear": "清空搜索词",
+    "sessionSearchClose": "关闭搜索",
+    "sessionSearchNoResults": "未找到匹配内容"
   }
 }

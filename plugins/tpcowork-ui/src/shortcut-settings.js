@@ -1,6 +1,6 @@
 /** Core actions keep the DSH reference's product order; other commands follow by id. */
 const CORE_ORDER = new Map([
-  'shortcuts.open', 'session.new', 'sidebar.left.toggle', 'session.search', 'workspace.add', 'session.rename', 'session.fork',
+  'shortcuts.open', 'session.new', 'sidebar.left.toggle', 'session.search', 'tpcowork.session.search', 'workspace.add', 'session.rename', 'session.fork',
   'session.archive', 'settings.open', 'fontSize.increase', 'fontSize.decrease', 'workspace.openLocal', 'sidebar.right.toggle',
   'workspace.files', 'browser.new', 'terminal.new', 'pane.split', 'pane.fullscreen.toggle', 'page.refresh', 'page.close',
 ].map((id, index) => [id, index]));

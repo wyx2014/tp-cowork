@@ -86,6 +86,7 @@ it('boots layout without Host config through the browser Loader and retracts the
   slotsService.register({ name: 'main', key: 'conversation', children: {
     'conversation.hero.brand.mark': { kind: 'single', scope: 'root' },
     'conversation.input.dock': { kind: 'list', scope: 'session' },
+    'conversation.session.header.utilities': { kind: 'list', scope: 'session' },
   } }, () => null)
   const NativeTodo = () => null
   slotsService.register({ name: 'conversation.input.dock', id: 'todo', order: 0, locale: 'conversation' }, NativeTodo)
@@ -100,6 +101,7 @@ it('boots layout without Host config through the browser Loader and retracts the
   const slots = ['sidebar.brand.name', 'sidebar.brand.mark', 'conversation.hero.brand.mark'] as const
   for (const name of slots) expect(slotsService.entries(name)).toHaveLength(1)
   expect(slotsService.entries('conversation.input.dock').find(entry => entry.options.priority === -10)?.locale).toBe('tpcowork')
+  expect(slotsService.entriesOfSlot('conversation.session.header.utilities').find(entry => entry.options.id === 'tpcowork-session-search')?.options.order).toBe(10)
   expect(slotsService.entriesOfSlot('conversation.input.dock')).toHaveLength(1)
   expect(slotsService.entriesOfSlot('conversation.input.dock')[0].component).not.toBe(NativeTodo)
   expect(slotsService.entriesOfSlot('settings.launcher')[0].component).not.toBe(NativeSettings)
@@ -140,6 +142,7 @@ it('boots layout without Host config through the browser Loader and retracts the
   for (const name of slots) expect(slotsService.entries(name)).toHaveLength(0)
   expect(slotsService.entries('conversation.input.dock')).toHaveLength(1)
   expect(slotsService.entries('conversation.input.dock')[0].component).toBe(NativeTodo)
+  expect(slotsService.entries('conversation.session.header.utilities')).toHaveLength(0)
   expect(slotsService.entriesOfSlot('settings.launcher')).toHaveLength(1)
   expect(slotsService.entriesOfSlot('settings.launcher')[0].component).toBe(NativeSettings)
   expect(document.body.hasAttribute('data-tpcowork-ui')).toBe(false)

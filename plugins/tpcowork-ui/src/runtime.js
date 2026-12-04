@@ -51,6 +51,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
   const generalPreferences = createGeneralPreferences();
   const ShortcutSettings = createShortcutSettings(React, primitives);
   const NavigationControls = createNavigationControls(React, ReactDOM.createPortal, primitives, classes);
+  const SessionSearchControl = createSessionSearchControl(React, ReactDOM.createPortal, primitives);
   const ModelControls = createModelControls(React, ReactDOM.createPortal, primitives);
   const feedbackToast = createFloatingToast(React, ReactDOM.createPortal);
   const HelpMenu = createHelpMenu(React, ReactDOM.createPortal, primitives, brandIcon, classes.frame.frame, feedbackToast, appVersion);
@@ -282,6 +283,29 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
         name: 'conversation.input.dock', id: 'todo', order: 0, priority: -10, locale: 'tpcowork',
       }, TaskDock));
+      const sessionSearchRegistry = createSessionSearchRegistry(primitives.modalSelector);
+      ctx.effect(() => () => sessionSearchRegistry.dispose(), 'tpcowork: session search lifetime');
+      ctx.effect(() => sessionSearchRegistry.listen(), 'tpcowork: session search keys');
+      ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+        name: 'conversation.session.header.utilities', id: 'tpcowork-session-search', order: 10, locale: 'tpcowork',
+        inject: () => ({ registry: sessionSearchRegistry, shortcuts: ctx.get('shortcuts') }),
+      }, SessionSearchControl));
+      ctx.inject(['shortcuts'], scope => {
+        const tp = scope.locale.bind('tpcowork');
+        scope.effect(() => scope.shortcuts.register({
+          id: 'tpcowork.session.search', label: () => tp('sessionSearch'),
+          aliases: ['find', 'find in session', 'search session', 'session search'],
+          defaults: Object.fromEntries(['desktop:macos', 'desktop:windows', 'desktop:linux']
+            .map(profile => [profile, { code: 'KeyF', modifiers: ['primary'] }])),
+          regions: ['page', 'editable'], modals: [],
+          resolve: ({ modal }) => {
+            if (modal !== null) return { status: 'blocked', reason: 'modal' };
+            const controller = sessionSearchRegistry.activeController();
+            if (!controller) return { status: 'blocked', reason: 'unavailable' };
+            return { status: 'handled', run: () => { controller.openFromShortcut(); } };
+          },
+        }), 'tpcowork: session search shortcut');
+      });
       // Shadow the native model seat with the reference product's combined model and effort picker over the same
       // directory, and cycle the effort with its Control+T.
       ctx.inject(['shortcuts'], scope => {
