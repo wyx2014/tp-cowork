@@ -20,6 +20,7 @@ import { isUserInvocable, renderSkillContent } from '@deepseek-ai/dsh-skill'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import { AutomationError, AutomationEvidencePendingError, MISSED_SCHEDULE_REASON } from './errors.ts'
+import { emitAutomationLog } from './diagnostic-log.ts'
 import { runTitle } from './run-history.ts'
 import type {} from '@deepseek-ai/dsh-session-title'
 import type { AutomationExecution, AutomationExecutor, AutomationRecovery, AutomationRunOutcome,
@@ -232,16 +233,61 @@ export class DshAutomationExecutor implements AutomationExecutor {
       }))
       // Start our first turn before exposing the Session to other interactive callers.
       try { await bind({ ...binding, conversationAvailable: true }) }
-      catch { throw new AutomationEvidencePendingError() }
+      catch (error) {
+        emitAutomationLog(this.ctx, {
+          level: 'warn',
+          event: 'automation.executor.bind_failed',
+          msg: '自动化绑定会话可用状态失败，转为等待恢复。',
+          taskId: task.id,
+          runId: run.id,
+          sessionId,
+          error,
+        })
+        throw new AutomationEvidencePendingError()
+      }
       // This is a quiescence barrier, followed by exact durable evidence, never an idle=success inference.
       await agent.whenIdle()
       try { await this.ctx.sessions.flush(agent.session) }
-      catch { throw new AutomationEvidencePendingError() }
+      catch (error) {
+        emitAutomationLog(this.ctx, {
+          level: 'warn',
+          event: 'automation.executor.flush_failed',
+          msg: '自动化刷新会话持久化失败，转为等待恢复。',
+          taskId: task.id,
+          runId: run.id,
+          sessionId,
+          error,
+        })
+        throw new AutomationEvidencePendingError()
+      }
       try {
         const outcome = await this.recover({ task, run: { ...run, ...binding }, signal: new AbortController().signal })
-        if (!outcome) throw new AutomationEvidencePendingError()
+        if (!outcome) {
+          emitAutomationLog(this.ctx, {
+            level: 'warn',
+            event: 'automation.executor.outcome_missing',
+            msg: '自动化未读取到终态事件，转为等待恢复。',
+            taskId: task.id,
+            runId: run.id,
+            sessionId,
+          })
+          throw new AutomationEvidencePendingError()
+        }
         return outcome
-      } catch { throw new AutomationEvidencePendingError() }
+      } catch (error) {
+        if (!(error instanceof AutomationEvidencePendingError)) {
+          emitAutomationLog(this.ctx, {
+            level: 'warn',
+            event: 'automation.executor.recover_failed',
+            msg: '自动化读取执行终态失败，转为等待恢复。',
+            taskId: task.id,
+            runId: run.id,
+            sessionId,
+            error,
+          })
+        }
+        throw new AutomationEvidencePendingError()
+      }
     } catch (error) {
       if (error instanceof AutomationEvidencePendingError) throw error
       if (signal.aborted) return unavailable(signal)
@@ -250,7 +296,17 @@ export class DshAutomationExecutor implements AutomationExecutor {
       if (cancel) signal.removeEventListener('abort', cancel)
       // Retain the persisted Session; release only this executor's live Agent and scoped resources.
       try { await handle?.dispose() }
-      catch { this.ctx.logger.warn('自动化 Agent 清理失败。') }
+      catch (error) {
+        emitAutomationLog(this.ctx, {
+          level: 'warn',
+          event: 'automation.executor.dispose_failed',
+          msg: '自动化 Agent 清理失败。',
+          taskId: task.id,
+          runId: run.id,
+          sessionId,
+          error,
+        })
+      }
     }
   }
 

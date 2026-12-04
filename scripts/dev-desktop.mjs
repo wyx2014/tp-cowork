@@ -25,7 +25,7 @@ function missingDependencies(directory, sections) {
     .some(name => !existsSync(join(directory, 'node_modules', name, 'package.json'))))
 }
 
-const pluginNames = ['core', 'ui', 'workbench', 'browser', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'experts', 'pet']
+const pluginNames = ['core', 'ui', 'workbench', 'browser', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'diagnostics', 'experts', 'pet']
 const builtPlugins = pluginNames.filter(name => name !== 'workbench' && name !== 'pet')
 const harnessArtifacts = ['apps/desktop/lib/main.js', 'apps/desktop/lib/types/project-manager.js',
   'apps/desktop-host/lib/index.js', 'apps/cli/lib/bin.js', 'apps/web/dist/index.html']
@@ -38,6 +38,7 @@ function electronReady(harness) {
 
 function pluginsReady(product, harness) {
   const artifacts = ['tpcowork-core/model.js', 'tpcowork-ui/client.js', 'tpcowork-ui/upstream.css',
+    'tpcowork-diagnostics/lib/host.js',
     ...['browser', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'experts'].flatMap(name =>
       [`tpcowork-${name}/lib/host.js`, `tpcowork-${name}/lib/client.js`])]
   return artifacts.every(file => existsSync(join(product, 'plugins', file)))

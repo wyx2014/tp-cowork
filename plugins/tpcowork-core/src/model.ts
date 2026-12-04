@@ -11,6 +11,7 @@ import { resolveProfiles } from '../../../../deepseek-harness/packages/llm/llm-p
 import { authContextFrom, credentialStoreFrom } from '../../../../deepseek-harness/packages/llm/llm-pi-ai/src/auth.ts'
 import { discoverModels } from '../../../../deepseek-harness/packages/llm/llm-pi-ai/src/discovery.ts'
 import { chatModels, replacementModel, syncedModels, type ModelEntry } from './model-sync.ts'
+import { emitCoreLog, safeModelOrigin } from './diagnostic-log.ts'
 
 /** Ask the model server for its models once per launch, as nanobot-gui does; a failed ask keeps the built-in list. */
 const SYNC_TIMEOUT_MS = 15_000
@@ -116,6 +117,11 @@ export function apply(ctx: Context, config: ModelConfig): void {
       served.set(provider, models)
       servedRevision++
       republish()
+      emitCoreLog(ctx, {
+        level: 'info', module: 'model-config', event: 'model_config.sync_route.succeeded',
+        msg: `Synced ${String(models.length)} models for provider '${provider}'.`,
+        data: { provider, baseOrigin: safeModelOrigin(profile.baseURL), modelCount: models.length },
+      })
     }
     const defaults = defaultModel()
     const selection = defaults?.currentSelection()
@@ -141,10 +147,21 @@ export function apply(ctx: Context, config: ModelConfig): void {
     const lifetime = new AbortController()
     void (async () => {
       for (const [provider, profile] of Object.entries(raw())) {
+        const startedAt = Date.now()
         try {
           await credentialReady(provider, lifetime.signal)
           await syncRoute(provider, profile, AbortSignal.any([lifetime.signal, AbortSignal.timeout(SYNC_TIMEOUT_MS)]))
-        } catch { /* unreachable or refused: keep the built-in list until the next launch */ }
+        } catch (error) {
+          if (!lifetime.signal.aborted) {
+            emitCoreLog(ctx, {
+              level: 'warn', module: 'model-config', event: 'model_config.sync_route.failed',
+              msg: `Static model route sync failed for provider '${provider}'; keeping built-in model list.`,
+              durationMs: Date.now() - startedAt,
+              data: { provider, baseOrigin: safeModelOrigin(profile.baseURL) },
+              error,
+            })
+          }
+        }
       }
     })()
     return () => { lifetime.abort() }

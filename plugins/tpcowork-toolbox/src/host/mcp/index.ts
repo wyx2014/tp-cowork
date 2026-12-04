@@ -16,6 +16,7 @@ import { connect, DEFAULT_PROBE_FAILURE, McpConnectError, type McpFailureReason 
 import type { GatewayMcpConnection } from './gateway.ts'
 import { parseDefinition, editorEntrySchema, importRequestSchema, idSchema } from './schema.ts'
 import { hostContribution } from './remote.ts'
+import { emitDiagnosticLog, sanitizeUrlForLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 export { defaultMcpDefinitions } from './defaults.ts'
 
 export const name = 'toolbox-mcp'
@@ -100,7 +101,14 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   }
   changed(id?: string): void {
     void this.ctx.parallel('toolbox/changed', { domain: 'mcp', revision: ++this.revision, ...(id ? { id } : {}) })
-      .catch(() => { this.ctx.logger.warn('toolbox-mcp: 状态订阅者处理失败。') })
+      .catch(error => {
+        emitDiagnosticLog(this.ownerCtx, {
+          level: 'warn', module: 'mcp', event: 'mcp.changed_listener.failed',
+          msg: 'MCP state change listener failed.',
+          data: { ...(id ? { serverId: id } : {}) },
+          error,
+        })
+      })
   }
   private localRecords(): McpRecord[] {
     const ids = new Set<string>()
@@ -135,7 +143,14 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   }
   private dropGateway(id: string): void {
     this.gateway.delete(id)
-    void this.stopId(id).catch(() => this.ctx.logger.warn('Managed MCP shutdown failed.'))
+    void this.stopId(id).catch(error => {
+      emitDiagnosticLog(this.ownerCtx, {
+        level: 'warn', module: 'mcp', event: 'mcp.gateway.shutdown_failed',
+        msg: `Managed MCP '${id}' shutdown failed.`,
+        data: { serverId: id },
+        error,
+      })
+    })
     this.observations.delete(id)
     this.lastFailure.delete(id)
     this.discovered.delete(id)
@@ -205,6 +220,25 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       connection: snapshot?.state ?? 'disconnected', generation: snapshot?.generation ?? 0, toolCount: snapshot?.toolCount ?? 0,
       ...(snapshot ? { observedAt: snapshot.observedAt } : {}), credentials }
   }
+  diagnosticSnapshot(): Record<string, unknown> {
+    const servers = this.records().map(row => {
+      const def = row.definition
+      const obs = this.observations.get(def.id)
+      const failure = this.lastFailure.get(def.id)
+      return {
+        name: def.id,
+        label: def.label,
+        managed: Boolean(row.managed),
+        enabled: def.enabled,
+        transport: def.transport === 'streamable-http' ? 'http' : 'stdio',
+        state: obs?.state ?? 'disconnected',
+        toolCount: obs?.toolCount ?? this.discovered.get(def.id) ?? 0,
+        lastError: failure ? failure.code : null,
+      }
+    })
+    return { gatewayLoading: this.gatewayLoading, servers }
+  }
+
   async inventory(): Promise<Catalog<McpItem>> {
     const revision = this.revision
     const items = await Promise.all(this.records().map(row => this.item(row)))
@@ -329,6 +363,10 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     const entry = this.editorEntry(request)
     const activity = this.activity([], signal)
     const isolated = createScope(this.ownerCtx, {})
+    const startedAt = Date.now()
+    const endpoint = entry.definition.transport === 'streamable-http'
+      ? sanitizeUrlForLog(entry.definition.endpoint)
+      : entry.definition.command
     let toolCount = 0
     try {
       const connection = await connect(isolated.ctx, entry.definition, activity.controller.signal, this.config.connectTimeoutMs, snapshot => {
@@ -337,7 +375,16 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       await connection.close()
       activity.controller.signal.throwIfAborted()
       return { ok: true, toolCount }
-    } catch { return { ok: false, toolCount: 0 } }
+    } catch (error) {
+      emitDiagnosticLog(this.ownerCtx, {
+        level: 'warn', module: 'mcp', event: 'mcp.probe_draft.failed',
+        msg: `Draft MCP probe failed for '${entry.definition.id}'.`,
+        durationMs: Date.now() - startedAt,
+        data: { serverId: entry.definition.id, transport: entry.definition.transport, endpoint },
+        error,
+      }, Object.values(entry.secretValues ?? {}))
+      return { ok: false, toolCount: 0 }
+    }
     finally { await isolated.dispose(); this.finish(activity) }
   }
   async setEnabled(request: { expectedRevision: number; id: string; enabled: boolean }): Promise<McpItem> {
@@ -394,14 +441,34 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     const token = {}
     this.probes.set(request.id, activity)
     const isolated = createScope(this.ownerCtx, {})
+    const startedAt = Date.now()
+    const endpoint = row.definition.transport === 'streamable-http'
+      ? sanitizeUrlForLog(row.definition.endpoint)
+      : row.definition.command
     let successful: McpItem | undefined
     try {
       const connection = await this.connectRecord(isolated.ctx, row, activity.controller.signal, snapshot => this.observe(token, request.id, snapshot))
       successful = await this.item(row)
       await connection.close()
+      emitDiagnosticLog(this.ownerCtx, {
+        level: 'info', module: 'mcp', event: 'mcp.probe.succeeded',
+        msg: `MCP probe succeeded for '${request.id}'.`,
+        durationMs: Date.now() - startedAt,
+        data: { serverId: request.id, transport: row.definition.transport, endpoint, managed: Boolean(row.managed), toolCount: successful.toolCount },
+      })
     } catch (error) {
+      const aborted = activity.controller.signal.aborted
+      emitDiagnosticLog(this.ownerCtx, {
+        level: aborted ? 'warn' : 'error', module: 'mcp', event: 'mcp.probe.failed',
+        msg: `MCP probe failed for '${request.id}'.`,
+        durationMs: Date.now() - startedAt,
+        data: {
+          serverId: request.id, transport: row.definition.transport, endpoint, managed: Boolean(row.managed), aborted,
+          classifiedCode: error instanceof McpConnectError ? error.reason.code : DEFAULT_PROBE_FAILURE.code,
+        },
+        error,
+      })
       if (this.records().some(current => current.definition.id === request.id && current.revision === row.revision)) {
-        const aborted = activity.controller.signal.aborted
         if (aborted) this.lastFailure.delete(request.id)
         else this.lastFailure.set(request.id, error instanceof McpConnectError ? error.reason : DEFAULT_PROBE_FAILURE)
         this.observe(token, request.id, { serverName: request.id, state: aborted ? 'disconnected' : 'error', generation: 0, toolCount: 0, observedAt: Date.now() })
@@ -451,8 +518,11 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     })
     // A management disable/remove stops this task's complete MCP scope.
     activity.close = close
+    const startedAt = Date.now()
+    let activeServerId: string | undefined
     try {
       for (const row of rows) {
+        activeServerId = row.definition.id
         const ready = await this.item(row)
         if (ready.readiness.state === 'blocked') throw new Error('toolbox/mcp-needs-configuration')
         const token = {}
@@ -474,7 +544,21 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       // Revalidate at the end of asynchronous preparation; no stale config can reach execution.
       for (const row of rows) if (this.find(row.definition.id).revision !== row.revision) throw new Error('toolbox/mcp-stale-config')
       return { close, signal: activity.controller.signal }
-    } catch {
+    } catch (error) {
+      emitDiagnosticLog(this.ownerCtx, {
+        level: activity.controller.signal.aborted ? 'warn' : 'error',
+        module: 'mcp', event: 'mcp.open_task.failed',
+        msg: `Failed to prepare MCP task lease for session '${context.sessionId}'.`,
+        sessionId: context.sessionId,
+        durationMs: Date.now() - startedAt,
+        data: {
+          taskId: context.taskId,
+          ...(activeServerId ? { serverId: activeServerId } : {}),
+          serverIds: rows.map(row => row.definition.id),
+          aborted: activity.controller.signal.aborted,
+        },
+        error,
+      })
       await close()
       throw new Error('toolbox/mcp-task-unavailable: MCP 准备失败或已取消，请刷新配置后重新提交任务。')
     }

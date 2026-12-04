@@ -26,6 +26,7 @@ import { userSkillsDirectory } from './user-directory.ts'
 import { getCallSetup, saveCallSetup } from './call-settings.ts'
 import { applyCallCommands } from './call-command.ts'
 import type { CallSetupRequest, SaveCallSetup } from '../../contracts/call.ts'
+import { emitDiagnosticLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 
 export const name = 'toolbox-skills'
 export const inject = ['skills', 'typert', 'settings', 'profileContext']
@@ -65,6 +66,13 @@ export class ToolboxSkills extends TypertRemoteService implements SkillsApi {
   constructor(ctx: Context, readonly config: Config, readonly installer: SkillInstaller, private readonly invalidateProvider: () => void) {
     super(ctx, 'toolboxSkills')
     ctx.on('agent/disposed', ({ agent }) => { this.digests.delete(agent.id) })
+  }
+  diagnosticSnapshot(): Record<string, unknown> {
+    const names = [...new Set([...this.entries.values()].map(entry => entry.name))].sort()
+    return {
+      installedSkillCount: names.length,
+      installedSkills: names.slice(0, 100),
+    }
   }
   changed(): void {
     this.revision++
@@ -125,7 +133,14 @@ export class ToolboxSkills extends TypertRemoteService implements SkillsApi {
           if (!files.length) { ready.state = 'unknown'; ready.reasons.push({ code: 'opaque-resources', message: '该提供方未公开可验证的技能资源，请使用原生管理入口。' }) }
           if (!entry.selected) { ready.state = 'blocked'; ready.reasons.push({ code: 'shadowed', message: '同名技能由更高优先级来源提供。' }) }
           items.push({ id, name: candidate.name, description: candidate.description, origin, provider: candidate.provider, version, fingerprint: hash, installed: true, enabled: entry.enabled, invocation: { ...candidate.invocation }, readiness: ready, resources: files.map(file => file.path).sort(), ...(candidate.path ? { path: candidate.path } : {}), managed, ...(hubSkillId ? { hubSkillId } : {}) })
-        } catch {
+        } catch (error) {
+          emitDiagnosticLog(this.ctx, {
+            level: 'warn', module: 'skillhub', event: 'skills.inventory.item_failed',
+            msg: `Failed to inspect skill resources for '${candidate.name}'.`,
+            ...(request.sessionId ? { sessionId: request.sessionId } : {}),
+            data: { skillId: id, skillName: candidate.name, provider: candidate.provider },
+            error,
+          })
           items.push({ id, name: candidate.name, description: candidate.description, origin: 'user', provider: candidate.provider, version: 'unknown', fingerprint: '', installed: true, enabled: entry.enabled, invocation: { ...candidate.invocation }, readiness: { state: 'error', reasons: [{ code: 'invalid-resources', message: '技能资源不可读取或不完整。' }] }, resources: [], ...(candidate.path ? { path: candidate.path } : {}), managed: false })
         }
       }

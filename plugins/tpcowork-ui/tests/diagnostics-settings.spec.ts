@@ -46,3 +46,40 @@ it('explains when this desktop build cannot export', async () => {
   fireEvent.click(screen.getByRole('button', { name: '导出…' }))
   await waitFor(() => expect(screen.getByText(/当前桌面版本不支持导出诊断信息/u)).toBeTruthy())
 })
+
+it('prefers window.dshDesktop.diagnostics.exportToFile when available and logs failures', async () => {
+  const registered: { options: Record<string, unknown>; component: (props: { t: typeof t }) => React.ReactNode }[] = []
+  const ctx = {
+    locale: { getSnapshot: () => ({ active: 'zh-CN' }) },
+    slots: {
+      inject: (_name: string, register: () => unknown) => register(),
+      register: (options: Record<string, unknown>, component: (props: { t: typeof t }) => React.ReactNode) => { registered.push({ options, component }) },
+    },
+  }
+  const legacyRequest = vi.fn()
+  const exportToFile = vi.fn(async () => ({ canceled: false, error: 'disk full' }))
+  const logRendererEvent = vi.fn()
+  installDiagnosticsSettings(
+    ctx,
+    React,
+    primitives,
+    42,
+    { request: legacyRequest },
+    { exportToFile, logRendererEvent },
+    () => ({ id: 'sess_settings_1' }),
+  )
+  render(React.createElement(registered[0]!.component, { t }))
+  fireEvent.click(screen.getByRole('button', { name: '导出…' }))
+  await waitFor(() => expect(exportToFile).toHaveBeenCalledWith({
+    windowHours: 24,
+    sessionId: 'sess_settings_1',
+    includeSession: true,
+  }))
+  expect(legacyRequest).not.toHaveBeenCalled()
+  expect(logRendererEvent).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'warn',
+    module: 'ui',
+    event: 'ui.diagnostics.settings_export_failed',
+  }))
+  await waitFor(() => expect(screen.getByText(/诊断日志导出失败/u)).toBeTruthy())
+})

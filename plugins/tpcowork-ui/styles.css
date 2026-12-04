@@ -1653,10 +1653,12 @@ body:has(.tpcowork-help-floating) header:has(> [data-conversation-header-leading
   display: grid; place-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px;
   background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); cursor: pointer; font-size: 17px;
 }
+.tpcowork-feedback-switches { display: grid; gap: 8px; }
 .tpcowork-feedback-logs {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; border-radius: 8px;
   border: 1px solid var(--dsw-alias-border-l3);
 }
+.tpcowork-feedback-logs[data-disabled="true"] { opacity: 0.65; }
 .tpcowork-feedback-logs > button { flex: none; }
 .tpcowork-feedback-logs > span { display: grid; gap: 3px; }
 .tpcowork-feedback-logs small, .tpcowork-feedback-progress { color: var(--dsw-alias-label-secondary); }

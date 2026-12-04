@@ -7,6 +7,20 @@ import type {} from '@deepseek-ai/dsh-app-boot'
 import type {} from '../../../../tpcowork-core/src/gateway-contract.ts'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { randomUUID, webcrypto } from 'node:crypto'
+import { openAsBlob } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { homedir, release } from 'node:os'
+import { join } from 'node:path'
+import { z as zod } from 'zod'
+import {
+  collectDiagnosticsBundle,
+  COMPACT_DIAGNOSTIC_BUNDLE_BYTES,
+  LEGACY_FEEDBACK_ARCHIVE_BYTES,
+  MAX_DIAGNOSTIC_EVIDENCE_BYTES,
+} from '../../../../tpcowork-diagnostics/src/archive.ts'
+import type { CollectBundleOptions, CollectedDiagnosticsBundle, DiagnosticsService } from '../../../../tpcowork-diagnostics/src/contract.ts'
+import { emitDiagnosticLog, serializeDiagnosticError } from '../../../../tpcowork-diagnostics/src/logger.ts'
+import { maskSecrets, truncateText } from '../../../../tpcowork-diagnostics/src/mask-secrets.ts'
 import type {} from '../../host.ts'
 import type { InstallSource, TpcoworkHubApi, TpcoworkHubFile, TpcoworkHubLoginChannel, TpcoworkHubSkill } from '../../contracts/index.ts'
 import type { ResolvedSourcePackage, SkillInstaller } from '../installer/index.ts'
@@ -35,10 +49,13 @@ export interface Config {
   /** Internal APIs skills may call with the user's login through the relay: name → base URL. `hub` is always the Hub. */
   apis: Record<string, string>
 }
+declare const __TPCOWORK_HUB_ENV__: string | undefined
 declare const __TPCOWORK_HUB_ENDPOINT__: string | undefined
 declare const __TPCOWORK_HUB_OUTSOURCE_ENDPOINT__: string | undefined
 /** The local Hub that unbuilt source and tests use; `hub-environments.json` `local` lists the same address. */
 export const LOCAL_HUB_ENDPOINT = 'http://localhost:8080'
+/** Environment label baked in at build time (`local`, `test`, `production`). */
+export const HUB_ENV: string = typeof __TPCOWORK_HUB_ENV__ === 'string' && __TPCOWORK_HUB_ENV__ ? __TPCOWORK_HUB_ENV__ : 'local'
 /**
  * This build's TP Cowork Hub, baked in by the toolbox build from `hub-environments.json` and `TPCOWORK_HUB_ENV`.
  * Profiles keep no Hub address of their own, so installing a production build over a test one switches Hubs.
@@ -62,12 +79,55 @@ const VERIFY_INTERVAL_MS = 5 * 60_000
 const VERIFY_TIMEOUT_MS = 5_000
 const MODEL_REFRESH_MS = 5 * 60_000
 const FALLBACK_CHECK_MS = 30_000
+const FEEDBACK_UPLOAD_TIMEOUT_MS = 120_000
+const MAX_FEEDBACK_LOG_ERROR_CHARS = 500
 const FILE_DOWNLOAD_CONCURRENCY = 6
 const DEFAULT_DOWNLOAD_RETRY_DELAYS_MS = [300, 1000] as const
 const retryableErrors = new WeakSet<TpcoworkHubError>()
+const httpStatusByError = new WeakMap<TpcoworkHubError, number>()
 function markRetryable(error: TpcoworkHubError): TpcoworkHubError {
   retryableErrors.add(error)
   return error
+}
+function withHttpStatus(error: TpcoworkHubError, status: number): TpcoworkHubError {
+  httpStatusByError.set(error, status)
+  return error
+}
+function httpStatusOf(error: unknown): number | undefined {
+  return error instanceof TpcoworkHubError ? httpStatusByError.get(error) : undefined
+}
+const feedbackUploadReceiptSchema = zod.union([
+  feedbackReceiptSchema,
+  zod.object({ id: feedbackReceiptSchema }).passthrough().transform(value => value.id),
+])
+function decodeDataUrlImage(dataUrl: string, index: number): { blob: Blob; filename: string } {
+  const match = /^data:(image\/(png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/u.exec(dataUrl)
+  if (!match) throw new TpcoworkHubError('invalid-request', { field: 'images' })
+  const mime = match[1]!
+  const ext = match[2] === 'jpeg' ? 'jpg' : match[2]!
+  const bytes = Buffer.from(match[3]!.replace(/\s+/g, ''), 'base64')
+  return {
+    blob: new Blob([bytes], { type: mime }),
+    filename: `screenshot-${index + 1}.${ext}`,
+  }
+}
+function classifyHubRoute(
+  route: string,
+  hasDownloadOp: boolean,
+  body?: RequestInit['body'],
+): { module: string; tag: string } {
+  if (hasDownloadOp) return { module: 'skillhub', tag: 'hub-download' }
+  if (route === '/tpcoworkapi/users/login') return { module: 'auth', tag: 'auth' }
+  if (route === '/tpcoworkapi/convex/query' && typeof body === 'string' && body.includes('"users:me"')) {
+    return { module: 'auth', tag: 'auth' }
+  }
+  if (route.startsWith('/tpcoworkapi/feedback/')) return { module: 'feedback', tag: 'feedback' }
+  if (route === '/tpcoworkapi/client-config' || route.startsWith('/tpcoworkapi/model-fallback/')) {
+    return { module: 'model-config', tag: 'model-config' }
+  }
+  if (route.startsWith('/tpcoworkapi/client/')) return { module: 'skillhub', tag: 'presence' }
+  if (route.includes('/mcp/')) return { module: 'mcp', tag: 'mcp' }
+  return { module: 'skillhub', tag: 'skillhub' }
 }
 function safeOrigin(raw: string): string {
   try { return new URL(raw).origin } catch { return 'unconfigured' }
@@ -175,6 +235,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private activeSessionEndpoint: string | undefined
   private gatewayMcps: readonly GatewayMcpConnection[] = []
   private gatewayLoading = false
+  private lastFallbackRevision: string | null = null
+  private lastLoggedIn = false
   private resetGatewaySession: (() => void) | undefined
   private readonly clientMetadata: ClientMetadata
   private readonly presence: PresenceController
@@ -296,15 +358,19 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           if (!record || !allowed.has(record.endpoint) || !record.token || record.expired || !record.user) {
             configuredSessionId = undefined
             fallbackRevision = null
+            this.lastFallbackRevision = null
+            this.lastLoggedIn = false
             this.setGatewayMcps([])
             finishGatewayLoading()
             scope.tpcoworkGateway.clear(record?.expired ? 'expired' : 'signed_out')
             return
           }
+          this.lastLoggedIn = true
           const sessionId = `${record.endpoint}\0${record.user.id}\0${record.token}`
           if (configuredSessionId !== sessionId) {
             configuredSessionId = undefined
             fallbackRevision = null
+            this.lastFallbackRevision = null
             scope.tpcoworkGateway.clear('loading')
             this.setGatewayMcps([])
             this.setGatewayLoading(true)
@@ -325,7 +391,18 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           active.throwIfAborted()
           if (current !== revision) return
           configuredSessionId = sessionId
-          fallbackRevision = typeof fallback === 'string' ? fallback : null
+          const nextFallbackRevision = typeof fallback === 'string' ? fallback : null
+          if (nextFallbackRevision !== fallbackRevision) {
+            emitDiagnosticLog(scope, {
+              level: 'info',
+              module: 'model-config',
+              event: 'model_config.fallback.applied',
+              msg: `Model fallback revision updated (${fallbackRevision ?? 'none'} -> ${nextFallbackRevision ?? 'none'})`,
+              data: { previousRevision: fallbackRevision, nextRevision: nextFallbackRevision },
+            })
+          }
+          fallbackRevision = nextFallbackRevision
+          this.lastFallbackRevision = nextFallbackRevision
           if (fallbackRevision !== null) {
             this.setGatewayMcps([])
             finishGatewayLoading()
@@ -333,17 +410,40 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           }
           const connection = scope.tpcoworkGateway.modelConnection()
           const key = connection && scope.tpcoworkGateway.readModelKey(connection.grantId)
+          const mcpStartedAt = Date.now()
           try {
             const mcps = connection && key && record.expiresAt !== undefined
               ? await loadGatewayMcps(connection.baseURL, key, record.expiresAt, active, {
                 skipped: (name, reason) => scope.logger.warn(`Personal gateway MCP '${name}' was skipped: ${reason}.`),
+                log: (level, event, msg, data, error) => {
+                  emitDiagnosticLog(scope, {
+                    level,
+                    module: 'mcp',
+                    event,
+                    msg,
+                    ...(typeof data?.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
+                    ...(data !== undefined ? { data } : {}),
+                    ...(error !== undefined ? { error: serializeDiagnosticError(error) } : {}),
+                  })
+                },
               }) : []
             active.throwIfAborted()
             if (current === revision) this.setGatewayMcps(mcps)
-          } catch {
+          } catch (error) {
             if (current === revision && !active.aborted) {
               this.setGatewayMcps([])
-              scope.logger.warn('Personal gateway MCP catalog is unavailable.')
+              emitDiagnosticLog(scope, {
+                level: 'warn',
+                module: 'mcp',
+                event: 'mcp.gateway.catalog_failed',
+                msg: 'Personal gateway MCP catalog is unavailable.',
+                durationMs: Date.now() - mcpStartedAt,
+                data: {
+                  ...(connection ? { baseOrigin: safeOrigin(connection.baseURL) } : {}),
+                  ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
+                },
+                error: serializeDiagnosticError(error),
+              })
             }
           } finally {
             finishGatewayLoading()
@@ -351,19 +451,46 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         }).catch(error => {
           if (current !== revision) return
           const authLost = error instanceof TpcoworkHubError && ['tpcoworkhub/session-expired', 'tpcoworkhub/login-required', 'tpcoworkhub/not-configured', 'tpcoworkhub/protocol'].includes(error.code)
+          const errCode = error instanceof TpcoworkHubError ? error.code : undefined
+          const httpStatus = httpStatusOf(error)
           if (configuredSessionId && !authLost && scope.tpcoworkGateway.status !== 'signed_out' && scope.tpcoworkGateway.status !== 'expired') {
             nextFullRefresh = Date.now() + FALLBACK_CHECK_MS
             finishGatewayLoading()
-            scope.logger.warn('Personal model configuration refresh failed; keeping active configuration.')
+            emitDiagnosticLog(scope, {
+              level: 'warn',
+              module: 'model-config',
+              event: 'model_config.refresh.failed_kept_active',
+              msg: `Personal model configuration refresh failed; keeping active configuration (${errCode ?? sanitizeErrorCause(error)}).`,
+              data: {
+                ...(errCode !== undefined ? { errCode } : {}),
+                ...(httpStatus !== undefined ? { httpStatus } : {}),
+                reason: sanitizeErrorCause(error),
+              },
+              error: serializeDiagnosticError(error),
+            })
             return
           }
           configuredSessionId = undefined
           fallbackRevision = null
+          this.lastFallbackRevision = null
           const expired = error instanceof TpcoworkHubError && error.code === 'tpcoworkhub/session-expired'
+          if (expired) this.lastLoggedIn = false
           this.setGatewayMcps([])
           finishGatewayLoading()
           scope.tpcoworkGateway.clear(expired ? 'expired' : 'unavailable')
-          scope.logger.warn('Personal model configuration is unavailable; sign in or check the Hub configuration.')
+          emitDiagnosticLog(scope, {
+            level: 'warn',
+            module: 'model-config',
+            event: 'model_config.refresh.unavailable',
+            msg: `Personal model configuration is unavailable; sign in or check the Hub configuration (${errCode ?? sanitizeErrorCause(error)}).`,
+            data: {
+              ...(errCode !== undefined ? { errCode } : {}),
+              ...(httpStatus !== undefined ? { httpStatus } : {}),
+              expired,
+              reason: sanitizeErrorCause(error),
+            },
+            error: serializeDiagnosticError(error),
+          })
         }).finally(() => {
           if (inFlight?.controller === loading) inFlight = undefined
           finishGatewayLoading()
@@ -400,10 +527,33 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           active.throwIfAborted()
           const marker = (result as { revision?: unknown } | null)?.revision
           if ((marker === null || typeof marker === 'string') && marker !== fallbackRevision && checkController === checking) {
+            emitDiagnosticLog(scope, {
+              level: 'info',
+              module: 'model-config',
+              event: 'model_config.fallback.revision_changed',
+              msg: `Model fallback status changed (${fallbackRevision ?? 'none'} -> ${marker ?? 'none'}); triggering refresh`,
+              data: { previousRevision: fallbackRevision, nextRevision: marker },
+            })
             checkController = undefined
             void refresh()
           }
-        }).catch(() => undefined).finally(() => { if (checkController === checking) checkController = undefined })
+        }).catch(error => {
+          if (checking.signal.aborted || this.lifetime.signal.aborted) return
+          const errCode = error instanceof TpcoworkHubError ? error.code : undefined
+          const httpStatus = httpStatusOf(error)
+          emitDiagnosticLog(scope, {
+            level: 'warn',
+            module: 'model-config',
+            event: 'model_config.fallback_poll.failed',
+            msg: `Model fallback status poll failed (${errCode ?? sanitizeErrorCause(error)})`,
+            data: {
+              ...(errCode !== undefined ? { errCode } : {}),
+              ...(httpStatus !== undefined ? { httpStatus } : {}),
+              reason: sanitizeErrorCause(error),
+            },
+            error: serializeDiagnosticError(error),
+          })
+        }).finally(() => { if (checkController === checking) checkController = undefined })
       }
       scope.on('credentials/record-updated', key => { if (key === sessionKey) void refresh() })
       scope.effect(() => {
@@ -443,6 +593,17 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           unauthorized: (_api, token) => this.expire(token),
           timeoutMs: config.requestTimeoutMs,
           maxBytes: config.maxResponseBytes,
+          log: (level, event, msg, data, error) => {
+            emitDiagnosticLog(this.ctx, {
+              level,
+              module: 'skillhub',
+              event,
+              msg,
+              ...(typeof data?.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
+              ...(data !== undefined ? { data } : {}),
+              ...(error !== undefined ? { error: serializeDiagnosticError(error) } : {}),
+            })
+          },
         }).then((relay) => {
           if (closed) { void relay.close(); return }
           stop = relay.close
@@ -455,7 +616,15 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             },
             resolve: () => ({ DSH_TPCOWORK_API_URL: relay.url, DSH_TPCOWORK_API_KEY: relay.key, DSH_TPCOWORK_PYTHON: bundledPythonPath() }),
           })
-        }, (error: unknown) => { ctx.logger.warn(`tpcowork skill API relay did not start: ${String(error)}`) })
+        }, (error: unknown) => {
+          emitDiagnosticLog(this.ctx, {
+            level: 'warn',
+            module: 'skillhub',
+            event: 'relay.start_failed',
+            msg: `tpcowork skill API relay did not start: ${sanitizeErrorCause(error)}`,
+            error: serializeDiagnosticError(error),
+          })
+        })
         return () => { closed = true; unregister?.(); void stop?.() }
       }, 'toolbox-tpcoworkhub: skill API relay')
     })
@@ -512,6 +681,23 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     void pending.then(() => this.pending.delete(pending), () => this.pending.delete(pending))
     return pending
   }
+  private resolveDshHome(): string {
+    const profile = this.ctx.get('profileContext') as { readonly home?: string; readonly dir?: string } | undefined
+    return profile?.home?.trim() || profile?.dir?.trim() || process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
+  }
+  /** Credential-free snapshot consumed by tpcowork-diagnostics for environment.json. */
+  diagnosticSnapshot(): Record<string, unknown> {
+    let hubOrigin = 'unconfigured'
+    try { hubOrigin = safeOrigin(this.endpoint()) } catch { /* unconfigured */ }
+    return {
+      hubEnv: HUB_ENV,
+      hubOrigin,
+      loginChannel: this.loginChannel,
+      loggedIn: this.lastLoggedIn,
+      fallbackRevision: this.lastFallbackRevision,
+      gatewayMcpCount: this.gatewayMcps.length,
+    }
+  }
   private async stored(): Promise<Session | undefined> {
     try {
       const allowed = this.allowedEndpoints()
@@ -528,7 +714,18 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       await this.expire(record.token, record, record.endpoint)
       return { endpoint: record.endpoint, expired: true }
     }
-    catch { throw new TpcoworkHubError('credentials-unavailable') }
+    catch (error) {
+      if (!this.lifetime.signal.aborted) {
+        emitDiagnosticLog(this.ctx, {
+          level: 'error',
+          module: 'auth',
+          event: 'auth.credentials.read_failed',
+          msg: 'Failed to read stored TP Cowork Hub session credentials',
+          error: serializeDiagnosticError(error),
+        })
+      }
+      throw new TpcoworkHubError('credentials-unavailable')
+    }
   }
   private async token(): Promise<string> {
     const allowed = this.allowedEndpoints()
@@ -541,7 +738,17 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   }
   /** Host-only action. The stored account grant never leaves the request path. */
   dialCisco(endpoints: CiscoEndpoints, contact: CiscoContact, signal: AbortSignal): Promise<string> {
-    return this.run(signal, async active => dialCisco(endpoints, contact, await this.token(), active))
+    return this.run(signal, async active => dialCisco(endpoints, contact, await this.token(), active, (level, event, msg, data, error) => {
+      emitDiagnosticLog(this.ctx, {
+        level,
+        module: 'skillhub',
+        event,
+        msg,
+        ...(typeof data?.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
+        ...(data !== undefined ? { data } : {}),
+        ...(error !== undefined ? { error: serializeDiagnosticError(error) } : {}),
+      })
+    }))
   }
   /**
    * Ask the Hub whether a same-day desktop grant is still valid upstream. Otherwise a restored account would
@@ -554,13 +761,31 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     if (checked !== undefined && Date.now() - checked < VERIFY_INTERVAL_MS) return Promise.resolve()
     let pending = this.verifying.get(key)
     if (pending === undefined) {
+      const startedAt = Date.now()
       pending = this.run(AbortSignal.timeout(VERIFY_TIMEOUT_MS), async active => {
         const raw = await this.request('/tpcoworkapi/convex/query', { method: 'POST', body: JSON.stringify({ path: 'users:me', args: {} }) }, active, token, false, endpoint)
         // The Hub's convex/query is public, so an expired token reads as anonymous: users:me answers null with HTTP 200.
         // Some deployments instead answer HTTP 200 with a 401 envelope.
         if (raw === null || (raw && typeof raw === 'object' && (raw as { code?: unknown }).code === 401)) { await this.expire(token, undefined, endpoint); return }
         this.verified.set(key, Date.now())
-      }).catch(() => undefined).finally(() => { this.verifying.delete(key) })
+      }).catch(error => {
+        if (this.lifetime.signal.aborted) return
+        const errCode = error instanceof TpcoworkHubError ? error.code : undefined
+        const httpStatus = httpStatusOf(error)
+        emitDiagnosticLog(this.ctx, {
+          level: 'warn',
+          module: 'auth',
+          event: 'auth.verify.failed',
+          msg: `Hub session verification failed (${errCode ?? sanitizeErrorCause(error)}); keeping stored login`,
+          durationMs: Date.now() - startedAt,
+          data: {
+            origin: safeOrigin(endpoint),
+            ...(errCode !== undefined ? { errCode } : {}),
+            ...(httpStatus !== undefined ? { httpStatus } : {}),
+          },
+          error: serializeDiagnosticError(error),
+        })
+      }).finally(() => { this.verifying.delete(key) })
       this.verifying.set(key, pending)
     }
     return pending
@@ -577,24 +802,347 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       const matched = record !== undefined && allowed.has(record.endpoint)
       const expired = matched && (record.expired || (record.token && this.rejected.has(sha256(record.endpoint + '\0' + record.token))))
       const configured = matched && !!record.token && !expired
+      this.lastLoggedIn = configured
       return { configured, writable, state: configured ? 'signed_in' : expired ? 'expired' : 'signed_out', ...(configured && record?.user ? { user: record.user } : {}) }
-    } catch { throw new TpcoworkHubError('credentials-unavailable') }
+    } catch (error) {
+      if (!(error instanceof TpcoworkHubError)) {
+        emitDiagnosticLog(this.ctx, {
+          level: 'error',
+          module: 'auth',
+          event: 'auth.account.failed',
+          msg: 'Failed to read TP Cowork Hub account state',
+          error: serializeDiagnosticError(error),
+        })
+      }
+      throw new TpcoworkHubError('credentials-unavailable')
+    }
   }
   submitFeedback(request: Parameters<TpcoworkHubApi['submitFeedback']>[0], signal?: AbortSignal): Promise<string> {
     if (this.ctx.invocation?.peer.principal.kind !== 'owner') throw new TpcoworkHubError('invalid-request')
     const { type, ...body } = parse(feedbackSchema, request)
     const path = type === 'issue' ? 'issues' : 'feature-requests'
-    return this.run(signal, async active => decode(feedbackReceiptSchema, await this.request(
-      '/tpcoworkapi/feedback/' + path, { method: 'POST', body: JSON.stringify(body) }, active, await this.token(),
-    )))
+    const payload = type === 'issue'
+      ? {
+          ...body,
+          arch: this.clientMetadata.arch,
+          osVersion: release(),
+          deviceId: this.clientMetadata.deviceId,
+        }
+      : body
+    const startedAt = Date.now()
+    return this.run(signal, async active => {
+      try {
+        const receipt = decode(feedbackReceiptSchema, await this.request(
+          '/tpcoworkapi/feedback/' + path, { method: 'POST', body: JSON.stringify(payload) }, active, await this.token(),
+        ))
+        emitDiagnosticLog(this.ctx, {
+          level: 'info',
+          module: 'feedback',
+          event: 'feedback.submitted',
+          msg: `Submitted ${type} feedback`,
+          requestId: body.requestId,
+          durationMs: Date.now() - startedAt,
+          data: {
+            type,
+            issueId: receipt,
+            ...(type === 'issue' ? {
+              includeLogs: (body as { includeLogs?: boolean }).includeLogs,
+              includeSession: (body as { includeSession?: boolean }).includeSession,
+            } : {}),
+          },
+        })
+        return receipt
+      } catch (error) {
+        if (!active.aborted) {
+          emitDiagnosticLog(this.ctx, {
+            level: 'warn',
+            module: 'feedback',
+            event: 'feedback.submit_failed',
+            msg: `Failed to submit ${type} feedback`,
+            requestId: body.requestId,
+            durationMs: Date.now() - startedAt,
+            data: {
+              type,
+              ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
+              ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
+            },
+            error: serializeDiagnosticError(error),
+          })
+        }
+        throw error
+      }
+    })
+  }
+  private async collectLocalDiagnosticsBundle(options: CollectBundleOptions): Promise<CollectedDiagnosticsBundle> {
+    const diagnostics = this.ctx.get('diagnostics' as never) as DiagnosticsService | undefined
+    if (diagnostics && typeof diagnostics.collectBundle === 'function') {
+      return await diagnostics.collectBundle(options)
+    }
+    const desktopLogsDir = process.env.DSH_DESKTOP_LOGS_DIR?.trim()
+    return await collectDiagnosticsBundle({
+      dshHomeDir: this.resolveDshHome(),
+      ...(desktopLogsDir ? { mainLogsDir: desktopLogsDir } : {}),
+      ...(this.clientMetadata.appVersion ? { appVersion: this.clientMetadata.appVersion } : {}),
+      ...options,
+    })
   }
   attachFeedbackIssue(request: Parameters<TpcoworkHubApi['attachFeedbackIssue']>[0], signal?: AbortSignal): Promise<string> {
     if (this.ctx.invocation?.peer.principal.kind !== 'owner') throw new TpcoworkHubError('invalid-request')
-    const { id, ...body } = parse(feedbackIssueAttachments, request)
-    return this.run(signal, async active => decode(feedbackReceiptSchema, await this.request(
-      '/tpcoworkapi/feedback/issues/' + id + '/attachments',
-      { method: 'PUT', body: JSON.stringify(body) }, active, await this.token(),
-    )))
+    const input = parse(feedbackIssueAttachments, request)
+    const includeLogs = input.includeLogs ?? (input.logArchive !== undefined)
+    const includeSession = Boolean(input.includeSession && input.sessionId)
+    const shouldCollect = (includeLogs || includeSession) && input.logArchive === undefined
+    const uploadTimeoutMs = Math.max(this.config.requestTimeoutMs, FEEDBACK_UPLOAD_TIMEOUT_MS)
+    const startedAt = Date.now()
+
+    return this.run(signal, async active => {
+      const token = await this.token()
+      const endpoint = this.endpoint()
+      let bundle: CollectedDiagnosticsBundle | undefined
+      let logStatus: 'uploaded' | 'failed' | 'not_requested' = 'not_requested'
+      let logError: string | undefined
+      let legacyZipBytes: Buffer | undefined
+      let activeProfile: 'full' | 'compact' = 'full'
+
+      const buildUploadForm = async (
+        zipSource: { zipPath?: string; bytes?: Buffer } | undefined,
+        status: 'uploaded' | 'failed' | 'not_requested',
+        errorDetail?: string,
+      ): Promise<FormData> => {
+        const form = new FormData()
+        form.set('includeLogs', String(includeLogs))
+        form.set('includeSession', String(includeSession))
+        form.set('logStatus', status)
+        if (errorDetail) form.set('logError', truncateText(maskSecrets(errorDetail), MAX_FEEDBACK_LOG_ERROR_CHARS))
+        if (zipSource?.zipPath) {
+          const blob = await openAsBlob(zipSource.zipPath, { type: 'application/zip' })
+          form.set('logArchive', blob, 'diagnostics-bundle.zip')
+        } else if (zipSource?.bytes) {
+          form.set('logArchive', new Blob([Uint8Array.from(zipSource.bytes)], { type: 'application/zip' }), 'diagnostics-bundle.zip')
+        }
+        for (let i = 0; i < input.images.length; i++) {
+          const { blob, filename } = decodeDataUrlImage(input.images[i]!, i)
+          form.append('images', blob, filename)
+        }
+        return form
+      }
+
+      const sendMultipart = async (
+        zipSource: { zipPath?: string; bytes?: Buffer } | undefined,
+        status: 'uploaded' | 'failed' | 'not_requested',
+        errorDetail?: string,
+      ): Promise<string> => {
+        const form = await buildUploadForm(zipSource, status, errorDetail)
+        const raw = await this.request(
+          `/tpcoworkapi/feedback/issues/${input.id}/attachments/upload`,
+          { method: 'POST', body: form },
+          active,
+          token,
+          true,
+          endpoint,
+          { timeoutMs: uploadTimeoutMs },
+        )
+        return decode(feedbackUploadReceiptSchema, raw)
+      }
+
+      const sendLegacyPut = async (): Promise<string> => {
+        let legacyArchive: string | undefined
+        if (input.logArchive !== undefined) {
+          if (Buffer.from(input.logArchive, 'base64').byteLength <= LEGACY_FEEDBACK_ARCHIVE_BYTES) {
+            legacyArchive = input.logArchive
+          }
+        } else if (shouldCollect) {
+          try {
+            if (!bundle || bundle.sizeBytes > LEGACY_FEEDBACK_ARCHIVE_BYTES) {
+              await bundle?.dispose().catch(() => undefined)
+              bundle = undefined
+              bundle = await this.collectLocalDiagnosticsBundle({
+                windowHours: includeLogs ? 24 : 0,
+                maxCompressedBytes: LEGACY_FEEDBACK_ARCHIVE_BYTES,
+                ...(includeSession && input.sessionId ? { sessionId: input.sessionId } : {}),
+                includeSession,
+                includeCrashes: includeLogs,
+                profile: 'compact',
+              })
+            }
+            if (bundle.sizeBytes <= LEGACY_FEEDBACK_ARCHIVE_BYTES) {
+              const b64 = (await readFile(bundle.zipPath)).toString('base64')
+              const imagesSize = input.images.reduce((sum, img) => sum + img.length, 0)
+              if (b64.length <= 1_400_000 && imagesSize + b64.length <= 12_000_000) {
+                legacyArchive = b64
+              }
+            }
+          } catch (collectError) {
+            emitDiagnosticLog(this.ctx, {
+              level: 'warn',
+              module: 'feedback',
+              event: 'feedback.attachments.legacy_compact_failed',
+              msg: 'Failed to prepare compact ZIP for legacy feedback attachments endpoint; uploading images only',
+              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+              data: { issueId: input.id },
+              error: serializeDiagnosticError(collectError),
+            })
+          }
+        }
+        const legacyBody = {
+          images: input.images,
+          ...(legacyArchive !== undefined ? { logArchive: legacyArchive } : {}),
+        }
+        return decode(feedbackReceiptSchema, await this.request(
+          '/tpcoworkapi/feedback/issues/' + input.id + '/attachments',
+          { method: 'PUT', body: JSON.stringify(legacyBody) },
+          active,
+          token,
+          true,
+          endpoint,
+          { timeoutMs: uploadTimeoutMs },
+        ))
+      }
+
+      try {
+        if (input.logArchive !== undefined) {
+          legacyZipBytes = Buffer.from(input.logArchive, 'base64')
+          logStatus = 'uploaded'
+        } else if (shouldCollect) {
+          try {
+            bundle = await this.collectLocalDiagnosticsBundle({
+              windowHours: includeLogs ? 24 : 0,
+              maxCompressedBytes: MAX_DIAGNOSTIC_EVIDENCE_BYTES,
+              ...(includeSession && input.sessionId ? { sessionId: input.sessionId } : {}),
+              includeSession,
+              includeCrashes: includeLogs,
+              profile: 'full',
+            })
+            logStatus = 'uploaded'
+          } catch (collectError) {
+            logStatus = 'failed'
+            const detail = collectError instanceof Error ? collectError.message : String(collectError)
+            logError = truncateText(maskSecrets(detail) || 'Failed to collect local diagnostics bundle', MAX_FEEDBACK_LOG_ERROR_CHARS)
+            emitDiagnosticLog(this.ctx, {
+              level: 'error',
+              module: 'feedback',
+              event: 'feedback.bundle.collect_failed',
+              msg: 'Local diagnostics bundle collection failed; proceeding with logStatus=failed',
+              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+              data: { issueId: input.id, includeLogs, includeSession },
+              error: serializeDiagnosticError(collectError),
+            })
+          }
+        }
+
+        const initialZip = bundle ? { zipPath: bundle.zipPath } : legacyZipBytes ? { bytes: legacyZipBytes } : undefined
+        try {
+          const receipt = await sendMultipart(initialZip, logStatus, logError)
+          emitDiagnosticLog(this.ctx, {
+            level: 'info',
+            module: 'feedback',
+            event: 'feedback.attachments.uploaded',
+            msg: `Uploaded feedback attachments (logStatus=${logStatus}, images=${input.images.length})`,
+            ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+            durationMs: Date.now() - startedAt,
+            data: {
+              issueId: input.id,
+              logStatus,
+              profile: activeProfile,
+              logSizeBytes: bundle?.sizeBytes ?? legacyZipBytes?.byteLength ?? 0,
+              imageCount: input.images.length,
+              includeLogs,
+              includeSession,
+            },
+          })
+          return receipt
+        } catch (error) {
+          const status = httpStatusOf(error)
+          if (status === 413 && shouldCollect) {
+            emitDiagnosticLog(this.ctx, {
+              level: 'warn',
+              module: 'feedback',
+              event: 'feedback.attachments.payload_too_large_retry',
+              msg: 'Feedback attachment upload returned HTTP 413; downgrading diagnostics bundle to compact 8 MiB profile and retrying once',
+              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+              data: { issueId: input.id, originalSizeBytes: bundle?.sizeBytes ?? 0 },
+            })
+            await bundle?.dispose().catch(() => undefined)
+            bundle = undefined
+            activeProfile = 'compact'
+            let compactStatus: 'uploaded' | 'failed' = 'uploaded'
+            let compactError = 'Full diagnostics bundle exceeded server limit (HTTP 413); downgraded to compact 8 MiB bundle.'
+            try {
+              bundle = await this.collectLocalDiagnosticsBundle({
+                windowHours: includeLogs ? 24 : 0,
+                maxCompressedBytes: COMPACT_DIAGNOSTIC_BUNDLE_BYTES,
+                ...(includeSession && input.sessionId ? { sessionId: input.sessionId } : {}),
+                includeSession,
+                includeCrashes: includeLogs,
+                profile: 'compact',
+              })
+            } catch (compactCollectError) {
+              compactStatus = 'failed'
+              const detail = compactCollectError instanceof Error ? compactCollectError.message : String(compactCollectError)
+              compactError = truncateText(`HTTP 413 compact bundle fallback failed: ${maskSecrets(detail)}`, MAX_FEEDBACK_LOG_ERROR_CHARS)
+              emitDiagnosticLog(this.ctx, {
+                level: 'error',
+                module: 'feedback',
+                event: 'feedback.bundle.compact_collect_failed',
+                msg: 'Compact diagnostics bundle collection failed after HTTP 413',
+                ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                data: { issueId: input.id },
+                error: serializeDiagnosticError(compactCollectError),
+              })
+            }
+            const receipt = await sendMultipart(bundle ? { zipPath: bundle.zipPath } : undefined, compactStatus, compactError)
+            emitDiagnosticLog(this.ctx, {
+              level: 'info',
+              module: 'feedback',
+              event: 'feedback.attachments.uploaded',
+              msg: `Uploaded compact feedback attachments after HTTP 413 (logStatus=${compactStatus})`,
+              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+              durationMs: Date.now() - startedAt,
+              data: {
+                issueId: input.id,
+                logStatus: compactStatus,
+                profile: 'compact',
+                logSizeBytes: bundle?.sizeBytes ?? 0,
+                imageCount: input.images.length,
+                includeLogs,
+                includeSession,
+              },
+            })
+            return receipt
+          }
+          if (status === 404 || status === 405) {
+            emitDiagnosticLog(this.ctx, {
+              level: 'warn',
+              module: 'feedback',
+              event: 'feedback.attachments.legacy_fallback',
+              msg: `Multipart feedback upload returned HTTP ${status}; falling back to legacy PUT attachments endpoint`,
+              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+              data: { issueId: input.id, httpStatus: status },
+            })
+            return await sendLegacyPut()
+          }
+          if (!active.aborted) {
+            emitDiagnosticLog(this.ctx, {
+              level: 'warn',
+              module: 'feedback',
+              event: 'feedback.attachments.failed',
+              msg: 'Feedback attachment upload failed',
+              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+              durationMs: Date.now() - startedAt,
+              data: {
+                issueId: input.id,
+                ...(status !== undefined ? { httpStatus: status } : {}),
+                ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
+              },
+              error: serializeDiagnosticError(error),
+            })
+          }
+          throw error
+        }
+      } finally {
+        await bundle?.dispose().catch(() => undefined)
+      }
+    })
   }
   listFeedbackIssues(request: Parameters<TpcoworkHubApi['listFeedbackIssues']>[0], signal?: AbortSignal) {
     if (this.ctx.invocation?.peer.principal.kind !== 'owner') throw new TpcoworkHubError('invalid-request')
@@ -607,8 +1155,18 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     const invocation = this.ctx.invocation
     if (invocation && invocation.peer.principal.kind !== 'owner') throw new TpcoworkHubError('invalid-request')
     const { channel } = parse(loginChannelSchema, request)
-    this.endpointFor(channel)
+    const endpoint = this.endpointFor(channel)
+    const previousChannel = this.loginChannel
     this.loginChannel = channel
+    if (previousChannel !== channel) {
+      emitDiagnosticLog(this.ctx, {
+        level: 'info',
+        module: 'auth',
+        event: 'auth.channel.selected',
+        msg: `Switched Hub login channel (${previousChannel} -> ${channel})`,
+        data: { previousChannel, channel, origin: safeOrigin(endpoint) },
+      })
+    }
     return { channel }
   }
   async modelConnection(): ReturnType<TpcoworkHubApi['modelConnection']> {
@@ -641,23 +1199,63 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   acceptBrowserSession(request: Parameters<TpcoworkHubApi['acceptBrowserSession']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['acceptBrowserSession']> {
     return this.run(signal, active => {
       const work = this.authTail.then(async () => {
+        const startedAt = Date.now()
         const { token } = parse(browserSessionSchema, request)
         const endpoint = this.loginEndpoint()
-        if (!(await this.ctx.credentials.describeRecord(sessionKey)).writable) throw new TpcoworkHubError('credentials-unavailable')
-        const raw = await this.request('/tpcoworkapi/convex/query', { method: 'POST', body: JSON.stringify({ path: 'users:me', args: {} }) }, active, token, false, endpoint)
-        const user = decode(websiteUserSchema, raw)
-        active.throwIfAborted()
         try {
-          await this.ctx.credentials.modifyRecord(sessionKey, async () => {
-            // Clear the previous desktop rejection before the credential update starts model refresh.
-            this.rejected.delete(sha256(endpoint + '\0' + token))
-            return { kind: 'grant', payload: { endpoint, token, user, expiresAt: desktopLoginDeadline() } }
+          if (!(await this.ctx.credentials.describeRecord(sessionKey)).writable) throw new TpcoworkHubError('credentials-unavailable')
+          const raw = await this.request('/tpcoworkapi/convex/query', { method: 'POST', body: JSON.stringify({ path: 'users:me', args: {} }) }, active, token, false, endpoint)
+          const user = decode(websiteUserSchema, raw)
+          active.throwIfAborted()
+          try {
+            await this.ctx.credentials.modifyRecord(sessionKey, async () => {
+              // Clear the previous desktop rejection before the credential update starts model refresh.
+              this.rejected.delete(sha256(endpoint + '\0' + token))
+              return { kind: 'grant', payload: { endpoint, token, user, expiresAt: desktopLoginDeadline() } }
+            })
+          }
+          catch (error) {
+            emitDiagnosticLog(this.ctx, {
+              level: 'error',
+              module: 'auth',
+              event: 'auth.credentials.write_failed',
+              msg: 'Failed to store browser session in credentials store',
+              data: { channel: this.loginChannel, origin: safeOrigin(endpoint) },
+              error: serializeDiagnosticError(error),
+            })
+            throw new TpcoworkHubError('credentials-unavailable')
+          }
+          this.activeSessionEndpoint = endpoint
+          this.lastLoggedIn = true
+          this.verified.set(sha256(endpoint + '\0' + token), Date.now())
+          emitDiagnosticLog(this.ctx, {
+            level: 'info',
+            module: 'auth',
+            event: 'auth.browser_session.accepted',
+            msg: `Accepted Hub browser login session on channel '${this.loginChannel}'`,
+            durationMs: Date.now() - startedAt,
+            data: { channel: this.loginChannel, origin: safeOrigin(endpoint), userId: user.id },
           })
+          return { configured: true }
+        } catch (error) {
+          if (!active.aborted) {
+            emitDiagnosticLog(this.ctx, {
+              level: 'warn',
+              module: 'auth',
+              event: 'auth.browser_session.failed',
+              msg: `Failed to accept Hub browser session (${sanitizeErrorCause(error)})`,
+              durationMs: Date.now() - startedAt,
+              data: {
+                channel: this.loginChannel,
+                origin: safeOrigin(endpoint),
+                ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
+                ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
+              },
+              error: serializeDiagnosticError(error),
+            })
+          }
+          throw error
         }
-        catch { throw new TpcoworkHubError('credentials-unavailable') }
-        this.activeSessionEndpoint = endpoint
-        this.verified.set(sha256(endpoint + '\0' + token), Date.now())
-        return { configured: true }
       })
       this.authTail = work.catch(() => undefined)
       return work
@@ -666,28 +1264,78 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   login(request: Parameters<TpcoworkHubApi['login']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['login']> {
     return this.run(signal, active => {
       const work = this.authTail.then(async () => {
+        const startedAt = Date.now()
         const input = parse(loginSchema, request)
         const endpoint = this.loginEndpoint()
-        let password: string
         try {
-          if (!(await this.ctx.credentials.describeRecord(sessionKey)).writable) throw new Error()
-          const resolved = await this.ctx.credentials.resolve(credentialRef(input.passwordRef))
-          if (!resolved) throw new Error()
-          password = resolved.value
-        } catch { throw new TpcoworkHubError('credentials-unavailable') }
-        const raw = await this.request('/tpcoworkapi/users/login', { method: 'POST', body: JSON.stringify({ username: input.username.trim(), passwordHash: this.config.passwordEncoding === 'sha256' ? sha256(password) : password }) }, active, undefined, true, endpoint)
-        const result = decode(loginResultSchema, raw)
-        active.throwIfAborted()
-        try {
-          await this.ctx.credentials.modifyRecord(sessionKey, async () => {
-            this.rejected.delete(sha256(endpoint + '\0' + result.token))
-            return { kind: 'grant', payload: { endpoint, token: result.token, user: result.user, expiresAt: desktopLoginDeadline() } }
+          let password: string
+          try {
+            if (!(await this.ctx.credentials.describeRecord(sessionKey)).writable) throw new Error('Credentials store is read-only')
+            const resolved = await this.ctx.credentials.resolve(credentialRef(input.passwordRef))
+            if (!resolved) throw new Error('Password credential reference not found')
+            password = resolved.value
+          } catch (error) {
+            emitDiagnosticLog(this.ctx, {
+              level: 'error',
+              module: 'auth',
+              event: 'auth.credentials.resolve_failed',
+              msg: 'Failed to resolve password credential reference for Hub login',
+              data: { channel: this.loginChannel, origin: safeOrigin(endpoint) },
+              error: serializeDiagnosticError(error),
+            })
+            throw new TpcoworkHubError('credentials-unavailable')
+          }
+          const raw = await this.request('/tpcoworkapi/users/login', { method: 'POST', body: JSON.stringify({ username: input.username.trim(), passwordHash: this.config.passwordEncoding === 'sha256' ? sha256(password) : password }) }, active, undefined, true, endpoint)
+          const result = decode(loginResultSchema, raw)
+          active.throwIfAborted()
+          try {
+            await this.ctx.credentials.modifyRecord(sessionKey, async () => {
+              this.rejected.delete(sha256(endpoint + '\0' + result.token))
+              return { kind: 'grant', payload: { endpoint, token: result.token, user: result.user, expiresAt: desktopLoginDeadline() } }
+            })
+          }
+          catch (error) {
+            emitDiagnosticLog(this.ctx, {
+              level: 'error',
+              module: 'auth',
+              event: 'auth.credentials.write_failed',
+              msg: 'Failed to persist Hub login session',
+              data: { channel: this.loginChannel, origin: safeOrigin(endpoint) },
+              error: serializeDiagnosticError(error),
+            })
+            throw new TpcoworkHubError('credentials-unavailable')
+          }
+          this.activeSessionEndpoint = endpoint
+          this.lastLoggedIn = true
+          this.verified.set(sha256(endpoint + '\0' + result.token), Date.now())
+          emitDiagnosticLog(this.ctx, {
+            level: 'info',
+            module: 'auth',
+            event: 'auth.login.succeeded',
+            msg: `Signed in to Hub on channel '${this.loginChannel}'`,
+            durationMs: Date.now() - startedAt,
+            data: { channel: this.loginChannel, origin: safeOrigin(endpoint), userId: result.user.id },
           })
+          return { configured: true }
+        } catch (error) {
+          if (!active.aborted) {
+            emitDiagnosticLog(this.ctx, {
+              level: 'warn',
+              module: 'auth',
+              event: 'auth.login.failed',
+              msg: `Hub login failed (${sanitizeErrorCause(error)})`,
+              durationMs: Date.now() - startedAt,
+              data: {
+                channel: this.loginChannel,
+                origin: safeOrigin(endpoint),
+                ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
+                ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
+              },
+              error: serializeDiagnosticError(error),
+            })
+          }
+          throw error
         }
-        catch { throw new TpcoworkHubError('credentials-unavailable') }
-        this.activeSessionEndpoint = endpoint
-        this.verified.set(sha256(endpoint + '\0' + result.token), Date.now())
-        return { configured: true }
       })
       this.authTail = work.catch(() => undefined)
       return work
@@ -738,13 +1386,28 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         }
         this.presence.stop()
         try { await this.ctx.credentials.deleteRecord(sessionKey) }
-        catch {
+        catch (error) {
+          emitDiagnosticLog(this.ctx, {
+            level: 'error',
+            module: 'auth',
+            event: 'auth.logout.failed',
+            msg: 'Failed to delete Hub session credentials during logout',
+            error: serializeDiagnosticError(error),
+          })
           void this.syncPresence()
           throw new TpcoworkHubError('credentials-unavailable')
         }
         this.activeSessionEndpoint = undefined
+        this.lastLoggedIn = false
         this.loginChannel = 'internal'
         this.pages.clear(); this.changed()
+        emitDiagnosticLog(this.ctx, {
+          level: 'info',
+          module: 'auth',
+          event: 'auth.logout.succeeded',
+          msg: 'Signed out of TP Cowork Hub',
+          data: { ...(offlineSession?.userId ? { userId: offlineSession.userId } : {}) },
+        })
         if (offlineSession) await this.presence.goOffline(offlineSession)
       })
       this.authTail = work.catch(() => undefined)
@@ -753,57 +1416,99 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   }
   list(request: Parameters<TpcoworkHubApi['list']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['list']> {
     return this.run(signal, async active => {
+      const startedAt = Date.now()
       const input = parse(listSchema, request)
-      const token = await this.token()
-      const query = (input.query ?? '').trim().toLowerCase()
-      let key: string, offset = 0, items: TpcoworkHubSkill[]
-      if (input.cursor) {
-        const match = /^([a-f0-9-]{36}):(\d+)$/.exec(input.cursor)
-        if (!match) throw new TpcoworkHubError('invalid-request')
-        key = match[1]!; offset = Number(match[2])
-        const snapshot = this.pages.get(key)
-        if (!snapshot || snapshot.expires < Date.now() || snapshot.query !== query || !Number.isSafeInteger(offset) || offset >= snapshot.items.length) throw new TpcoworkHubError('catalog-expired')
-        items = snapshot.items
-      } else {
-        const records = new Map<string, TpcoworkHubSkill>()
-        const seen = new Set<string>()
-        let cursor: string | null = null
-        do {
-          const result = page(await this.request('/tpcoworkapi/convex/query', { method: 'POST', body: JSON.stringify({ path: 'skills:listPublicPageV4', args: cursor ? { paginationOpts: { numItems: 100, cursor } } : {} }) }, active, token, false))
-          for (const item of result.items) records.set(item.id, item)
-          if (records.size > this.config.maxCatalogItems || (result.next && seen.has(result.next)) || seen.size >= 100) throw new TpcoworkHubError('catalog-limit')
-          cursor = result.next
-          if (cursor) seen.add(cursor)
-        } while (cursor)
-        items = [...records.values()].filter(item => {
-          const visible = (!item.visibility && !item.approvalStatus) || (item.visibility === 'public' && item.approvalStatus === 'approved') || ['pending', 'rejected'].includes(item.approvalStatus ?? '')
-          return visible && [item.name, item.displayName, item.skillName, item.ownerHandle, item.description, ...(item.tags ?? [])].some(value => value?.toLowerCase().includes(query))
-        })
-        key = randomUUID()
-        if (this.pages.size >= 16) this.pages.delete(this.pages.keys().next().value!)
-        this.pages.set(key, { query, items, expires: Date.now() + 5 * 60_000 })
+      try {
+        const token = await this.token()
+        const query = (input.query ?? '').trim().toLowerCase()
+        let key: string, offset = 0, items: TpcoworkHubSkill[]
+        if (input.cursor) {
+          const match = /^([a-f0-9-]{36}):(\d+)$/.exec(input.cursor)
+          if (!match) throw new TpcoworkHubError('invalid-request')
+          key = match[1]!; offset = Number(match[2])
+          const snapshot = this.pages.get(key)
+          if (!snapshot || snapshot.expires < Date.now() || snapshot.query !== query || !Number.isSafeInteger(offset) || offset >= snapshot.items.length) throw new TpcoworkHubError('catalog-expired')
+          items = snapshot.items
+        } else {
+          const records = new Map<string, TpcoworkHubSkill>()
+          const seen = new Set<string>()
+          let cursor: string | null = null
+          do {
+            const result = page(await this.request('/tpcoworkapi/convex/query', { method: 'POST', body: JSON.stringify({ path: 'skills:listPublicPageV4', args: cursor ? { paginationOpts: { numItems: 100, cursor } } : {} }) }, active, token, false))
+            for (const item of result.items) records.set(item.id, item)
+            if (records.size > this.config.maxCatalogItems || (result.next && seen.has(result.next)) || seen.size >= 100) throw new TpcoworkHubError('catalog-limit')
+            cursor = result.next
+            if (cursor) seen.add(cursor)
+          } while (cursor)
+          items = [...records.values()].filter(item => {
+            const visible = (!item.visibility && !item.approvalStatus) || (item.visibility === 'public' && item.approvalStatus === 'approved') || ['pending', 'rejected'].includes(item.approvalStatus ?? '')
+            return visible && [item.name, item.displayName, item.skillName, item.ownerHandle, item.description, ...(item.tags ?? [])].some(value => value?.toLowerCase().includes(query))
+          })
+          key = randomUUID()
+          if (this.pages.size >= 16) this.pages.delete(this.pages.keys().next().value!)
+          this.pages.set(key, { query, items, expires: Date.now() + 5 * 60_000 })
+        }
+        const next = offset + this.config.pageSize
+        return { items: items.slice(offset, next), ...(next < items.length ? { cursor: `${key}:${next}` } : {}) }
+      } catch (error) {
+        if (!active.aborted) {
+          emitDiagnosticLog(this.ctx, {
+            level: 'warn',
+            module: 'skillhub',
+            event: 'skillhub.list.failed',
+            msg: `SkillHub catalog list failed (${sanitizeErrorCause(error)})`,
+            durationMs: Date.now() - startedAt,
+            data: {
+              hasCursor: Boolean(input.cursor),
+              ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
+              ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
+            },
+            error: serializeDiagnosticError(error),
+          })
+        }
+        throw error
       }
-      const next = offset + this.config.pageSize
-      return { items: items.slice(offset, next), ...(next < items.length ? { cursor: `${key}:${next}` } : {}) }
     })
   }
   detail(request: Parameters<TpcoworkHubApi['detail']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['detail']> {
     return this.run(signal, async active => {
-      const input = parse(detailSchema, request), token = await this.token()
-      const snapshot = await this.readDetail(input.id, active, token, input.preview)
-      if (!input.preview || !snapshot.skill.versionId) return snapshot
-      const entryMeta = snapshot.files.find(file => file.path === 'SKILL.md')
-        ?? snapshot.files.find(file => !file.path.includes('/') && ['skill.md', 'skills.md'].includes(file.path.toLowerCase()))
-      if (!entryMeta) return snapshot
-      const file = await this.readFile(entryMeta, snapshot.skill.versionId, active, token)
-      let parsedSkillName: string | undefined
-      if (!snapshot.skill.skillName) {
-        try { parsedSkillName = parseSkill(file.bytes).name } catch { /* Preview tolerates draft SKILL.md */ }
-      }
-      return {
-        ...snapshot,
-        skill: { ...snapshot.skill, ...(parsedSkillName ? { skillName: parsedSkillName } : {}) },
-        content: new TextDecoder('utf-8', { fatal: true }).decode(file.bytes),
+      const startedAt = Date.now()
+      const input = parse(detailSchema, request)
+      try {
+        const token = await this.token()
+        const snapshot = await this.readDetail(input.id, active, token, input.preview)
+        if (!input.preview || !snapshot.skill.versionId) return snapshot
+        const entryMeta = snapshot.files.find(file => file.path === 'SKILL.md')
+          ?? snapshot.files.find(file => !file.path.includes('/') && ['skill.md', 'skills.md'].includes(file.path.toLowerCase()))
+        if (!entryMeta) return snapshot
+        const file = await this.readFile(entryMeta, snapshot.skill.versionId, active, token)
+        let parsedSkillName: string | undefined
+        if (!snapshot.skill.skillName) {
+          try { parsedSkillName = parseSkill(file.bytes).name } catch { /* Preview tolerates draft SKILL.md */ }
+        }
+        return {
+          ...snapshot,
+          skill: { ...snapshot.skill, ...(parsedSkillName ? { skillName: parsedSkillName } : {}) },
+          content: new TextDecoder('utf-8', { fatal: true }).decode(file.bytes),
+        }
+      } catch (error) {
+        if (!active.aborted) {
+          emitDiagnosticLog(this.ctx, {
+            level: 'warn',
+            module: 'skillhub',
+            event: 'skillhub.detail.failed',
+            msg: `SkillHub skill detail failed for '${input.id}' (${sanitizeErrorCause(error)})`,
+            durationMs: Date.now() - startedAt,
+            data: {
+              skillId: input.id,
+              preview: Boolean(input.preview),
+              ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
+              ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
+            },
+            error: serializeDiagnosticError(error),
+          })
+        }
+        throw error
       }
     })
   }
@@ -984,27 +1689,59 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     // Never evict a possibly committed upload: a replay must not publish again during this Host lifetime.
     if (this.publications.size >= 256) return Promise.reject(new TpcoworkHubError('request-limit'))
     const promise = this.run(signal, async active => {
-      const token = await this.token()
-      const files = await uploadFiles(this.ctx, input.sourceSkillId, this.installer.options.maxBytes, this.installer.options.maxFiles, token, active)
-      if (parseSkill(files.find(file => file.path === 'SKILL.md')!.bytes).name !== input.slug) throw new TpcoworkHubError('invalid-request')
-      const form = new FormData()
-      for (const [key, value] of Object.entries({ slug: input.slug, displayName: input.displayName, version: input.version, changelog: '', visibility: 'public', category: 'general', tags: '' })) form.set(key, value)
-      for (const file of files) form.append('files', new Blob([Uint8Array.from(file.bytes)], { type: 'application/octet-stream' }), file.path)
-      active.throwIfAborted()
-      let result: PublishResult
+      const startedAt = Date.now()
       try {
-        const raw = await this.request('/tpcoworkapi/skills/publish', { method: 'POST', headers: { 'Idempotency-Key': input.requestId }, body: form }, active, token)
-        // status is deliberately not interpreted as approved/public: returned IDs only confirm receipt.
-        const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
-        if (['failed', 'error', 'rejected'].includes(String(value.status))) throw new TpcoworkHubError('publish-rejected')
-        result = decode(publishResultSchema, { skillId: value.skillId, versionId: value.versionId, fingerprint: value.fingerprint, fileCount: decode(remoteCount, value.fileCount) })
-        if (result.fileCount !== files.length) throw new TpcoworkHubError('protocol')
+        const token = await this.token()
+        const files = await uploadFiles(this.ctx, input.sourceSkillId, this.installer.options.maxBytes, this.installer.options.maxFiles, token, active)
+        if (parseSkill(files.find(file => file.path === 'SKILL.md')!.bytes).name !== input.slug) throw new TpcoworkHubError('invalid-request')
+        const form = new FormData()
+        for (const [key, value] of Object.entries({ slug: input.slug, displayName: input.displayName, version: input.version, changelog: '', visibility: 'public', category: 'general', tags: '' })) form.set(key, value)
+        for (const file of files) form.append('files', new Blob([Uint8Array.from(file.bytes)], { type: 'application/octet-stream' }), file.path)
+        active.throwIfAborted()
+        let result: PublishResult
+        try {
+          const raw = await this.request('/tpcoworkapi/skills/publish', { method: 'POST', headers: { 'Idempotency-Key': input.requestId }, body: form }, active, token)
+          // status is deliberately not interpreted as approved/public: returned IDs only confirm receipt.
+          const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
+          if (['failed', 'error', 'rejected'].includes(String(value.status))) throw new TpcoworkHubError('publish-rejected')
+          result = decode(publishResultSchema, { skillId: value.skillId, versionId: value.versionId, fingerprint: value.fingerprint, fileCount: decode(remoteCount, value.fileCount) })
+          if (result.fileCount !== files.length) throw new TpcoworkHubError('protocol')
+        } catch (error) {
+          if (error instanceof TpcoworkHubError && ['tpcoworkhub/publish-rejected', 'tpcoworkhub/session-expired'].includes(error.code)) throw error
+          throw new TpcoworkHubError('publish-uncertain')
+        }
+        this.changed()
+        emitDiagnosticLog(this.ctx, {
+          level: 'info',
+          module: 'skillhub',
+          event: 'skillhub.publish.succeeded',
+          msg: `Published skill '${input.slug}@${input.version}' (${result.fileCount} files)`,
+          requestId: input.requestId,
+          durationMs: Date.now() - startedAt,
+          data: { slug: input.slug, version: input.version, skillId: result.skillId, versionId: result.versionId, fileCount: result.fileCount },
+        })
+        return result
       } catch (error) {
-        if (error instanceof TpcoworkHubError && ['tpcoworkhub/publish-rejected', 'tpcoworkhub/session-expired'].includes(error.code)) throw error
-        throw new TpcoworkHubError('publish-uncertain')
+        if (!active.aborted) {
+          emitDiagnosticLog(this.ctx, {
+            level: 'warn',
+            module: 'skillhub',
+            event: 'skillhub.publish.failed',
+            msg: `Skill publish failed for '${input.slug}@${input.version}' (${sanitizeErrorCause(error)})`,
+            requestId: input.requestId,
+            durationMs: Date.now() - startedAt,
+            data: {
+              slug: input.slug,
+              version: input.version,
+              sourceSkillId: input.sourceSkillId,
+              ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
+              ...(error instanceof TpcoworkHubError ? { errCode: error.code, ...(error.details?.field ? { field: error.details.field } : {}) } : {}),
+            },
+            error: serializeDiagnosticError(error),
+          })
+        }
+        throw error
       }
-      this.changed()
-      return result
     })
     this.publications.set(input.requestId, { key, promise })
     return promise
@@ -1021,21 +1758,39 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     const startedAt = Date.now()
     const route = safeRoute(path)
     const logMeta = options?.log
+    const classification = classifyHubRoute(route, Boolean(logMeta?.op), init.body)
     const logHttpFailure = (errCode: string, extra: { status?: number; envelopeCode?: unknown; cause?: string }) => {
       if (signal.aborted) return
+      const durationMs = Date.now() - startedAt
       const parts = [
-        `[hub-download] http-failed`,
-        `op=${logMeta?.op ?? '-'}`,
+        `[${classification.tag}] http-failed`,
+        ...(logMeta?.op ? [`op=${logMeta.op}`] : []),
         `stage=${logMeta?.stage ?? 'request'}`,
         `route=${route}`,
         ...(logMeta?.file ? [`file=${logMeta.file}`] : []),
         ...(extra.status !== undefined ? [`status=${extra.status}`] : []),
         ...(extra.envelopeCode !== undefined ? [`envelopeCode=${String(extra.envelopeCode).slice(0, 32)}`] : []),
-        `durationMs=${Date.now() - startedAt}`,
+        `durationMs=${durationMs}`,
         `errCode=${errCode}`,
         ...(extra.cause ? [`cause=${extra.cause}`] : []),
       ]
-      this.ctx.logger.warn(parts.join(' '))
+      emitDiagnosticLog(this.ctx, {
+        level: 'warn',
+        module: classification.module,
+        event: `${classification.tag}.http.failed`,
+        msg: parts.join(' '),
+        durationMs,
+        data: {
+          route,
+          stage: logMeta?.stage ?? 'request',
+          ...(logMeta?.op ? { op: logMeta.op } : {}),
+          ...(logMeta?.file ? { file: logMeta.file } : {}),
+          ...(extra.status !== undefined ? { httpStatus: extra.status } : {}),
+          ...(extra.envelopeCode !== undefined ? { envelopeCode: String(extra.envelopeCode).slice(0, 32) } : {}),
+          errCode,
+          ...(extra.cause ? { cause: extra.cause } : {}),
+        },
+      })
     }
     const timeout = AbortSignal.timeout(options?.timeoutMs ?? this.config.requestTimeoutMs)
     const active = AbortSignal.any([signal, timeout])
@@ -1053,17 +1808,19 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         await response.body?.cancel()
         if (!token) {
           logHttpFailure('tpcoworkhub/login-failed', { status: 401 })
-          throw new TpcoworkHubError('login-failed')
+          throw withHttpStatus(new TpcoworkHubError('login-failed'), 401)
         }
         if (options?.expireOn401 !== false) await this.expire(token, undefined, base)
         logHttpFailure('tpcoworkhub/session-expired', { status: 401 })
-        throw new TpcoworkHubError('session-expired')
+        throw withHttpStatus(new TpcoworkHubError('session-expired'), 401)
       }
       if (!response.ok) {
         await response.body?.cancel()
-        const code = publishing ? (response.status >= 500 ? 'publish-uncertain' : 'publish-rejected') : 'network'
+        const code = publishing
+          ? (response.status >= 500 ? 'publish-uncertain' : 'publish-rejected')
+          : response.status === 413 ? 'payload-too-large' : 'network'
         logHttpFailure(`tpcoworkhub/${code}`, { status: response.status })
-        const error = new TpcoworkHubError(code)
+        const error = withHttpStatus(new TpcoworkHubError(code), response.status)
         if (!publishing && (response.status >= 500 || response.status === 408 || response.status === 429)) {
           markRetryable(error)
         }
@@ -1128,6 +1885,14 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   }
   private async expire(token: string, expected?: Session, targetEndpoint?: string): Promise<void> {
     const endpoint = targetEndpoint ?? expected?.endpoint ?? this.endpoint()
+    this.lastLoggedIn = false
+    emitDiagnosticLog(this.ctx, {
+      level: 'warn',
+      module: 'auth',
+      event: 'auth.session.expired',
+      msg: `Hub session marked expired (${expected ? 'deadline' : 'upstream-401'})`,
+      data: { origin: safeOrigin(endpoint), reason: expected ? 'deadline' : 'upstream-401' },
+    })
     const revision = this.revision
     const active = this.presence.activeSession()
     if (active && active.endpoint === endpoint && active.token === token) {

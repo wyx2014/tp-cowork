@@ -7,6 +7,9 @@ const fixture = vi.hoisted(() => ({ root: '', prompt: vi.fn(async () => ({ respo
 vi.mock('electron', () => ({
   app: { getPath: (key: string) => `${fixture.root}/${key}`, getName: () => 'TP Cowork Linux', getVersion: () => 'test', on: vi.fn(), off: fixture.off },
   dialog: { showMessageBox: fixture.prompt, showErrorBox: vi.fn() }, shell: { showItemInFolder: fixture.reveal },
+  BrowserWindow: vi.fn(), desktopCapturer: {}, ipcMain: { on: vi.fn(), off: vi.fn(), handle: vi.fn(), removeHandler: vi.fn() },
+  Menu: { buildFromTemplate: vi.fn() }, nativeImage: {}, powerMonitor: { on: vi.fn(), off: vi.fn() },
+  screen: { getPrimaryDisplay: vi.fn(), on: vi.fn(), off: vi.fn() }, session: {}, Tray: vi.fn(),
 }))
 const { createDesktopBrowser } = await import('../../../scripts/linux-desktop-utilities.mjs')
 const cleanup: (() => Promise<void>)[] = []

@@ -34,6 +34,7 @@ import {
   beginTeamPlan, deliveryTask, memberId, memberName, nameTeamSession,
   phaseName, restoreTeamPresentation, todoLabelForMember, updateTeamTask,
 } from './native-presentation.ts'
+import { emitDiagnosticLog } from '../../tpcowork-diagnostics/src/logger.ts'
 import { renderInvestmentReportHtml } from './report-html.ts'
 import { filterTeamTools, shouldMountChildMcp, stepBudgetNotice } from './tool-policy.ts'
 
@@ -46,9 +47,16 @@ interface StructureCheckResult {
   stats: Record<string, unknown>
 }
 
-async function runDeterministicStructureCheck(scriptsDir: string, reportPath: string, signal: AbortSignal): Promise<StructureCheckResult | undefined> {
+async function runDeterministicStructureCheck(
+  ctx: Context,
+  scriptsDir: string,
+  reportPath: string,
+  signal: AbortSignal,
+  meta: { sessionId: string; runId: string },
+): Promise<StructureCheckResult | undefined> {
   const scriptPath = join(scriptsDir, 'report_audit.py')
   const candidates = [process.env.DSH_TPCOWORK_PYTHON, 'python3', 'python'].filter((v): v is string => Boolean(v && v.trim()))
+  const startedAt = Date.now()
   for (const bin of candidates) {
     try {
       const { stdout } = await execFileAsync(bin, [scriptPath, 'check-structure', '--report', reportPath, '--output-json'], {
@@ -58,19 +66,63 @@ async function runDeterministicStructureCheck(scriptsDir: string, reportPath: st
       })
       const parsed = JSON.parse(stdout) as StructureCheckResult
       if (typeof parsed.passed === 'boolean' && Array.isArray(parsed.errors)) return parsed
+      emitDiagnosticLog(ctx, {
+        level: 'warn', module: 'experts', event: 'experts.structure_check.invalid_output',
+        msg: 'Deterministic structure check returned unexpected JSON payload.',
+        sessionId: meta.sessionId, durationMs: Date.now() - startedAt,
+        data: { runId: meta.runId, bin, reportPath },
+      })
     } catch (error) {
-      const err = error as { code?: unknown; stdout?: string; name?: string }
+      const err = error as { code?: unknown; stdout?: string; stderr?: string; name?: string }
       if (signal.aborted || err.name === 'AbortError') throw error
       if (err.code === 1 && typeof err.stdout === 'string' && err.stdout.trim()) {
         try {
           const parsed = JSON.parse(err.stdout) as StructureCheckResult
-          if (typeof parsed.passed === 'boolean' && Array.isArray(parsed.errors)) return parsed
-        } catch { /* ignore malformed output */ }
+          if (typeof parsed.passed === 'boolean' && Array.isArray(parsed.errors)) {
+            emitDiagnosticLog(ctx, {
+              level: 'warn', module: 'experts', event: 'experts.structure_check.failed',
+              msg: 'Deterministic structure check reported report structure or arithmetic issues.',
+              sessionId: meta.sessionId, durationMs: Date.now() - startedAt,
+              data: {
+                runId: meta.runId, bin, reportPath, exitCode: 1,
+                errorCount: parsed.errors.length, warningCount: parsed.warnings?.length ?? 0,
+                errors: parsed.errors.slice(0, 10),
+                ...(err.stderr ? { stderrSummary: err.stderr.trim().slice(0, 400) } : {}),
+              },
+            })
+            return parsed
+          }
+        } catch (parseError) {
+          emitDiagnosticLog(ctx, {
+            level: 'warn', module: 'experts', event: 'experts.structure_check.parse_failed',
+            msg: 'Deterministic structure check exited with code 1 and malformed JSON stdout.',
+            sessionId: meta.sessionId, durationMs: Date.now() - startedAt,
+            data: { runId: meta.runId, bin, reportPath, exitCode: 1, ...(err.stderr ? { stderrSummary: err.stderr.trim().slice(0, 400) } : {}) },
+            error: parseError,
+          })
+        }
       }
       if (err.code === 'ENOENT') continue
+      emitDiagnosticLog(ctx, {
+        level: 'warn', module: 'experts', event: 'experts.structure_check.error',
+        msg: 'Deterministic structure check process failed.',
+        sessionId: meta.sessionId, durationMs: Date.now() - startedAt,
+        data: {
+          runId: meta.runId, bin, reportPath,
+          ...(err.code !== undefined ? { exitCode: err.code } : {}),
+          ...(err.stderr ? { stderrSummary: err.stderr.trim().slice(0, 400) } : {}),
+        },
+        error,
+      })
       return undefined
     }
   }
+  emitDiagnosticLog(ctx, {
+    level: 'warn', module: 'experts', event: 'experts.structure_check.no_python',
+    msg: 'Deterministic structure check skipped because no Python executable was found.',
+    sessionId: meta.sessionId, durationMs: Date.now() - startedAt,
+    data: { runId: meta.runId, reportPath, candidates },
+  })
   return undefined
 }
 
@@ -188,8 +240,10 @@ interface LiveRun {
   abort: AbortController
   workflow?: WorkflowRun
   done: Promise<void>
+  startedAt: number
+  phaseStartedAt?: number | undefined
   currentPhase?: string | undefined
-  children: Map<string, { memberId: string; seq: number; lastEventId?: string }>
+  children: Map<string, { memberId: string; seq: number; startedAt: number; lastEventId?: string }>
 }
 
 const MAX_OUTPUT_NUDGES = 2
@@ -246,37 +300,69 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     ctx.on('workflow/phase', (info, phase) => {
       const live = this.byWorkflow(info.id)
       if (!live) return
-      live.currentPhase = phase
+      const now = Date.now()
       const previous = live.state.events.findLast(event => event.type === 'phase_started')?.phaseId
       if (previous) {
         const start = live.state.events.findLastIndex(event => event.type === 'phase_started')
         const failed = live.state.events.slice(start).some(event => event.type === 'member_finished' && event.status !== 'succeeded')
-        this.event(live, { type: 'phase_finished', phaseId: previous, status: failed ? 'partial' : 'succeeded' })
+        const phaseStatus = failed ? 'partial' : 'succeeded'
+        this.event(live, { type: 'phase_finished', phaseId: previous, status: phaseStatus })
+        emitDiagnosticLog(this.ctx, {
+          level: failed ? 'warn' : 'info', module: 'experts', event: 'experts.phase.finished',
+          msg: `Expert team phase '${previous}' finished with status '${phaseStatus}'.`,
+          sessionId: live.parent.id,
+          ...(live.phaseStartedAt !== undefined ? { durationMs: now - live.phaseStartedAt } : {}),
+          data: { runId: live.state.runId, teamId: live.state.context.team?.id, phaseId: previous, status: phaseStatus },
+        })
       }
+      live.currentPhase = phase
+      live.phaseStartedAt = now
       this.event(live, { type: 'phase_started', phaseId: phase })
+      emitDiagnosticLog(this.ctx, {
+        level: 'info', module: 'experts', event: 'experts.phase.started',
+        msg: `Expert team phase '${phase}' started.`,
+        sessionId: live.parent.id,
+        data: { runId: live.state.runId, teamId: live.state.context.team?.id, phaseId: phase },
+      })
     })
     ctx.on('workflow/agent-start', (info, member) => {
       const live = this.byWorkflow(info.id)
       if (!live) return
       const team = this.teamOf(live)
       const id = memberId(team, member.label)
-      live.children.set(member.childId, { memberId: id, seq: member.seq })
+      live.children.set(member.childId, { memberId: id, seq: member.seq, startedAt: Date.now() })
       this.childRuns.set(member.childId, live)
       live.parent.session.append('tool-workflow/agent-start', { runId: info.id, seq: member.seq,
         label: memberName(team, id), childId: member.childId, ...(member.phase ? { phase: phaseName(member.phase) } : {}) })
       updateTeamTask(live.parent.session, todoLabelForMember(team, id), 'in_progress')
       this.event(live, { type: 'member_started', memberId: id, ...(member.phase ? { phaseId: member.phase } : {}), sessionEventId: `${member.childId}:0` })
+      emitDiagnosticLog(this.ctx, {
+        level: 'info', module: 'experts', event: 'experts.member.started',
+        msg: `Dispatched expert subagent '${id}'.`,
+        sessionId: live.parent.id,
+        data: { runId: live.state.runId, teamId: team.id, memberId: id, childId: member.childId, ...(member.phase ? { phaseId: member.phase } : {}) },
+      })
     })
     ctx.on('workflow/agent-end', (info, member) => {
       const live = this.byWorkflow(info.id)
       if (!live) return
       const team = this.teamOf(live)
       const id = memberId(team, member.label)
+      const child = live.children.get(member.childId)
+      const durationMs = child ? Date.now() - child.startedAt : undefined
       live.parent.session.append('tool-workflow/agent-end', { runId: info.id, seq: member.seq, outcome: member.outcome })
       updateTeamTask(live.parent.session, todoLabelForMember(team, id), member.outcome === 'completed' ? 'completed' : 'pending')
+      const memberStatus = member.outcome === 'completed' ? 'succeeded' : member.outcome === 'cancelled' ? 'cancelled' : 'failed'
       this.event(live, { type: 'member_finished', memberId: id,
-        status: member.outcome === 'completed' ? 'succeeded' : member.outcome === 'cancelled' ? 'cancelled' : 'failed',
-        sessionEventId: live.children.get(member.childId)?.lastEventId ?? `${member.childId}:0` })
+        status: memberStatus,
+        sessionEventId: child?.lastEventId ?? `${member.childId}:0` })
+      emitDiagnosticLog(this.ctx, {
+        level: memberStatus === 'succeeded' ? 'info' : 'warn', module: 'experts', event: 'experts.member.finished',
+        msg: `Expert subagent '${id}' finished with outcome '${member.outcome}'.`,
+        sessionId: live.parent.id,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        data: { runId: live.state.runId, teamId: team.id, memberId: id, childId: member.childId, outcome: member.outcome, status: memberStatus },
+      })
     })
     ctx.on('tools/result', (exec, result) => {
       if (!exec.agent) return
@@ -466,7 +552,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     state.settlement.execution = 'interrupted'
     state.code = 'process_interrupted'
     this.clearActivePlan(agent, state)
-    const live: LiveRun = { parent: agent, state, abort: new AbortController(), done: Promise.resolve(), children: new Map() }
+    const live: LiveRun = { parent: agent, state, abort: new AbortController(), done: Promise.resolve(), startedAt: Date.now(), children: new Map() }
     this.event(live, { type: 'settled', status: 'interrupted' })
   }
   private async collectRuntimeFacts(parent: Agent, context: TaskContext, team: TeamDefinition): Promise<TeamRuntimeFacts> {
@@ -502,11 +588,17 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     const state: RunState = { version: 1, runId, context: structuredClone(context), startSeq: parent.session.snapshotEvents().length,
       directory: `reports/experts/${runId}`, researchDone: false, settlement: { execution: 'running', delivery: 'pending', plan: 'open' }, events: [], artifacts: [] }
     const selection = this.ctx.sessionController.modelSelectionForStep(parent)
-    const live: LiveRun = { parent, state, selection, abort: new AbortController(), done: Promise.resolve(), children: new Map() }
+    const live: LiveRun = { parent, state, selection, abort: new AbortController(), done: Promise.resolve(), startedAt: Date.now(), children: new Map() }
     this.active.set(runId, live)
     nameTeamSession(parent.session, team, '')
     beginTeamPlan(parent.session, team)
     this.event(live, { type: 'started', status: 'running' })
+    emitDiagnosticLog(this.ctx, {
+      level: 'info', module: 'experts', event: 'experts.run.started',
+      msg: `Expert team '${team.id}' run started.`,
+      sessionId: parent.id,
+      data: { runId, taskId: context.taskId, teamId: team.id, teamVersion: team.version, mode: team.mode, mcpCount: context.mcp.length, skillCount: context.skills.length },
+    })
     const cancel = () => live.abort.abort()
     signal.addEventListener('abort', cancel, { once: true })
     if (signal.aborted) cancel()
@@ -587,7 +679,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       if (team.htmlRenderer === 'deterministic-investment') {
         const reviewObj = outcome?.review && typeof outcome.review === 'object' ? outcome.review as Record<string, unknown> : undefined
         const verdict = typeof reviewObj?.verdict === 'string' ? reviewObj.verdict : undefined
-        const structureCheck = await runDeterministicStructureCheck(team.scriptsDir, mdVerified.path, live.abort.signal)
+        const structureCheck = await runDeterministicStructureCheck(this.ctx, team.scriptsDir, mdVerified.path, live.abort.signal, { sessionId: parent.id, runId: state.runId })
         if (structureCheck) {
           const reviewRelPath = `${state.directory}/review.md`
           const existingReview = await this.readVerifiedFile(parent, reviewRelPath, live.abort.signal)
@@ -603,6 +695,14 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
         const html = renderInvestmentReportHtml(mdVerified.text, {
           currentDate: runtime.currentDate,
           ...(auditStatus ? { auditStatus } : {}),
+          onDiagnostic: diag => {
+            emitDiagnosticLog(this.ctx, {
+              level: diag.level, module: 'experts', event: diag.event, msg: diag.msg,
+              sessionId: parent.id,
+              data: { runId: state.runId, teamId: team.id, htmlRelPath, ...(diag.data ?? {}) },
+              ...(diag.error !== undefined ? { error: diag.error } : {}),
+            })
+          },
         })
         await this.writeFile(parent, htmlRelPath, html, live.abort.signal)
       }
@@ -618,13 +718,37 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       updateTeamTask(parent.session, deliveryTask, 'in_progress')
       state.settlement.execution = state.artifacts.filter(item => item.kind === 'member').length === team.members.length ? 'succeeded' : 'partial'
       this.save(live)
+      emitDiagnosticLog(this.ctx, {
+        level: state.settlement.execution === 'succeeded' ? 'info' : 'warn',
+        module: 'experts', event: 'experts.run.completed',
+        msg: `Expert team '${team.id}' finished with execution '${state.settlement.execution}'.`,
+        sessionId: parent.id, durationMs: Date.now() - live.startedAt,
+        data: { runId: state.runId, taskId: state.context.taskId, teamId: team.id, execution: state.settlement.execution, artifactCount: state.artifacts.length },
+      })
     } catch (error) {
       state.settlement.execution = live.abort.signal.aborted && state.code !== 'mcp_revoked' ? 'cancelled' : 'failed'
       state.code ??= state.settlement.execution === 'cancelled' ? 'cancelled' : error instanceof ResearchFailure ? error.code : 'execution_failed'
       this.event(live, { type: 'settled', status: state.settlement.execution })
+      emitDiagnosticLog(this.ctx, {
+        level: state.settlement.execution === 'cancelled' ? 'warn' : 'error',
+        module: 'experts', event: 'experts.run.failed',
+        msg: `Expert team '${team.id}' run ${state.settlement.execution}: ${state.code}.`,
+        sessionId: parent.id, durationMs: Date.now() - live.startedAt,
+        data: { runId: state.runId, taskId: state.context.taskId, teamId: team.id, code: state.code, execution: state.settlement.execution, ...(live.currentPhase ? { currentPhase: live.currentPhase } : {}) },
+        error,
+      })
     } finally {
       try { await live.workflow?.dispose() }
-      catch (_error) { state.settlement.execution = 'failed'; state.code = 'cleanup_failed'; this.save(live) }
+      catch (disposeError) {
+        state.settlement.execution = 'failed'; state.code = 'cleanup_failed'; this.save(live)
+        emitDiagnosticLog(this.ctx, {
+          level: 'error', module: 'experts', event: 'experts.workflow.dispose_failed',
+          msg: `Expert team '${team.id}' workflow cleanup failed.`,
+          sessionId: parent.id, durationMs: Date.now() - live.startedAt,
+          data: { runId: state.runId, teamId: team.id },
+          error: disposeError,
+        })
+      }
       if (live.workflow) parent.session.append('tool-workflow/run-end', { runId: live.workflow.id,
         stopReason: state.settlement.execution === 'cancelled' ? 'cancelled' : state.settlement.execution === 'failed' ? 'error' : state.researchDone ? 'completed' : 'error' })
       if (['failed', 'cancelled'].includes(state.settlement.execution)) this.clearActivePlan(parent, state)
@@ -671,7 +795,13 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       state.settlement.execution = reason.kind === 'aborted' && !revoked ? 'cancelled' : 'failed'
       state.code = revoked ? 'mcp_revoked' : state.settlement.execution === 'cancelled' ? 'cancelled' : 'lead_failed'
       this.clearActivePlan(parent, state)
-      this.event({ parent, state, abort: new AbortController(), done: Promise.resolve(), children: new Map() }, { type: 'settled', status: state.settlement.execution })
+      this.event({ parent, state, abort: new AbortController(), done: Promise.resolve(), startedAt: Date.now(), children: new Map() }, { type: 'settled', status: state.settlement.execution })
+      emitDiagnosticLog(this.ctx, {
+        level: state.settlement.execution === 'cancelled' ? 'warn' : 'error',
+        module: 'experts', event: 'experts.reconcile.lead_terminated',
+        msg: `Expert team lead turn ended abnormally: ${state.code}.`,
+        sessionId: parent.id, data: { runId: state.runId, teamId: state.context.team?.id, code: state.code },
+      })
       await this.ctx.sessions.flush(parent.session)
       return
     }
@@ -690,10 +820,18 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     const todos = events.findLast(event => event.type === 'todo/write' && event.seq > lastDelivery)
     const reconciled = todos?.type === 'todo/write' && todos.data.todos.some(item => item.content === '交付 Markdown/HTML 报告' && item.status === 'completed') && todos.data.todos.every(item => item.status !== 'in_progress')
       && (state.settlement.execution === 'partial' || todos.data.todos.every(item => item.status === 'completed'))
-    const live: LiveRun = { parent, state, abort: new AbortController(), done: Promise.resolve(), children: new Map() }
+    const live: LiveRun = { parent, state, abort: new AbortController(), done: Promise.resolve(), startedAt: Date.now(), children: new Map() }
     if (delivered && state.settlement.delivery !== 'delivered') {
       for (const item of final) {
-        if (!await this.file(parent, item.path, new AbortController().signal)) { state.settlement.delivery = 'failed'; state.code = 'delivery_missing'; break }
+        if (!await this.file(parent, item.path, new AbortController().signal)) {
+          state.settlement.delivery = 'failed'; state.code = 'delivery_missing'
+          emitDiagnosticLog(this.ctx, {
+            level: 'warn', module: 'experts', event: 'experts.reconcile.delivery_missing',
+            msg: `Presented expert deliverable '${item.path}' is missing or empty.`,
+            sessionId: parent.id, data: { runId: state.runId, teamId: state.context.team?.id, path: item.path },
+          })
+          break
+        }
         item.sessionEventId = references.get(item.path)!
         this.event(live, { type: 'artifact', artifactId: item.id, sessionEventId: item.sessionEventId })
       }
@@ -729,7 +867,7 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     const state = readRun(parent.session.snapshotEvents())
     if (!state || state.runId !== request.runId || !['awaiting_delivery', 'awaiting_plan'].includes(taskStatus(state.settlement))) return
     state.settlement.execution = 'cancelled'; state.code = 'cancelled'
-    this.event({ parent, state, abort: new AbortController(), done: Promise.resolve(), children: new Map() }, { type: 'settled', status: 'cancelled' })
+    this.event({ parent, state, abort: new AbortController(), done: Promise.resolve(), startedAt: Date.now(), children: new Map() }, { type: 'settled', status: 'cancelled' })
     parent.cancel({ kind: 'user' })
     await parent.whenIdle()
     await this.ctx.get('toolboxTeamCleanup')?.(parent)

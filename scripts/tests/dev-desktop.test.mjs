@@ -52,7 +52,7 @@ async function readyFixture(t) {
   const profile = join(options.environment.DSH_HOME, 'profiles/desktop')
   await mkdir(join(profile, 'node_modules/@tpcowork'), { recursive: true })
   const dependencies = {}
-  for (const name of ['core', 'ui', 'workbench', 'browser', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'experts']) {
+  for (const name of ['core', 'ui', 'workbench', 'browser', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'diagnostics', 'experts']) {
     const source = join(options.product, 'plugins', `tpcowork-${name}`)
     await mkdir(source, { recursive: true })
     await symlink(source, join(profile, 'node_modules/@tpcowork', `dsh-${name}`), process.platform === 'win32' ? 'junction' : 'dir')
@@ -68,6 +68,7 @@ async function readyFixture(t) {
   await symlink(pet, join(profile, 'node_modules/dsh-pet'), process.platform === 'win32' ? 'junction' : 'dir')
   dependencies['dsh-pet'] = `link:${pet}`
   for (const file of ['tpcowork-core/model.js', 'tpcowork-ui/client.js', 'tpcowork-ui/upstream.css',
+    'tpcowork-diagnostics/lib/host.js',
     ...['browser', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'experts'].flatMap(name => [`tpcowork-${name}/lib/host.js`, `tpcowork-${name}/lib/client.js`])]) {
     await touch(join(options.product, 'plugins', file))
   }
@@ -88,7 +89,7 @@ test('one command builds, initializes, installs and launches in order, preservin
   const launch = find('run', 'start:desktop')
   assert.ok(brand >= 0 && build > brand && init > build && install > init && launch > install)
   assert.equal(launch, calls.length - 1)
-  for (const name of ['core', 'ui', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'experts']) assert.ok(find(join(options.product, `plugins/tpcowork-${name}/build.mjs`)) > build)
+  for (const name of ['core', 'ui', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'diagnostics', 'experts']) assert.ok(find(join(options.product, `plugins/tpcowork-${name}/build.mjs`)) > build)
   assert.ok(find(join(options.product, 'plugins/tpcowork-browser/build.mjs'), '--install-native') > build)
   const petSteps = calls.filter(call => call.cwd === join(options.product, 'plugins/dsh-pet'))
   assert.deepEqual(petSteps.map(call => call.args), [['install', '--frozen-lockfile', '--ignore-scripts'], ['run', 'build']])

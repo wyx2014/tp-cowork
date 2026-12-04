@@ -14,6 +14,7 @@ export interface ModelGateway {
   clear(status?: string): void
   configure(value: unknown, expiresAt?: number): Promise<void>
   setLoader?(loader: ((signal?: AbortSignal) => Promise<void>) | undefined): void
+  diagnosticSnapshot?(): Record<string, unknown>
 }
 
 declare module '@deepseek-ai/cordis' {

@@ -5,6 +5,7 @@ import * as McpClient from '@deepseek-ai/dsh-mcp-client'
 import type { McpConnectionStatus, Config as NativeConfig } from '@deepseek-ai/dsh-mcp-client'
 import type { McpDefinition } from '../../contracts/mcp.ts'
 import type { GatewayMcpConnection } from './gateway.ts'
+import { emitDiagnosticLog, sanitizeUrlForLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 
 export interface McpFailureReason {
   code: 'probe_timeout' | 'probe_auth_failed' | 'probe_protocol_incompatible' | 'probe_failed'
@@ -89,6 +90,14 @@ async function nativeConfig(ctx: Context, definition: McpDefinition, secretValue
 export async function connect(ctx: Context, definition: McpDefinition, signal: AbortSignal, timeoutMs: number,
   status: (snapshot: McpConnectionStatus) => void, secretValues: Record<string, string> = {}, managed?: GatewayMcpConnection): Promise<{ close(): Promise<void> }> {
   signal.throwIfAborted()
+  const startedAt = Date.now()
+  const endpointSummary = definition.transport === 'streamable-http'
+    ? sanitizeUrlForLog(definition.endpoint)
+    : definition.command
+  const secretsToRedact = [
+    ...Object.values(secretValues),
+    ...(managed ? [...Object.values(managed.query), ...Object.values(managed.headers)] : []),
+  ]
   const config = await nativeConfig(ctx, definition, secretValues, managed)
   signal.throwIfAborted()
   const scope = createScope(ctx, scopeOf(ctx) ?? {})
@@ -108,10 +117,33 @@ export async function connect(ctx: Context, definition: McpDefinition, signal: A
   try {
     await scope.ctx.plugin(McpClient, config)
     if (signal.aborted || stopping || timedOut) throw new Error(timedOut ? 'Request timed out' : 'cancelled')
+    emitDiagnosticLog(ctx, {
+      level: 'info', module: 'mcp', event: 'mcp.connect.succeeded',
+      msg: `Connected to MCP server '${definition.id}'.`,
+      durationMs: Date.now() - startedAt,
+      data: { serverId: definition.id, transport: definition.transport, endpoint: endpointSummary, managed: Boolean(managed), toolCount: latest.toolCount },
+    })
     return { close }
   } catch (error) {
     await close()
-    if (signal.aborted) throw new Error('toolbox/mcp-cancelled: 连接已取消。')
-    throw new McpConnectError(classifyMcpFailure(error, timedOut))
+    const durationMs = Date.now() - startedAt
+    if (signal.aborted) {
+      emitDiagnosticLog(ctx, {
+        level: 'warn', module: 'mcp', event: 'mcp.connect.cancelled',
+        msg: `MCP connection cancelled for '${definition.id}'.`,
+        durationMs,
+        data: { serverId: definition.id, transport: definition.transport, endpoint: endpointSummary, managed: Boolean(managed) },
+      })
+      throw new Error('toolbox/mcp-cancelled: 连接已取消。')
+    }
+    const reason = classifyMcpFailure(error, timedOut)
+    emitDiagnosticLog(ctx, {
+      level: 'error', module: 'mcp', event: 'mcp.connect.failed',
+      msg: `MCP connection failed for '${definition.id}' (${reason.code}).`,
+      durationMs,
+      data: { serverId: definition.id, transport: definition.transport, endpoint: endpointSummary, managed: Boolean(managed), timedOut, classifiedCode: reason.code },
+      error,
+    }, secretsToRedact)
+    throw new McpConnectError(reason)
   } finally { clearTimeout(timeout) }
 }

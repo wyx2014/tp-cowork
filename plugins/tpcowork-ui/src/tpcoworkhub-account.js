@@ -1,10 +1,22 @@
 /** Bind the native website authentication bridge to the renderer's account hook. */
-export function createTpcoworkHubAccount(bridge, selectChannel) {
+export function createTpcoworkHubAccount(bridge, selectChannel, diagnosticsApi = globalThis.window?.dshDesktop?.diagnostics) {
   let snapshot = { status: 'loading', phase: 'idle' };
   let active = true;
   let generation = 0;
   let started = false;
   const listeners = new Set();
+  const reportBridgeFailure = (event, msg, data, error) => {
+    try {
+      diagnosticsApi?.logRendererEvent?.({
+        level: 'warn',
+        module: 'ui',
+        event,
+        msg,
+        ...(data ? { data } : {}),
+        ...(error ? { error: { name: error?.name || 'Error', message: error?.message || String(error), ...(error?.stack ? { stack: error.stack } : {}) } } : {}),
+      });
+    } catch { /* best-effort renderer diagnostic log */ }
+  };
   const publish = value => {
     if (!active) return;
     snapshot = value;
@@ -15,7 +27,10 @@ export function createTpcoworkHubAccount(bridge, selectChannel) {
     const revision = ++generation;
     let value;
     try { value = bridge ? await bridge[method]() : failed(); }
-    catch (_error) { value = failed(); }
+    catch (error) {
+      reportBridgeFailure('ui.auth.bridge_failed', `TpcoworkHub account bridge '${method}' failed`, { method }, error);
+      value = failed();
+    }
     if (revision === generation) publish(value);
     return value;
   };
@@ -30,6 +45,10 @@ export function createTpcoworkHubAccount(bridge, selectChannel) {
         if (selectChannel) {
           const selected = await selectChannel(channel);
           if ((selected === undefined && channel !== 'internal') || (selected && selected.ok === false)) {
+            reportBridgeFailure('ui.auth.channel_select_failed', `Failed to select login channel '${channel}'`, {
+              channel,
+              code: selected?.error?.code,
+            });
             const value = failed();
             generation++;
             publish(value);
@@ -37,7 +56,8 @@ export function createTpcoworkHubAccount(bridge, selectChannel) {
           }
         }
         return await run('start');
-      } catch (_error) {
+      } catch (error) {
+        reportBridgeFailure('ui.auth.sign_in_failed', `Sign-in initiation failed for channel '${channel}'`, { channel }, error);
         const value = failed();
         generation++;
         publish(value);

@@ -32,7 +32,7 @@ export async function hubFixture(config: Partial<hub.Config> & { separateUserRoo
     hold: undefined as undefined | ReturnType<typeof deferred>, entered: deferred(),
     uploaded: [] as { path: string; bytes: Uint8Array }[], loginHash: '', cursorRequests: 0,
     legacyLogin: false, heartbeatIntervalSec: 60,
-    override: undefined as undefined | ((req: IncomingMessage, res: ServerResponse) => boolean),
+    override: undefined as undefined | ((req: IncomingMessage, res: ServerResponse, bytes: Buffer) => boolean | Promise<boolean>),
   }
   const json = (res: ServerResponse, data: unknown) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(data)) }
   const envelope = (res: ServerResponse, data: unknown) => json(res, { code: 200, message: 'ok', data })
@@ -45,7 +45,7 @@ export async function hubFixture(config: Partial<hub.Config> & { separateUserRoo
       const body = req.headers['content-type']?.includes('application/json') && bytes.length ? JSON.parse(bytes.toString('utf8')) : undefined
       requests.push({ path, body, ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}) })
       received.push({ method: req.method ?? 'GET', path, headers: req.headers, body })
-      if (state.override?.(req, res)) return
+      if (await state.override?.(req, res, bytes)) return
       if (path === '/tpcoworkapi/users/login') {
         state.loginHash = body.passwordHash
         const user = { id: 'user-1', username: body.username, name: 'Fixture User' }
