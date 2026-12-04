@@ -81,5 +81,11 @@ export function operationFailure(error: unknown): UiKey {
   if (code === 'skills/unsafe-resource-path') return 'skillUnsafeResourcePath'
   if (code === 'skills/import-expired') return 'skillImportExpired'
   if (code === 'skills/update-name-mismatch') return 'skillUpdateMismatch'
+  if (code === 'skills/incomplete-inventory') return 'skillIncompleteInventory'
+  if (code === 'skills/filesystem-EACCES') return 'skillFilesystemPermission'
+  if (code === 'skills/filesystem-EPERM' || code === 'skills/filesystem-EBUSY') return 'skillFilesystemBusy'
+  if (code === 'skills/filesystem-ENOSPC') return 'skillFilesystemNoSpace'
+  if (code.startsWith('skills/filesystem-')) return 'skillFilesystemError'
+  if (code === 'skills/installation-failed') return 'skillInstallFailed'
   return 'failed'
 }

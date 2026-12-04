@@ -37,7 +37,7 @@ export interface TpcoworkHubApi {
   list(request: { query?: string; cursor?: string }, signal?: AbortSignal): Promise<{ items: TpcoworkHubSkill[]; cursor?: string }>
   detail(request: { id: string; preview?: boolean }, signal?: AbortSignal): Promise<{ skill: TpcoworkHubSkill; fingerprint: string; files: TpcoworkHubFile[]; content?: string }>
   /** Authentication and file download stay on Host; delegates to toolboxInstaller.install. */
-  install(request: InstallRequest & { source: { kind: 'tpcoworkhub'; skillId: string; versionId: string; fingerprint: string } }, signal?: AbortSignal): Promise<InstallResult>
+  install(request: InstallRequest & { source: { kind: 'tpcoworkhub'; skillId: string; versionId?: string; fingerprint?: string } }, signal?: AbortSignal): Promise<InstallResult>
   /** T5 must require an explicit user action; source resources come from the DSH skill inventory. */
   publish(request: { requestId: string; sourceSkillId: string; slug: string; displayName: string; version: string }, signal?: AbortSignal): Promise<{ skillId: string; versionId: string; fingerprint: string; fileCount: number }>
 }

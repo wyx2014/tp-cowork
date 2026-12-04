@@ -84,7 +84,7 @@ export async function initializeDefaults(ctx: Context, config: Config, signal: A
         if (excluded.has(id)) throw new SkillError('skills/default-resource-excluded')
         const target = join(installer.options.root, id)
         if (config.skills.removedBundled.get().includes(id) || (skillVersions[id] && !(await present(target)))) return
-        const files = await readTree(join(config.skills.bundledRoot, id), config.skills.maxBytes, config.skills.maxFiles)
+        const files = await readTree(join(config.skills.bundledRoot, id), config.skills.maxBytes, config.skills.maxFiles, false, { strictManifest: true })
         const hash = fingerprint(files)
         if (skillVersions[id] === hash) return
         signal.throwIfAborted()

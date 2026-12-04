@@ -17,7 +17,7 @@ export const browserSessionSchema = z.object({ token: z.string().min(1).max(3276
 export const loginSchema = z.object({ username: id, passwordRef: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(200) }).strict()
 export const listSchema = z.object({ query: z.string().max(200).optional(), cursor: z.string().max(200).optional() }).strict()
 export const detailSchema = z.object({ id, preview: z.boolean().optional() }).strict()
-export const hubInstallSchema = installSchema.extend({ source: z.object({ kind: z.literal('tpcoworkhub'), skillId: id, versionId: id, fingerprint: hash }).strict() })
+export const hubInstallSchema = installSchema.extend({ source: z.object({ kind: z.literal('tpcoworkhub'), skillId: id, versionId: id.optional(), fingerprint: hash.optional() }).strict() })
 export const publishSchema = z.object({ requestId: id, sourceSkillId: id, slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64), displayName: z.string().min(1).max(200), version: z.string().regex(/^\d+\.\d+(?:\.\d+)?(?:[-+][a-zA-Z0-9.-]+)?$/).max(100) }).strict()
 const feedbackAttachments = z.object({
   images: z.array(z.string().max(2_800_000).regex(/^data:image\/(?:png|jpeg|webp);base64,/u)).max(5),

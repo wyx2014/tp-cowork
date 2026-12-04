@@ -51,11 +51,11 @@ describe('local skill packages', () => {
     expect((await ctx.skills.get('sample'))?.content).toContain('references/data.txt')
   })
 
-  it('accepts standalone Markdown and rejects entries whose referenced resources are missing', async () => {
+  it('accepts standalone Markdown even when body references relative resources not bundled with it', async () => {
     const { installer, home } = await skillsFixture()
     const path = join(home, 'sample.md')
     await writeFile(path, entry)
-    await expect(installer.prepareLocalImport({ path })).rejects.toMatchObject({ code: 'skills/missing-resource' })
+    expect(await installer.prepareLocalImport({ path })).toMatchObject({ name: 'sample' })
     await writeFile(path, '---\nname: sample\ndescription: Markdown sample\n---\nComplete instructions.\n')
     expect(await installer.prepareLocalImport({ path })).toMatchObject({ name: 'sample' })
   })

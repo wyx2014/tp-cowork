@@ -16,6 +16,8 @@ const messages: Record<string, string> = {
   'timeout': 'TP Cowork Hub 请求超时，请重试。',
   'cancelled': '操作已取消。',
   'protocol': 'TP Cowork Hub 返回的数据不符合已验证协议。',
+  'remote-rejected': '技能商店拒绝了当前请求，请检查技能审核状态或访问权限后重试。',
+  'operation-failed': 'TP Cowork Hub 操作失败，请稍后重试。',
   'package-changed': '商店版本或内容已变化，请重新打开详情后安装。',
   'invalid-package': '技能资源的路径、大小、校验和或入口不完整。',
   'unsafe-upload': '上传内容包含凭证或个人配置，请清理后重试。',

@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import type { TpcoworkHubFile, TpcoworkHubSkill } from '../../contracts/tpcoworkhub.ts'
-import { fingerprint, safeResource } from '../installer/files.ts'
+import type { TpcoworkHubSkill } from '../../contracts/tpcoworkhub.ts'
+import { fingerprint } from '../installer/files.ts'
 import { TpcoworkHubError } from './errors.ts'
 import { fileSchema } from './remote.ts'
 
@@ -12,8 +12,12 @@ const rawSkill = z.object({
 })
 // Deployed Hubs serialize Java Long values as strings so browsers keep their precision.
 export const remoteCount = z.union([z.number(), z.string().regex(/^\d{1,16}$/).transform(Number)]).pipe(z.number().int().nonnegative().safe())
-// The Hub stores content_type as nullable and nothing here depends on it; path, size and sha256 stay mandatory.
-const remoteFile = fileSchema.extend({ size: remoteCount, contentType: z.string().max(200).nullish().transform(value => value || 'application/octet-stream') })
+// The Hub stores content_type as nullable and may emit long MIME strings; truncate or default instead of rejecting the whole skill.
+const remoteContentType = z.string().nullish().transform(value => {
+  const trimmed = value?.trim()
+  return trimmed ? trimmed.slice(0, 200) : 'application/octet-stream'
+})
+const remoteFile = fileSchema.extend({ size: remoteCount, contentType: remoteContentType })
 export function decode<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value)
   if (!parsed.success) throw new TpcoworkHubError('protocol', { field: parsed.error.issues[0]?.path.join('.') || 'response' })
@@ -58,7 +62,7 @@ export function page(value: unknown) {
     next: raw.isDone === true ? null : raw.continueCursor || null,
   }
 }
-export function detail(value: unknown, id: string, maxBytes: number, maxFiles: number, allowUnversioned = false) {
+export function detail(value: unknown, id: string, allowUnversioned = false) {
   const raw = decode(z.object({
     skill: rawSkill,
     latestVersion: z.object({ id: z.string().min(1).max(200), version: z.string(), skillName: z.string().nullish() }).nullish(),
@@ -76,23 +80,12 @@ export function detail(value: unknown, id: string, maxBytes: number, maxFiles: n
     version: raw.latestVersion?.version ?? '',
   }
   if (item.id !== id) throw new TpcoworkHubError('protocol', { field: 'skill.id' })
-  if (raw.latestVersion) validateMetadata(raw.files, maxBytes, maxFiles)
-  else if (!allowUnversioned || raw.files.length) throw new TpcoworkHubError('invalid-package')
+  if (!raw.latestVersion) {
+    if (!allowUnversioned || raw.files.length) throw new TpcoworkHubError('invalid-package')
+  } else if (!raw.files.length) {
+    throw new TpcoworkHubError('invalid-package')
+  }
   return { skill: item, files: raw.files, fingerprint: fingerprint(raw.files.map(file => ({ ...file, bytes: new Uint8Array() }))) }
-}
-export function validateMetadata(files: TpcoworkHubFile[], maxBytes: number, maxFiles: number): void {
-  try {
-    if (!files.length || files.length > maxFiles || !files.some(file => file.path === 'SKILL.md')) throw new Error()
-    let total = 0
-    const seen = new Set<string>()
-    for (const file of files) {
-      const key = safeResource(file.path).normalize('NFC').toLowerCase()
-      if (seen.has(key) || [...seen].some(other => key.startsWith(other + '/') || other.startsWith(key + '/'))) throw new Error()
-      seen.add(key)
-      total += file.size
-      if (!Number.isSafeInteger(total) || total > maxBytes) throw new Error()
-    }
-  } catch { throw new TpcoworkHubError('invalid-package') }
 }
 const userIdSchema = z.union([z.string().min(1).max(200), z.number().int().nonnegative().safe().transform(String)])
 export const websiteUserSchema = z.object({
@@ -107,4 +100,12 @@ export const loginResultSchema = z.union([
     .transform(value => ({ token: value.accessToken, user: value.userInfo })),
   z.object({ token: accessTokenSchema, user: websiteUserSchema }),
 ])
-export const fileContentSchema = remoteFile.extend({ content: z.string(), encoding: z.enum(['utf8', 'base64']).optional() })
+/** Tolerant file-content response schema; path and decodable content are required, while metadata fields may vary. */
+export const fileContentSchema = z.object({
+  path: z.string().min(1).max(1000),
+  content: z.string(),
+  encoding: z.enum(['utf8', 'base64']).optional(),
+  size: remoteCount.nullish(),
+  sha256: z.string().nullish(),
+  contentType: remoteContentType,
+})

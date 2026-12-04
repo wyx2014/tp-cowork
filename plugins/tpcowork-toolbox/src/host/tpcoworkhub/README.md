@@ -1,6 +1,6 @@
 # TP Cowork Hub Host / Client 交接（TPCO-17）
 
-本模块使用 tpcoworkhub 服务协议，接口统一以 `/tpcoworkapi` 开头：`POST /tpcoworkapi/users/login`、`POST /tpcoworkapi/convex/query`（`skills:listPublicPageV4`）、`GET /tpcoworkapi/skills/:id`、`GET /tpcoworkapi/skill-versions/files?versionId&path` 和 `POST /tpcoworkapi/skills/publish`。没有复制 gateway、执行器或持久安装清单。
+本模块使用 tpcoworkhub 服务协议，接口统一以 `/tpcoworkapi` 开头：`POST /tpcoworkapi/users/login`、`POST /tpcoworkapi/convex/query`（`skills:listPublicPageV4`）、`GET /tpcoworkapi/skills/:id`、`GET /tpcoworkapi/convex/skill-version-download?versionId&name`（优先整包 ZIP 下载）、`GET /tpcoworkapi/skill-versions/files?versionId&path`（降级并发拉取与预览）和 `POST /tpcoworkapi/skills/publish`。没有复制 gateway、执行器或持久安装清单。
 
 登录响应支持与内网一致的 `data.accessToken`、`data.tokenType: Bearer`、`data.userInfo`，同时兼容旧服务的 `data.token/data.user`。用户 ID 可以是字符串或数字，Host 统一转换为字符串；只将访问凭证和 `id/username/name` 写入凭证库，后续使用 `Authorization: Bearer <accessToken>`。刷新凭证和其余用户资料不会进入 Client 或账号事件。当前客户端到期后仍提示重新登录，不自动刷新。
 
@@ -25,9 +25,9 @@ Host 使用该 token 请求 `users:me`，验证用户资料后才写入 `credent
 
 目录首请求与参考相同，`args: {}`；明确返回 Convex `continueCursor/isDone` 时才按 `paginationOpts` 继续读取。技能可选元数据允许服务返回 `null`，列表版本优先读取 `latestVersion.version`；缺失 ID 或字段类型错误仍拒绝。Host 对完整已读结果搜索与分页，游标绑定查询、短期快照及五分钟有效期。超限/循环游标/不完整形状报错，不呈现成功的空目录；界面分别提示数据格式不兼容、网络失败与超时。实际部署若改变分页响应，需以服务协议调整适配，不能猜测成功。
 
-已部署服务可能把 Java Long 序列化为字符串，Host 接受十进制数字字符串形式的文件 `size` 和发布 `fileCount`，其他形式仍拒绝。文件 `contentType` 在服务端可为空，Host 按 `application/octet-stream` 处理；`protocol` 错误的 `details.field` 只给出被拒绝的字段位置，不含远端值。
+已部署服务可能把 Java Long 序列化为字符串，Host 接受十进制数字字符串形式的文件 `size` 和发布 `fileCount`，其他形式仍拒绝。文件 `contentType` 在服务端可为空或超长，Host 截断至 200 字符或按 `application/octet-stream` 处理；`protocol` 错误的 `details.field` 只给出被拒绝的字段位置，不含远端值。
 
-下载固定详情中的 versionId 和按 T2 算法计算的包指纹，安装前再读详情拒绝版本漂移。每项检查路径、重复/大小写/NFC 冲突、总大小、文件数、响应 size/hash、实际字节 hash 和必需资源。参考协议的 content 按 UTF-8 解码；仅在响应显式声明 `encoding: 'base64'` 时解码二进制。旧服务若不能无损返回二进制，校验会拒绝而不会安装损坏资源。全部文件交 T2 原子发布；权限、来源所有权、重名和用户修改保护继续由同一个 installer 决定。取消 install 使用 requestId 作为 operationId，等待 T2 清理；失败后重试使用新 requestId。
+下载不再要求前端传递手算 `fingerprint`（`versionId` 与 `fingerprint` 均可选；详情页传入 `versionId` 时仍核对版本漂移并报 `package-changed`），且网络传输在 `SkillInstaller.serialize()` 写锁外执行：单次 `readDetail()` 核验会话与目标版本后，优先请求 `/tpcoworkapi/convex/skill-version-download` 并在内存使用 `archive.ts` 解压 ZIP（兼容 Java `ZipOutputStream` data descriptor）；当 ZIP 接口返回 404/405/非 ZIP 或解析异常时记录 `warn` 日志并自动降级为 6 路并发 `GET /tpcoworkapi/skill-versions/files`（对 5xx/网络错误/超时做 2 次指数退避重试 300ms/1000ms）。`readFile()` 仅要求 `path` 非空且可解码（显式 `encoding: 'base64'` 时校验 base64 合法性），若历史库 `size`/`sha256` 与实际字节存在差异仅记 `warn` 并采用实际字节。安装器落盘前仅执行一次最小安全底线检查（数量/字节上限、路径防穿越及 Windows 非法字符/设备保留名、NFC/大小写及前缀冲突），对 `SKILL.md` 做温和自动兼容规整（入口大小写规整、剥 UTF-8 BOM、修复分隔符/旧驼峰调用键/缺省 `name` 与 `description` 且完整保留正文）并基于最终落盘字节一次性计算指纹写入 `.toolbox-install.json`；不再拦截 Markdown 相对链接、非内置 `toolbox.json` 或无关 provider 的 `!catalog.complete`，同时保留内置/项目/运行时同名保护与 Windows `EPERM`/`EBUSY` 原子重命名重试（5 次退避）及回滚。全链路通过 `ctx.logger` 输出结构化脱敏诊断日志（使用不触发脱敏掩码的 `errCode`/`osCode` 字段名，绝不打印令牌与远端响应正文）。取消 install 使用 requestId 作为 operationId，等待 T2 清理；失败后重试使用新 requestId。
 
 上传只发生在用户选择本地技能、检查资源并点击上传后。Host 从实际 DSH provider inventory 按 skillId 读取目录，不接受页面路径；保持全部脚本、模板、引用与二进制字节，不修改磁盘源文件。跳过安装 marker、VCS/依赖/缓存、凭证文件、个人画像/会话/日志和本地配置；排除后再次验证入口、声明资源与个人文件引用。正文出现私钥、令牌、明显秘密赋值或个人绝对路径会拒绝。扫描是规则检查，不能识别一切个人信息或压缩包内部秘密，用户资源确认仍必需。
 

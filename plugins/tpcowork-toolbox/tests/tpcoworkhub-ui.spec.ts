@@ -96,8 +96,8 @@ it('downloads directly from a store row with a floating top toast without wiping
   const toast = screen.getByRole('status')
   expect(container.contains(toast)).toBe(false)
   expect(toast.textContent).toContain('/Research skill downloaded to My skills')
-  expect(api.hubDetail).toHaveBeenCalledWith({ id: 'hub-1' }, expect.anything())
-  expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({ scope: { kind: 'user' }, conflict: 'reject', source: { kind: 'tpcoworkhub', skillId: 'hub-1', versionId: 'v1', fingerprint: 'sha256:1' } }), expect.anything())
+  expect(api.hubDetail).not.toHaveBeenCalled()
+  expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({ scope: { kind: 'user' }, conflict: 'reject', source: { kind: 'tpcoworkhub', skillId: 'hub-1' } }), expect.anything())
   expect(screen.getByText('Installed · Up to date')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Update skill: /Research skill' })).toBeTruthy()
   expect(screen.queryByRole('heading', { name: 'Skill instructions' })).toBeNull()
@@ -187,7 +187,7 @@ it('recognizes an installed store skill by hubSkillId even when its store slug d
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Update skill' }))
   await waitFor(() => expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({
     conflict: 'replace-owned',
-    source: { kind: 'tpcoworkhub', skillId: 'hub-self-improving', versionId: 'v2', fingerprint: 'sha256:2' },
+    source: { kind: 'tpcoworkhub', skillId: 'hub-self-improving' },
   }), expect.anything()))
 })
 
@@ -229,7 +229,7 @@ it('distinguishes same-source installed entries from different-source same-name 
   fireEvent.click(within(dialog).getByRole('button', { name: 'Replace local version' }))
   await waitFor(() => expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({
     conflict: 'replace-user',
-    source: { kind: 'tpcoworkhub', skillId: 'hub-admin', versionId: 'ver-2', fingerprint: 'sha256:2' },
+    source: { kind: 'tpcoworkhub', skillId: 'hub-admin' },
   }), expect.anything()))
   await waitFor(() => expect(screen.getByRole('status').textContent).toContain('/self-improvement replaced with store version'))
 })
@@ -344,11 +344,36 @@ it('maps granular skill validation errors and package-changed to distinct locali
     ['skills/tpcoworkhub-protocol', 'hubProtocol'],
     ['skills/tpcoworkhub-network', 'hubNetwork'],
     ['skills/tpcoworkhub-timeout', 'hubTimeout'],
+    ['tpcoworkhub/remote-rejected', 'hubRemoteRejected'],
+    ['skills/tpcoworkhub-remote-rejected', 'hubRemoteRejected'],
+    ['tpcoworkhub/credentials-unavailable', 'hubCredentialsUnavailable'],
+    ['skills/tpcoworkhub-credentials-unavailable', 'hubCredentialsUnavailable'],
+    ['tpcoworkhub/invalid-request', 'hubInvalidRequest'],
+    ['skills/tpcoworkhub-invalid-request', 'hubInvalidRequest'],
+    ['tpcoworkhub/operation-failed', 'skillInstallFailed'],
+    ['skills/tpcoworkhub-operation-failed', 'skillInstallFailed'],
+    ['skills/installation-failed', 'skillInstallFailed'],
+    ['skills/incomplete-inventory', 'skillIncompleteInventory'],
+    ['skills/filesystem-EACCES', 'skillFilesystemPermission'],
+    ['skills/filesystem-EPERM', 'skillFilesystemBusy'],
+    ['skills/filesystem-EBUSY', 'skillFilesystemBusy'],
+    ['skills/filesystem-ENOSPC', 'skillFilesystemNoSpace'],
+    ['skills/filesystem-ENOENT', 'skillFilesystemError'],
+    ['skills/filesystem-EIO', 'skillFilesystemError'],
+    ['skills/filesystem-EROFS', 'skillFilesystemError'],
+    ['gateway/input-invalid', 'hubGatewayError'],
+    ['gateway/internal', 'hubGatewayError'],
+    ['gateway/definition-unavailable', 'hubGatewayError'],
+    ['gateway/cancelled', 'cancelled'],
   ]
   for (const [code, expected] of cases) {
     expect(failureKey({ code })).toBe(expected)
     expect(zh[expected].length).toBeGreaterThan(0)
     expect(en[expected].length).toBeGreaterThan(0)
+    if (expected !== 'cancelled') {
+      expect(zh[expected]).not.toBe(zh.failed)
+      expect(en[expected]).not.toBe(en.failed)
+    }
   }
   const distinctKeys = [
     'hubPackageChanged',
@@ -359,9 +384,34 @@ it('maps granular skill validation errors and package-changed to distinct locali
     'skillResourceConflict',
     'skillTooLarge',
     'hubPackage',
+    'hubRemoteRejected',
+    'hubCredentialsUnavailable',
+    'hubInvalidRequest',
+    'hubGatewayError',
+    'skillIncompleteInventory',
+    'skillFilesystemPermission',
+    'skillFilesystemBusy',
+    'skillFilesystemNoSpace',
+    'skillFilesystemError',
+    'skillInstallFailed',
   ] as const
   expect(new Set(distinctKeys.map(key => zh[key])).size).toBe(distinctKeys.length)
   expect(new Set(distinctKeys.map(key => en[key])).size).toBe(distinctKeys.length)
+})
+
+it('keeps store download enabled even when local skill catalog reports complete: false', async () => {
+  const api = actions()
+  const incompleteSkills = { ...catalog().skills, complete: false }
+  render(React.createElement('section', { className: 'tp-toolbox' },
+    React.createElement(TpcoworkHub, { available: true, epoch: 1, skills: incompleteSkills, t, query: '', actions: api })))
+  const button = await screen.findByRole('button', { name: 'Download to My skills: /Research skill' })
+  expect(button.hasAttribute('disabled')).toBe(false)
+  fireEvent.click(button)
+  await waitFor(() => expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({
+    conflict: 'reject',
+    source: { kind: 'tpcoworkhub', skillId: 'hub-1' },
+  }), expect.anything()))
+  await waitFor(() => expect(screen.getByRole('status').getAttribute('data-state')).toBe('success'))
 })
 
 it('shows package-changed feedback and auto-refreshes stale detail snapshots so retry succeeds', async () => {
@@ -399,7 +449,7 @@ it('shows package-changed feedback and auto-refreshes stale detail snapshots so 
 
   fireEvent.click(screen.getByRole('button', { name: 'Download to My skills' }))
   await waitFor(() => expect(api.hubInstall).toHaveBeenLastCalledWith(expect.objectContaining({
-    source: { kind: 'tpcoworkhub', skillId: 'hub-1', versionId: 'v2', fingerprint: 'sha256:2' },
+    source: { kind: 'tpcoworkhub', skillId: 'hub-1', versionId: 'v2' },
   }), expect.anything()))
   await waitFor(() => expect(screen.getByRole('status').getAttribute('data-state')).toBe('success'))
 })
