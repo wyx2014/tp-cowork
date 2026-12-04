@@ -400,6 +400,135 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     expect(ctx.llm.listProviders()).toEqual([])
     expect(mounted.mock.calls.every(([connections]) => connections.length === 0)).toBe(true)
   })
+
+  it('tracks setGatewayLoading across cold start, failures, fallback, account switch, expired, dispose, and skips it on 5-minute refresh', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date(2026, 10, 17, 10, 0, 0))
+    onTestFinished(() => { vi.useRealTimers() })
+    const { ctx, login, state, endpoint, service } = await hubFixture()
+    const loadingEvents: boolean[] = []
+    const mounted = vi.fn()
+    let currentLoading = false
+    ctx.provide('toolboxMcpRuntime', {
+      setGatewayMcps: mounted,
+      setGatewayLoading: (loading: boolean) => { currentLoading = loading; loadingEvents.push(loading) },
+      openTask: vi.fn(),
+    })
+
+    let mode: 'ok' | 'mcp-500' | 'fallback' | 'config-503' | 'hang-mcp' = 'ok'
+    let mcpEntered = deferred()
+    let releaseMcp = deferred()
+    let configUserId = 'user-1'
+    state.override = (request, response) => {
+      if (request.url === '/tpcoworkapi/client-config') {
+        if (mode === 'config-503') { response.statusCode = 503; response.end('unavailable'); return true }
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({
+          userId: configUserId,
+          quotaStatus: 'active',
+          baseURL: endpoint + '/modelgw/v1',
+          apiKey: 'sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          models: [{ id: 'qwen-chat' }],
+          ...(mode === 'fallback' ? { fallbackRevision: 'fb-1' } : {}),
+        }))
+        return true
+      }
+      if (request.url === '/modelgw/api/mcp/my-servers') {
+        mcpEntered.resolve()
+        const finish = () => {
+          if (mode === 'mcp-500') { response.statusCode = 500; response.end('boom'); return }
+          response.setHeader('Content-Type', 'application/json')
+          response.end(JSON.stringify({ success: true, data: [] }))
+        }
+        if (mode === 'hang-mcp') { void releaseMcp.promise.then(finish) }
+        else finish()
+        return true
+      }
+      if (request.url === '/tpcoworkapi/model-fallback/status') {
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({ revision: mode === 'fallback' ? 'fb-1' : null }))
+        return true
+      }
+      return false
+    }
+
+    await ctx.plugin(LlmRuntime).await()
+    await ctx.plugin(HubModel).await()
+    // 1. Cold start while signed out settles to loading=false.
+    await vi.waitFor(() => expect(ctx.tpcoworkGateway.status).toBe('signed_out'))
+    expect(currentLoading).toBe(false)
+
+    // 2. Login triggers loading=true during gateway MCP fetch, then settles loading=false.
+    loadingEvents.length = 0
+    mode = 'hang-mcp'
+    mcpEntered = deferred(); releaseMcp = deferred()
+    await login()
+    await mcpEntered.promise
+    expect(currentLoading).toBe(true)
+    releaseMcp.resolve()
+    await vi.waitFor(() => expect(currentLoading).toBe(false))
+    expect(loadingEvents).toEqual([true, false])
+
+    // 3. Five-minute background refresh does NOT set loading=true.
+    loadingEvents.length = 0
+    mode = 'ok'
+    vi.setSystemTime(new Date(2026, 10, 17, 10, 5, 1))
+    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.waitFor(() => expect(mounted).toHaveBeenCalled())
+    expect(loadingEvents).toEqual([])
+    expect(currentLoading).toBe(false)
+
+    // 4. Logout + login with fallbackRevision resets loading=false.
+    await service.logout()
+    await vi.waitFor(() => expect(ctx.tpcoworkGateway.status).toBe('signed_out'))
+    expect(currentLoading).toBe(false)
+    loadingEvents.length = 0
+    mode = 'fallback'
+    await login()
+    await vi.waitFor(() => expect(ctx.tpcoworkGateway.status).toBe('active'))
+    expect(currentLoading).toBe(false)
+    expect(loadingEvents).toEqual([true, false])
+
+    // 5. Account switch triggers loading=true -> false even when gateway MCP fetch returns 500.
+    loadingEvents.length = 0
+    mode = 'mcp-500'
+    configUserId = 'user-2'
+    await ctx.credentials.modifyRecord(sessionKey, async () => ({
+      kind: 'grant',
+      payload: { endpoint, token: secret, user: { id: 'user-2', username: 'other' }, expiresAt: Date.now() + 60_000 },
+    }))
+    await vi.waitFor(() => expect(loadingEvents).toEqual([true, false]))
+    expect(currentLoading).toBe(false)
+
+    // 6. Expired session settles to loading=false.
+    await ctx.credentials.modifyRecord(sessionKey, async () => ({
+      kind: 'grant',
+      payload: { endpoint, expired: true },
+    }))
+    await vi.waitFor(() => expect(ctx.tpcoworkGateway.status).toBe('expired'))
+    expect(currentLoading).toBe(false)
+
+    // 7. Client-config 503 after login resets loading=false.
+    loadingEvents.length = 0
+    mode = 'config-503'
+    configUserId = 'user-1'
+    await login()
+    await vi.waitFor(() => expect(ctx.tpcoworkGateway.status).toBe('unavailable'))
+    expect(currentLoading).toBe(false)
+    expect(loadingEvents).toEqual([true, false])
+
+    // 8. Dispose while gateway MCP fetch is in flight forces loading=false.
+    await service.logout()
+    await vi.waitFor(() => expect(ctx.tpcoworkGateway.status).toBe('signed_out'))
+    mode = 'hang-mcp'
+    mcpEntered = deferred(); releaseMcp = deferred()
+    await login()
+    await mcpEntered.promise
+    expect(currentLoading).toBe(true)
+    await ctx.fiber.dispose()
+    expect(currentLoading).toBe(false)
+    releaseMcp.resolve()
+  })
   it('accepts accessToken/userInfo with a numeric internal user ID and stores only the access token and public profile', async () => {
     const { service, state, login, ctx, requests } = await hubFixture()
     state.override = (request, response) => {

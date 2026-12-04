@@ -44,9 +44,26 @@ export function ConfirmRemove({ name, description, onClose, onConfirm, busy, dis
 }
 export type SectionProps = { t: T; query: string; actions: UiActions }
 
+function errorDetail(error: unknown): string {
+  if (!error || typeof error !== 'object') return typeof error === 'string' ? error : ''
+  const record = error as { code?: unknown; message?: unknown; details?: unknown }
+  const reason = record.details && typeof record.details === 'object' && 'reason' in record.details
+    ? String((record.details as { reason?: unknown }).reason ?? '')
+    : ''
+  return `${record.code ?? ''} ${reason} ${record.message ?? ''}`
+}
+
 export function operationFailure(error: unknown): UiKey {
   const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
   if (code === 'toolbox/stale-selection') return 'stale'
+  if (code === 'toolbox/pinned-mcp-changed') return 'pinnedMcpChanged'
+  if (code === 'toolbox/pinned-skill-changed') return 'pinnedSkillChanged'
+  if (code === 'toolbox/pinned-team-changed') return 'pinnedTeamChanged'
+  const detail = errorDetail(error)
+  if (detail.includes('toolbox/pinned-mcp-changed')) return 'pinnedMcpChanged'
+  if (detail.includes('toolbox/pinned-skill-changed')) return 'pinnedSkillChanged'
+  if (detail.includes('toolbox/pinned-team-changed')) return 'pinnedTeamChanged'
+  if (detail.includes('toolbox/stale-selection')) return 'stale'
   if (code === 'skills/bundled-protected') return 'skillBundledProtected'
   if (code === 'skills/user-modified') return 'skillModified'
   if (code === 'skills/not-owned') return 'skillUnmanaged'

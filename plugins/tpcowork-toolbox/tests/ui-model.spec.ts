@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SessionPromptRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 import { ToolboxModel, matchingReadyTeamMcps, needsToolboxAdmission, selectionIssues } from '../src/client/model.ts'
-import { pinTaskContext } from '../src/task-context.ts'
+import { GATEWAY_CONFIG_REVISION_BASE, pinTaskContext } from '../src/task-context.ts'
 import { catalog } from './ui-fixture.ts'
 import { visibleMcp } from '../src/client/visibility.ts'
 import { mcpForm, parseMcp } from '../src/ui/mcp-form.ts'
@@ -390,6 +390,87 @@ describe('toolbox draft and authoritative admission', () => {
     await expect(sending).rejects.toThrow('offline')
     expect(model.state.getSnapshot().choices.s1!).toMatchObject({ phase: 'draft', draft: { mcpIds: [] } })
   })
+  it('upgrades legacy small-integer gateway MCP pins on restore and still flags subsequent genuine endpoint changes', async () => {
+    const { model, remote, current } = bench()
+    const managedRev1 = GATEWAY_CONFIG_REVISION_BASE + 0x12345
+    const managedRev2 = GATEWAY_CONFIG_REVISION_BASE + 0x99999
+    current.mcp.items = [{ ...current.mcp.items[0]!, id: 'juyuan-ds-mcp', label: '聚源金融数据', origin: 'bundled', managed: true, configRevision: managedRev1 }]
+    // Historical persisted session context with pre-deterministic legacy configRevision=5
+    const legacyContext = {
+      schemaVersion: 1 as const,
+      taskId: 'message:legacy',
+      sessionId: 's1',
+      submittedAt: 1,
+      catalogRevision: 1,
+      team: null,
+      skills: [],
+      mcp: [{ id: 'juyuan-ds-mcp', configRevision: 5 }],
+    }
+    remote.toolboxTasks.context.mockResolvedValue(ok(legacyContext) as never)
+    current.revision = 50
+    await model.loadChoice('s1')
+    const restored = model.state.getSnapshot().choices.s1!
+    expect(restored.draft).toMatchObject({ expectedRevision: 50, mcpIds: ['juyuan-ds-mcp'] })
+    expect(selectionIssues(restored)).toEqual([])
+
+    // After memory pin upgrade to managedRev1, a genuine endpoint change (managedRev2) must require confirmation.
+    const changed = structuredClone(current)
+    changed.revision = 51
+    changed.mcp.items[0]!.configRevision = managedRev2
+    remote.toolboxTasks.selection.mockResolvedValue(ok(changed))
+    await model.loadChoice('s1')
+    const afterEndpointChange = model.state.getSnapshot().choices.s1!
+    expect(afterEndpointChange.draft.expectedRevision).toBe(50)
+    expect(selectionIssues(afterEndpointChange)).toEqual(['stale'])
+  })
+
+  it('survives cold-start incomplete MCP catalogs without erasing context pins and refreshes fixed sessions', async () => {
+    const { model, remote, current } = bench()
+    const managedRev = GATEWAY_CONFIG_REVISION_BASE + 0xabcde
+    const completeCatalog = structuredClone(current)
+    completeCatalog.revision = 20
+    completeCatalog.mcp.items = [{ ...current.mcp.items[0]!, id: 'juyuan-ds-mcp', label: '聚源金融数据', origin: 'bundled', managed: true, configRevision: managedRev }]
+    const incompleteCatalog = structuredClone(current)
+    incompleteCatalog.revision = 10
+    incompleteCatalog.mcp.complete = false
+    incompleteCatalog.mcp.items = []
+
+    const ordinaryContext = {
+      schemaVersion: 1 as const, taskId: 'message:old', sessionId: 's-draft', submittedAt: 1, catalogRevision: 2,
+      team: null, skills: [], mcp: [{ id: 'juyuan-ds-mcp', configRevision: 3 }],
+    }
+    const fixedContext = {
+      schemaVersion: 1 as const, taskId: 's-fixed', sessionId: 's-fixed', submittedAt: 1, catalogRevision: 2,
+      team: { id: current.teams.items[0]!.id, version: current.teams.items[0]!.version, workflowId: current.teams.items[0]!.workflowId },
+      skills: [], mcp: [{ id: 'juyuan-ds-mcp', configRevision: 4 }],
+    }
+
+    remote.toolboxTasks.selection.mockResolvedValue(ok(incompleteCatalog))
+    remote.toolboxTasks.context.mockImplementation(async ({ sessionId }) => ok(
+      sessionId === 's-draft' ? ordinaryContext : sessionId === 's-fixed' ? fixedContext : null,
+    ) as never)
+
+    // Cold-start prepareTeam draft opened while mcp.complete === false.
+    model.prepareTeam('s-team-draft', current.teams.items[0]!, ['juyuan-ds-mcp'])
+    await Promise.all([model.loadChoice('s-draft'), model.loadChoice('s-fixed'), model.loadChoice('s-team-draft')])
+
+    // Calling choose() during incomplete catalog must be ignored and never erase historical context pins.
+    model.choose('s-draft', { mcpIds: [] })
+    expect(model.state.getSnapshot().choices['s-draft']!.draft.mcpIds).toEqual(['juyuan-ds-mcp'])
+    expect(model.state.getSnapshot().choices['s-fixed']!.phase).toBe('fixed')
+
+    // Gateway finishes loading -> refresh('mcp') reloads draft, fixed, and incomplete team-draft sessions.
+    remote.toolboxTasks.selection.mockResolvedValue(ok(completeCatalog))
+    await model.refresh('mcp')
+
+    for (const id of ['s-draft', 's-fixed', 's-team-draft']) {
+      const choice = model.state.getSnapshot().choices[id]!
+      expect(choice.catalog?.mcp.complete, id).toBe(true)
+      expect(choice.draft.expectedRevision, id).toBe(20)
+      expect(selectionIssues(choice), id).toEqual([])
+    }
+  })
+
   it('retains the last snapshot as untrusted on failure and ignores a response after disposal', async () => {
     const { model, remote } = bench()
     await model.refresh()

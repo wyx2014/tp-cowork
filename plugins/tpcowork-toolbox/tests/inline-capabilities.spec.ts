@@ -419,4 +419,66 @@ describe('inline capability selection', () => {
     await vi.waitFor(() => expect(b.choice().draft).toMatchObject({ skillIds: ['bundled:office-docx'], mcpIds: ['juyuan'] }))
     expect(b.refs()).toHaveLength(2)
   })
+
+  it('skips reference reconciliation while MCP catalog is incomplete so persisted gateway MCP labels and team preselected MCPs survive cold start', async () => {
+    const b = bench()
+    const managed = { ...b.current.mcp.items[0]!, id: 'juyuan-ds-mcp', label: '聚源金融数据', origin: 'bundled' as const, managed: true as const }
+    b.model.state.update(state => {
+      state.choices.s1!.catalog!.mcp.items.push(managed)
+      state.choices.s1!.catalog!.teams.items[0]!.optionalMcpIds = ['juyuan-ds-mcp']
+    })
+
+    // 1. Ordinary unsent gateway MCP draft persisted before restart.
+    b.model.choose('s1', { mcpIds: ['juyuan-ds-mcp'] })
+    await vi.waitFor(() => expect(b.refs().map(ref => ref.label)).toEqual(['聚源金融数据']))
+    const persistedOrdinary = b.shell.draftSnapshot
+    b.unbind()
+
+    // Simulate cold start: incomplete MCP catalog (items empty, complete: false).
+    b.model.state.update(state => {
+      state.choices.s1 = {
+        draft: { expectedRevision: 1, team: null, skillIds: [], mcpIds: [] },
+        catalog: { ...b.current, revision: 1, mcp: { revision: 1, complete: false, items: [] } },
+        phase: 'draft', context: null, unavailable: false,
+      }
+    })
+    b.shell.setDraft(persistedOrdinary)
+    const rebindOrdinary = bindInlineCapabilities(b.model, 's1', b.shell, b.popup)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    // Chip must keep its friendly label (not degrade to raw ID) and must not be stripped.
+    expect(b.refs().map(ref => ref.label)).toEqual(['聚源金融数据'])
+
+    // Gateway finishes loading -> catalog becomes complete and draft adopts juyuan-ds-mcp.
+    b.model.state.update(state => {
+      state.choices.s1!.catalog = { ...b.current, revision: 2, mcp: { revision: 2, complete: true, items: [managed] } }
+    })
+    await vi.waitFor(() => expect(b.choice().draft.mcpIds).toEqual(['juyuan-ds-mcp']))
+    expect(b.refs().map(ref => ref.label)).toEqual(['聚源金融数据'])
+    rebindOrdinary()
+
+    // 2. Persisted team draft with encoded preselected gateway MCP survives cold-start incomplete catalog.
+    const team = b.current.teams.items[0]!
+    b.shell.setDraft('分析贵州茅台')
+    prependTeamReference(b.ctx, b.shell, team, [managed])
+    const persistedTeam = b.shell.draftSnapshot
+    b.model.state.update(state => {
+      state.choices.s1 = {
+        draft: { expectedRevision: 1, team: null, skillIds: [], mcpIds: [] },
+        catalog: { ...b.current, revision: 1, mcp: { revision: 1, complete: false, items: [] } },
+        phase: 'draft', context: null, unavailable: false,
+      }
+    })
+    b.shell.setDraft(persistedTeam)
+    const rebindTeam = bindInlineCapabilities(b.model, 's1', b.shell, b.popup)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(b.refs().map(ref => [ref.appearance, ref.label])).toEqual([['team', team.name]])
+    expect(b.refs()[0]!.ref).toContain('juyuan-ds-mcp')
+
+    b.model.state.update(state => {
+      state.choices.s1!.catalog = { ...b.current, revision: 2, mcp: { revision: 2, complete: true, items: [managed] } }
+    })
+    await vi.waitFor(() => expect(b.choice().draft.mcpIds).toEqual(['juyuan-ds-mcp']))
+    expect(b.choice().draft.team?.id).toBe(team.id)
+    rebindTeam()
+  })
 })

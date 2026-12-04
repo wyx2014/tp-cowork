@@ -195,6 +195,7 @@ export function bindInlineCapabilities(model: ToolboxModel, sessionId: string, i
     pending = false
     let choice = model.state.getSnapshot().choices[sessionId]
     if (disposed || popup.getSnapshot().open || !choice?.catalog) return
+    if (![choice.catalog.skills, choice.catalog.mcp, choice.catalog.teams].every(value => value.complete)) return
     const phase = input.state.getSnapshot().phase
     if (phase !== 'plain' && phase !== 'claimed') return
     const references = capabilityReferences(choice, skillLabel)

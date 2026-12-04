@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:http'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { McpDefinition, TaskContext } from '../src/contracts/index.ts'
+import { GATEWAY_CONFIG_REVISION_BASE, matchesMcpPin } from '../src/task-context.ts'
+import { managementContribution } from '../src/client/remote.ts'
 import * as mcp from '../src/host/mcp/index.ts'
 import { parseDefinition } from '../src/host/mcp/schema.ts'
 import { sanitizeMcpError } from '../../../../deepseek-harness/packages/mcp/mcp-client/src/redact.ts'
@@ -581,5 +583,149 @@ describe('MCP profile management and native runtime', () => {
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
+  })
+
+  it('derives deterministic gateway configRevision isolated from local counters, preserves leases on expiresAt extension, and supports legacy pins', async () => {
+    const httpA = await startHttpMcpFixture()
+    const httpB = await startHttpMcpFixture()
+    try {
+      const { ctx, service, agent, write } = await setup([stdio])
+      const now = Date.now()
+      const connA = { name: 'juyuan-ds-mcp', endpoint: httpA.url, label: '聚源金融数据', query: { token: 'tok-1' }, headers: {}, expiresAt: now + 60_000 }
+      const connB = { name: 'ifind-ds-stock-mcp', endpoint: httpB.url, label: '同花顺 A股', query: {}, headers: { Authorization: 'Bearer a' }, expiresAt: now + 60_000 }
+
+      const revA = mcp.gatewayConfigRevision('juyuan-ds-mcp', connA)
+      expect(Number.isSafeInteger(revA)).toBe(true)
+      expect(revA).toBeGreaterThanOrEqual(GATEWAY_CONFIG_REVISION_BASE)
+      expect(revA).toBeLessThan(GATEWAY_CONFIG_REVISION_BASE + 0x100_0000_0000)
+
+      service.setGatewayMcps([connA, connB])
+      const inv1 = await service.inventory()
+      const itemA1 = inv1.items.find(row => row.id === 'juyuan-ds-mcp')!
+      const itemB1 = inv1.items.find(row => row.id === 'ifind-ds-stock-mcp')!
+      expect(itemA1.configRevision).toBe(revA)
+      expect(itemB1.configRevision).toBe(mcp.gatewayConfigRevision('ifind-ds-stock-mcp', connB))
+
+      // Reordering, removing/skipping sibling servers, and local custom MCP CRUD never alter gateway revisions
+      // and local persisted configRevision stays in small-integer space (< 2^32).
+      const localCreated = await service.create({
+        expectedRevision: inv1.revision,
+        definition: { ...stdio, id: 'custom-local', label: 'Custom Local' },
+      })
+      expect(localCreated.configRevision).toBeLessThan(GATEWAY_CONFIG_REVISION_BASE)
+      await service.setEnabled({ id: 'custom-local', expectedRevision: (await service.inventory()).revision, enabled: false })
+      await service.remove({ id: 'custom-local', expectedRevision: (await service.inventory()).revision })
+      const persistedRevisions = write.mock.calls.flatMap(([, ops]) =>
+        (ops as Array<{ path: string[]; value: unknown }>).filter(op => op.path.at(-1) === 'configRevision').map(op => op.value as number),
+      )
+      expect(persistedRevisions.length).toBeGreaterThan(0)
+      expect(persistedRevisions.every(value => value < GATEWAY_CONFIG_REVISION_BASE)).toBe(true)
+
+      service.setGatewayMcps([connB, connA])
+      expect((await service.inventory()).items.find(row => row.id === 'juyuan-ds-mcp')!.configRevision).toBe(revA)
+      service.setGatewayMcps([connA])
+      expect((await service.inventory()).items.find(row => row.id === 'juyuan-ds-mcp')!.configRevision).toBe(revA)
+
+      // Pure expiresAt extension updates in place without dropping active leases or emitting changed().
+      const a = agent('a')
+      const lease = await service.openTask({ ...task('a', []), mcp: [{ id: 'juyuan-ds-mcp', configRevision: revA }] }, a.scope.ctx, new AbortController().signal)
+      const notices: unknown[] = []
+      const off = ctx.on('toolbox/changed', event => { notices.push(event) })
+      service.setGatewayMcps([{ ...connA, expiresAt: now + 120_000 }])
+      off()
+      expect(lease.signal.aborted).toBe(false)
+      expect(notices).toEqual([])
+      expect((await service.inventory()).items.find(row => row.id === 'juyuan-ds-mcp')!.configRevision).toBe(revA)
+
+      // Rotating query/headers drops the old lease so new credentials take effect while keeping configRevision stable.
+      service.setGatewayMcps([{ ...connA, query: { token: 'tok-2' }, expiresAt: now + 120_000 }])
+      await vi.waitFor(() => expect(lease.signal.aborted).toBe(true))
+      await lease.close()
+      expect((await service.inventory()).items.find(row => row.id === 'juyuan-ds-mcp')!.configRevision).toBe(revA)
+
+      // Fresh ToolboxMcp restart derives the exact same configRevision.
+      const restarted = await setup([stdio])
+      restarted.service.setGatewayMcps([{ ...connA, expiresAt: now + 300_000 }])
+      const restartedItem = (await restarted.service.inventory()).items.find(row => row.id === 'juyuan-ds-mcp')!
+      expect(restartedItem.configRevision).toBe(revA)
+
+      // Legacy small-integer pin (< 2^32) is accepted for active managed gateway MCP, while local MCP remains strict.
+      expect(matchesMcpPin({ managed: true, configRevision: revA }, { configRevision: 5 })).toBe(true)
+      expect(matchesMcpPin({ configRevision: 2 }, { configRevision: 1 })).toBe(false)
+      const b = restarted.agent('legacy')
+      const legacyLease = await restarted.service.openTask(
+        { ...task('legacy', []), mcp: [{ id: 'juyuan-ds-mcp', configRevision: 5 }] },
+        b.scope.ctx,
+        new AbortController().signal,
+      )
+      await legacyLease.close()
+      await expect(restarted.service.openTask(
+        { ...task('bad-local', []), mcp: [{ id: 'local', configRevision: 99 }] },
+        restarted.agent('bad-local').scope.ctx,
+        new AbortController().signal,
+      )).rejects.toThrow('stale-config')
+
+      // Genuine endpoint change changes deterministic configRevision and rejects old deterministic pins.
+      restarted.service.setGatewayMcps([{ ...connA, endpoint: httpB.url, expiresAt: now + 300_000 }])
+      const changedItem = (await restarted.service.inventory()).items.find(row => row.id === 'juyuan-ds-mcp')!
+      expect(changedItem.configRevision).not.toBe(revA)
+      expect(matchesMcpPin({ managed: true, configRevision: changedItem.configRevision }, { configRevision: revA })).toBe(false)
+      await expect(restarted.service.openTask(
+        { ...task('stale-endpoint', []), mcp: [{ id: 'juyuan-ds-mcp', configRevision: revA }] },
+        restarted.agent('stale-endpoint').scope.ctx,
+        new AbortController().signal,
+      )).rejects.toThrow('stale-config')
+
+      // Removed/revoked gateway MCP is rejected.
+      restarted.service.setGatewayMcps([])
+      await expect(restarted.service.openTask(
+        { ...task('revoked', []), mcp: [{ id: 'juyuan-ds-mcp', configRevision: 5 }] },
+        restarted.agent('revoked').scope.ctx,
+        new AbortController().signal,
+      )).rejects.toThrow('mcp-not-found')
+    } finally {
+      await httpA.close()
+      await httpB.close()
+    }
+  })
+
+  it('toggles inventory complete flag on setGatewayLoading and preserves managed flag through client remote codecs', async () => {
+    const { ctx, service } = await setup([])
+    const events: Array<{ domain: string; revision: number }> = []
+    ctx.on('toolbox/changed', event => { events.push(event) })
+    expect((await service.inventory()).complete).toBe(true)
+
+    service.setGatewayLoading(true)
+    expect((await service.inventory()).complete).toBe(false)
+    service.setGatewayLoading(true)
+    expect(events).toHaveLength(1)
+
+    service.setGatewayMcps([{
+      name: 'juyuan-ds-mcp',
+      endpoint: 'https://mcp.example/juyuan',
+      label: '聚源金融数据',
+      query: {},
+      headers: {},
+      expiresAt: Date.now() + 60_000,
+    }])
+    service.setGatewayLoading(false)
+    const inv = await service.inventory()
+    expect(inv.complete).toBe(true)
+    expect(inv.items).toMatchObject([{ id: 'juyuan-ds-mcp', managed: true }])
+    expect(events.length).toBeGreaterThanOrEqual(2)
+
+    // Client remote Zod schemas for toolboxMcp.inventory and toolboxTasks.selection must retain managed: true.
+    const invDesc = managementContribution.descriptors.find(d => d.namespace === 'toolboxMcp' && d.method === 'inventory')!
+    const parsedInv = invDesc.result!.create().parse(inv) as { items: Array<{ id: string; managed?: true }> }
+    expect(parsedInv.items[0]).toMatchObject({ id: 'juyuan-ds-mcp', managed: true })
+
+    const selDesc = managementContribution.descriptors.find(d => d.namespace === 'toolboxTasks' && d.method === 'selection')!
+    const parsedSel = selDesc.result!.create().parse({
+      revision: 1,
+      skills: { revision: 1, complete: true, items: [] },
+      mcp: inv,
+      teams: { revision: 1, complete: true, items: [] },
+    }) as { mcp: { items: Array<{ id: string; managed?: true }> } }
+    expect(parsedSel.mcp.items[0]).toMatchObject({ id: 'juyuan-ds-mcp', managed: true })
   })
 })
