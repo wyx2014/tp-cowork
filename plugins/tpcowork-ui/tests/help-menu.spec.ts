@@ -122,7 +122,7 @@ it('shows 需求许愿池 in the Chinese help menu and feature request dialog ti
   expect(within(dialog).getByRole('button', { name: '提交需求' })).toBeTruthy()
 })
 
-it('defaults both 24h logs and active session transcript switches ON inside a session and lets users toggle them off', async () => {
+it('shows session transcript switch default-ON only from session header, honors toggle, and keeps local export includeSession=false', async () => {
   const HelpMenu = createHelpMenu(React, createPortal, primitives, 'data:image/png;base64,AA==', 'frame', {
     FloatingToastStack: () => null,
     successDuration: 3500,
@@ -149,6 +149,7 @@ it('defaults both 24h logs and active session transcript switches ON inside a se
     workspace: true,
   }))
 
+  // 1) Session header entry: switch is visible and defaults ON -> submitting uploads current sessionId.
   fireEvent.click(screen.getByRole('button', { name: '帮助' }))
   fireEvent.click(await screen.findByRole('menuitem', { name: '问题上报' }))
 
@@ -157,38 +158,48 @@ it('defaults both 24h logs and active session transcript switches ON inside a se
   const sessionSwitch = within(within(dialog).getByTestId('feedback-include-session')).getByRole('switch')
   expect(logsSwitch.getAttribute('aria-checked')).toBe('true')
   expect(sessionSwitch.getAttribute('aria-checked')).toBe('true')
-  expect((sessionSwitch as HTMLButtonElement).disabled).toBe(false)
   expect(within(dialog).getByTestId('feedback-session-meta').textContent).toContain('研报分析任务')
   expect(within(dialog).getByTestId('feedback-session-meta').textContent).toContain('sess_42')
 
-  // Uncheck session transcript and submit: must pass includeLogs=true, includeSession=false without calling legacy feedbackLogs IPC.
-  fireEvent.click(sessionSwitch)
-  expect(sessionSwitch.getAttribute('aria-checked')).toBe('false')
-  fireEvent.change(within(dialog).getByLabelText('问题描述'), { target: { value: '生成报告超时' } })
+  fireEvent.change(within(dialog).getByLabelText('问题描述'), { target: { value: '默认附带当前会话' } })
   fireEvent.click(within(dialog).getByRole('button', { name: '提交问题' }))
-
-  await waitFor(() => expect(attachFeedbackIssue).toHaveBeenCalledOnce())
-  expect(submitFeedback).toHaveBeenCalledWith(
-    expect.objectContaining({ type: 'issue', content: '生成报告超时', includeLogs: true, includeSession: false }),
+  await waitFor(() => expect(attachFeedbackIssue).toHaveBeenCalledTimes(1))
+  expect(submitFeedback).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'issue', includeLogs: true, includeSession: true }),
     expect.any(AbortSignal),
   )
-  expect(attachFeedbackIssue).toHaveBeenCalledWith(
+  expect(attachFeedbackIssue).toHaveBeenLastCalledWith(
+    { id: '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043', images: [], includeLogs: true, includeSession: true, sessionId: 'sess_42' },
+    expect.any(AbortSignal),
+  )
+
+  // 2) User can uncheck session switch -> sends includeSession=false and omits sessionId.
+  fireEvent.click(screen.getByRole('button', { name: '帮助' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: '问题上报' }))
+  const dialog2 = await screen.findByRole('dialog', { name: '问题上报' })
+  const sessionSwitch2 = within(within(dialog2).getByTestId('feedback-include-session')).getByRole('switch')
+  fireEvent.click(sessionSwitch2)
+  expect(sessionSwitch2.getAttribute('aria-checked')).toBe('false')
+  fireEvent.change(within(dialog2).getByLabelText('问题描述'), { target: { value: '手动取消会话记录' } })
+  fireEvent.click(within(dialog2).getByRole('button', { name: '提交问题' }))
+
+  await waitFor(() => expect(attachFeedbackIssue).toHaveBeenCalledTimes(2))
+  expect(attachFeedbackIssue).toHaveBeenLastCalledWith(
     { id: '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043', images: [], includeLogs: true, includeSession: false },
     expect.any(AbortSignal),
   )
   expect(nativeRequest).not.toHaveBeenCalledWith('diagnostics', expect.objectContaining({ action: 'feedbackLogs' }))
 
-  // Local export prefers window.dshDesktop.diagnostics.exportToFile.
+  // 3) Local export from Help menu ALWAYS uses includeSession=false without sessionId, even inside a session.
   fireEvent.click(screen.getByRole('button', { name: '帮助' }))
   fireEvent.click(await screen.findByRole('menuitem', { name: '导出日志' }))
   await waitFor(() => expect(exportToFile).toHaveBeenCalledWith({
     windowHours: 24,
-    sessionId: 'sess_42',
-    includeSession: true,
+    includeSession: false,
   }))
 })
 
-it('disables session switch off session pages and logs actionable errors via logRendererEvent', async () => {
+it('hides session switch and omits sessionId from settings/non-session entries and logs actionable errors', async () => {
   const HelpMenu = createHelpMenu(React, createPortal, primitives, 'data:image/png;base64,AA==', 'frame', {
     FloatingToastStack: () => null,
     successDuration: 3500,
@@ -196,17 +207,18 @@ it('disables session switch off session pages and logs actionable errors via log
   const snapshot = { status: 'signed_in', phase: 'idle', user: { id: 'u-nosess' } }
   const account = { subscribe: () => () => {}, getSnapshot: () => snapshot }
   const logRendererEvent = vi.fn()
-  const timeoutErr = Object.assign(new Error('Request timed out'), { code: 'tpcoworkhub/timeout' })
-  const submitFeedback = vi.fn(async () => { throw timeoutErr })
+  const submitFeedback = vi.fn(async () => '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043')
+  const attachFeedbackIssue = vi.fn(async () => '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043')
 
-  render(React.createElement(HelpMenu, {
+  // Settings entry (workspace=false): even if currentSession were provided, session switch MUST stay hidden & omitted.
+  const view = render(React.createElement(HelpMenu, {
     t: translator(zh.ui),
     submitFeedback,
-    attachFeedbackIssue: vi.fn(),
+    attachFeedbackIssue,
     listFeedbackIssues: vi.fn(),
     account,
     desktop: { diagnostics: { logRendererEvent, exportToFile: vi.fn() } },
-    currentSession: () => null,
+    currentSession: () => ({ id: 'sess_should_not_leak', title: 'Hidden' }),
     workspace: false,
   }))
 
@@ -214,15 +226,43 @@ it('disables session switch off session pages and logs actionable errors via log
   fireEvent.click(await screen.findByRole('menuitem', { name: '问题上报' }))
 
   const dialog = await screen.findByRole('dialog', { name: '问题上报' })
-  const sessionSwitch = within(within(dialog).getByTestId('feedback-include-session')).getByRole('switch')
-  expect(sessionSwitch.getAttribute('aria-checked')).toBe('false')
-  expect((sessionSwitch as HTMLButtonElement).disabled).toBe(true)
-  expect(within(dialog).getByTestId('feedback-session-meta').textContent).toContain('当前不在会话页')
+  expect(within(dialog).queryByTestId('feedback-include-session')).toBeNull()
 
-  fireEvent.change(within(dialog).getByLabelText('问题描述'), { target: { value: '无法连接服务' } })
+  fireEvent.change(within(dialog).getByLabelText('问题描述'), { target: { value: '设置页上报问题' } })
   fireEvent.click(within(dialog).getByRole('button', { name: '提交问题' }))
+  await waitFor(() => expect(attachFeedbackIssue).toHaveBeenCalledOnce())
+  expect(submitFeedback).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'issue', includeLogs: true, includeSession: false }),
+    expect.any(AbortSignal),
+  )
+  expect(attachFeedbackIssue).toHaveBeenCalledWith(
+    { id: '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043', images: [], includeLogs: true, includeSession: false },
+    expect.any(AbortSignal),
+  )
 
-  await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toContain('连接反馈服务超时'))
+  // Non-session workspace screen (workspace=true, currentSession=null): also hides session switch and logs actionable submit errors.
+  const timeoutErr = Object.assign(new Error('Request timed out'), { code: 'tpcoworkhub/timeout' })
+  const failingSubmit = vi.fn(async () => { throw timeoutErr })
+  view.rerender(React.createElement(HelpMenu, {
+    t: translator(zh.ui),
+    submitFeedback: failingSubmit,
+    attachFeedbackIssue: vi.fn(),
+    listFeedbackIssues: vi.fn(),
+    account,
+    desktop: { diagnostics: { logRendererEvent, exportToFile: vi.fn() } },
+    currentSession: () => null,
+    workspace: true,
+  }))
+
+  fireEvent.click(screen.getByRole('button', { name: '帮助' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: '问题上报' }))
+  const dialog2 = await screen.findByRole('dialog', { name: '问题上报' })
+  expect(within(dialog2).queryByTestId('feedback-include-session')).toBeNull()
+
+  fireEvent.change(within(dialog2).getByLabelText('问题描述'), { target: { value: '无法连接服务' } })
+  fireEvent.click(within(dialog2).getByRole('button', { name: '提交问题' }))
+
+  await waitFor(() => expect(within(dialog2).getByRole('alert').textContent).toContain('连接反馈服务超时'))
   expect(logRendererEvent).toHaveBeenCalledWith(expect.objectContaining({
     level: 'warn',
     module: 'ui',

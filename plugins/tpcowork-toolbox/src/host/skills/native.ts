@@ -13,7 +13,6 @@ import { activeCallSettings, directoryExtension, directoryTable, phoneEndpoint }
 import { ciscoEndpoints, type CiscoDeployment } from './cisco-call.ts'
 import { SkillError } from '../installer/errors.ts'
 import { TpcoworkHubError } from '../tpcoworkhub/errors.ts'
-import { emitDiagnosticLog, sanitizeUrlForLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 export interface NativeOptions extends CiscoDeployment {
   requestTimeoutMs: number; imageMaxBytes: number; visionMaxTokens: number
   callUsernameRef: string; callPasswordRef: string; visionKeyRef: string
@@ -92,10 +91,10 @@ export async function sendCall(ctx: Context, args: CallArgs, signal: AbortSignal
     if (!account) throw new TpcoworkHubError('login-required')
     return account.dialCisco(endpoints, args, AbortSignal.any([signal, AbortSignal.timeout(config.requestTimeoutMs)]))
   }
-  return sendYealinkCall(active, args, signal, config, ctx)
+  return sendYealinkCall(active, args, signal, config)
 }
 
-export async function sendYealinkCall(active: Awaited<ReturnType<typeof activeCallSettings>>, args: CallArgs, signal: AbortSignal, config: NativeOptions, ctx?: Context): Promise<string> {
+export async function sendYealinkCall(active: Awaited<ReturnType<typeof activeCallSettings>>, args: CallArgs, signal: AbortSignal, config: NativeOptions): Promise<string> {
   if (active.type !== 'yealink') throw new Error('请先在办公电话设置中选择 Yealink 话机。')
   if (active.missing.length || !active.settings) throw new Error('电话尚未配置；请打开工具箱 → 技能 → call → 设置电话，确认自己的办公分机号。')
   let number = args.number?.replace(/[\s()（）-]/g, '')
@@ -118,30 +117,14 @@ export async function sendYealinkCall(active: Awaited<ReturnType<typeof activeCa
   let reply: { status: number; body: string }
   signal.throwIfAborted()
   const timeout = AbortSignal.timeout(Math.min(config.requestTimeoutMs, 8000))
-  const startedAt = Date.now()
   try {
     reply = await phoneTransport.request(url, `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`, AbortSignal.any([signal, timeout]))
-  } catch (error) {
-    if (ctx && !signal.aborted) {
-      emitDiagnosticLog(ctx, {
-        level: 'warn', module: 'tool', event: 'skills.yealink.transport_failed',
-        msg: `Yealink desk phone request failed (${timeout.aborted ? 'timeout' : 'network'}).`,
-        durationMs: Date.now() - startedAt,
-        data: { host: url.host, action: args.action, timedOut: timeout.aborted },
-        error,
-      }, password ? [password] : [])
-    }
+  } catch {
     if (timeout.aborted && !signal.aborted) throw new Error('话机响应超时，请先查看话机状态，避免重复拨号。')
     throw new Error(signal.aborted ? '电话操作已取消。' : `无法连接话机 ${url.host}；请确认电脑在内网，且话机地址正确。`)
   }
-  if (reply.status === 401 || reply.status === 403) {
-    if (ctx) emitDiagnosticLog(ctx, { level: 'warn', module: 'tool', event: 'skills.yealink.auth_failed', msg: `Yealink phone rejected auth (HTTP ${String(reply.status)}).`, durationMs: Date.now() - startedAt, data: { host: url.host, httpStatus: reply.status } })
-    throw new Error('话机拒绝了登录；请在“设置电话”中重新填写话机登录账号和密码。')
-  }
-  if (reply.status !== 200 || /\b(?:error|failed|invalid|login)\b|<html/i.test(reply.body)) {
-    if (ctx) emitDiagnosticLog(ctx, { level: 'warn', module: 'tool', event: 'skills.yealink.rejected', msg: `Yealink phone rejected command (HTTP ${String(reply.status)}).`, durationMs: Date.now() - startedAt, data: { host: url.host, httpStatus: reply.status } })
-    throw new Error(`话机未接受指令（HTTP ${String(reply.status)}）；请检查话机登录账号和密码。`)
-  }
+  if (reply.status === 401 || reply.status === 403) throw new Error('话机拒绝了登录；请在“设置电话”中重新填写话机登录账号和密码。')
+  if (reply.status !== 200 || /\b(?:error|failed|invalid|login)\b|<html/i.test(reply.body)) throw new Error(`话机未接受指令（HTTP ${String(reply.status)}）；请检查话机登录账号和密码。`)
   if (args.action === 'hangup') return `已向主叫分机 ${active.settings.caller} 的话机发送挂断指令。`
   return `已向主叫分机 ${active.settings.caller} 的话机发送拨打 ${args.name?.trim() && !args.number ? `${args.name.trim()}（${number!}）` : number!} 的指令；是否接通请以话机状态为准。`
 }
@@ -161,8 +144,6 @@ export async function extractImage(ctx: Context, args: { image_path: string; pro
     : prefix.toString('ascii', 0, 4) === 'RIFF' && prefix.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : undefined
   if (!mime) throw new Error('仅支持有效的 PNG/JPEG/GIF/WebP 图片。')
   const key = await secret(ctx, config.visionKeyRef)
-  const startedAt = Date.now()
-  let httpStatus: number | undefined
   try {
     const response = await fetch(deployment.apiUrl, {
       method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, redirect: 'error',
@@ -171,28 +152,13 @@ export async function extractImage(ctx: Context, args: { image_path: string; pro
         messages: [{ role: 'user', content: [{ type: 'text', text: args.prompt?.trim() || '提取图中的全部内容' }, { type: 'image_url', image_url: { url: `data:${mime};base64,${Buffer.from(bytes).toString('base64')}` } }] }],
       }),
     })
-    httpStatus = response.status
-    if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
+    if (!response.ok) throw new Error('rejected')
     const payload = z.object({ choices: z.array(z.object({ message: z.object({ content: z.union([z.string(), z.array(z.object({ type: z.string(), text: z.string().optional() }))]) }) })).min(1) }).parse(JSON.parse(await boundedBody(response, 1024 * 1024)))
     const content = payload.choices[0]!.message.content
     const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter(part => part.type === 'text').map(part => part.text ?? '').join('\n') : ''
     if (!text.trim()) throw new Error('empty')
     return text.trim()
-  } catch (error) {
-    if (!signal.aborted) {
-      emitDiagnosticLog(ctx, {
-        level: 'warn', module: 'tool', event: 'skills.extract_image.failed',
-        msg: 'Multimodal image extraction request failed.',
-        durationMs: Date.now() - startedAt,
-        data: {
-          endpoint: sanitizeUrlForLog(deployment.apiUrl), model: deployment.model, mime, bytes: bytes.byteLength,
-          ...(httpStatus !== undefined ? { httpStatus } : {}),
-        },
-        error,
-      }, key ? [key] : [])
-    }
-    throw new Error(signal.aborted ? '图片提取已取消。' : '图片提取失败；请检查部署服务和凭证，或稍后重试。')
-  }
+  } catch { throw new Error(signal.aborted ? '图片提取已取消。' : '图片提取失败；请检查部署服务和凭证，或稍后重试。') }
 }
 /** Register only when another native adapter does not already own the same tool. */
 export function applyNativeTools(ctx: Context, config: NativeOptions): void {

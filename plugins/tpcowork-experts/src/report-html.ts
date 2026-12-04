@@ -9,14 +9,6 @@
  * - Responsive across desktop (1280px), TP Cowork right preview pane (~720px) and A4 print.
  */
 
-export interface RenderReportDiagnostic {
-  readonly level: 'warn' | 'error'
-  readonly event: string
-  readonly msg: string
-  readonly data?: Record<string, unknown>
-  readonly error?: unknown
-}
-
 export interface RenderReportOptions {
   /** Fallback document title when Markdown has no top-level H1. */
   title?: string
@@ -24,8 +16,6 @@ export interface RenderReportOptions {
   currentDate?: string
   /** Optional audit summary pill shown in the footer metadata. */
   auditStatus?: string
-  /** Optional diagnostic sink for rendering errors and layout degradations. */
-  onDiagnostic?: (entry: RenderReportDiagnostic) => void
 }
 
 type Block =
@@ -750,26 +740,8 @@ pre code { padding: 0; background: transparent; font-size: inherit; }
  * and complete preservation of every Markdown section and number.
  */
 export function renderInvestmentReportHtml(markdown: string, options: RenderReportOptions = {}): string {
-  try {
-    return renderInvestmentReportHtmlInner(markdown, options)
-  } catch (error) {
-    options.onDiagnostic?.({
-      level: 'error',
-      event: 'experts.report_html.render_failed',
-      msg: 'Investment HTML report rendering failed; falling back to plain static HTML.',
-      data: { markdownLength: typeof markdown === 'string' ? markdown.length : -1, fallback: 'plain_pre' },
-      error,
-    })
-    const safeTitle = escapeHtml(options.title ?? '个股投资研究报告')
-    const safeBody = escapeHtml(typeof markdown === 'string' ? markdown : '')
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${safeTitle}</title></head><body><main><h1>${safeTitle}</h1><pre>${safeBody}</pre></main></body></html>\n`
-  }
-}
-
-function renderInvestmentReportHtmlInner(markdown: string, options: RenderReportOptions = {}): string {
   const blocks = parseBlocks(markdown)
   let title = options.title ?? '个股投资研究报告'
-  let hasH1 = false
   const introBlocks: Block[] = []
   const sections: ReportSection[] = []
   let current: ReportSection | null = null
@@ -778,7 +750,6 @@ function renderInvestmentReportHtmlInner(markdown: string, options: RenderReport
   for (const block of blocks) {
     if (block.kind === 'heading' && block.level === 1 && sections.length === 0 && introBlocks.length === 0) {
       title = block.text
-      hasH1 = true
       continue
     }
     if (block.kind === 'heading' && block.level === 2) {
@@ -794,15 +765,6 @@ function renderInvestmentReportHtmlInner(markdown: string, options: RenderReport
     }
     if (current) current.blocks.push(block)
     else introBlocks.push(block)
-  }
-
-  if (!hasH1 || sections.length === 0) {
-    options.onDiagnostic?.({
-      level: 'warn',
-      event: 'experts.report_html.degraded',
-      msg: 'Investment HTML report degraded due to missing standard headings or sections.',
-      data: { hasH1, sectionCount: sections.length, markdownLength: markdown.length },
-    })
   }
 
   let metaPills: Array<{ key: string; value: string; tone?: string }> = []

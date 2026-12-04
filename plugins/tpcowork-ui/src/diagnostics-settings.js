@@ -1,7 +1,7 @@
 /**
  * General settings row for diagnostics export: prefers the deepseek-harness preload API
- * (`window.dshDesktop.diagnostics.exportToFile`) and falls back to the legacy browserAutomation
- * diagnostics bridge on older desktop shells. Outside the desktop shell there is no bridge and no row.
+ * (`window.dshDesktop.diagnostics.exportToFile`, always with `includeSession: false`) and falls
+ * back to the legacy browserAutomation diagnostics bridge on older desktop shells.
  */
 export function installDiagnosticsSettings(
   ctx,
@@ -10,7 +10,6 @@ export function installDiagnosticsSettings(
   order,
   bridge = globalThis.window?.dshDesktop?.browserAutomation,
   diagnosticsApi = globalThis.window?.dshDesktop?.diagnostics,
-  currentSession = undefined,
 ) {
   const hasPreloadExport = typeof diagnosticsApi?.exportToFile === 'function';
   const hasLegacyBridge = typeof bridge?.request === 'function';
@@ -23,12 +22,8 @@ export function installDiagnosticsSettings(
       setBusy(true);
       setError('');
       try {
-        const activeSession = typeof currentSession === 'function' ? currentSession() : null;
         if (hasPreloadExport) {
-          const result = await diagnosticsApi.exportToFile({
-            windowHours: 24,
-            ...(activeSession?.id ? { sessionId: activeSession.id, includeSession: true } : { includeSession: false }),
-          });
+          const result = await diagnosticsApi.exportToFile({ windowHours: 24, includeSession: false });
           if (result?.error) {
             try {
               diagnosticsApi.logRendererEvent?.({
@@ -36,7 +31,6 @@ export function installDiagnosticsSettings(
                 module: 'ui',
                 event: 'ui.diagnostics.settings_export_failed',
                 msg: `Settings diagnostics export failed: ${result.error}`,
-                ...(activeSession?.id ? { sessionId: activeSession.id } : {}),
                 data: { source: 'preload' },
               });
             } catch { /* best-effort renderer diagnostic log */ }

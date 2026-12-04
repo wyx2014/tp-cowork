@@ -1,14 +1,9 @@
 /** Cordis exporter writing formatted log records to the log files. Adapted from dsh-desktop (dsh-plugin-desktop/src/file-exporter.ts). */
 import { Logger, type Exporter, type Message } from '@deepseek-ai/cordis'
 import { shouldEmit, type LogLevel } from './log-level.ts'
-import type { LogFileSink } from './log-files.ts'
+import { localTimestamp, type LogFileSink } from './log-files.ts'
 
-/** `2026-11-03 10:13:08.123`, in local time like the file names. */
-export function localTimestamp(ts: number): string {
-  const d = new Date(ts)
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `${String(d.getFullYear())}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`
-}
+export { localTimestamp }
 
 /** Cordis exporter that forwards formatted messages to a `LogFileSink`. */
 export class FileExporter implements Exporter {

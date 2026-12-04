@@ -5,10 +5,17 @@ import {
 import { join } from 'node:path'
 import type { LogType } from './log-level.ts'
 import { isErrorType } from './log-level.ts'
-import { maskSecrets } from './mask-secrets.ts'
+import { maskSecrets, redactStructuredValue } from './mask-secrets.ts'
 
 const OWNED_LOG_FILE = /^dsh-\d{4}-\d{2}-\d{2}(?:\.error)?(?:\.\d+)?\.log$/u
 const OWNED_JSONL_FILE = /^(?:main|host|renderer|mcp)-\d{4}-\d{2}-\d{2}(?:\.\d+)?\.jsonl$/u
+
+/** `2026-11-03 10:13:08.123`, in local time like the file names. */
+export function localTimestamp(ts: number): string {
+  const d = new Date(ts)
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${String(d.getFullYear())}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`
+}
 
 /** Return whether a leaf name belongs to the desktop diagnostic log set. */
 export function isDesktopLogFileName(name: string): boolean {
@@ -287,7 +294,7 @@ export class JsonlLogSink {
 
   /** Serialize and append one structured JSONL record with secrets redacted before writing. */
   writeRecord(record: Record<string, unknown>): void {
-    const masked = maskSecrets(JSON.stringify(record))
+    const masked = JSON.stringify(redactStructuredValue(record))
     const suffix = localDateSuffix(new Date())
     if (suffix !== this.currentDate) this.rollDate(suffix)
     const renderedLine = truncateUtf8(masked, this.maxFileBytes - 1)

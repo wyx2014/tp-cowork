@@ -1,57 +1,67 @@
 /**
- * Structured secret redaction (redactionVersion: 2).
- * Redacts credentials, tokens, headers, URL secrets, JWTs and PEM private keys
- * while preserving troubleshooting fields (code, errCode, osCode, status,
- * sessionId, traceId, requestId, taskId, runId, deviceId, UUIDs, SHA-256).
+ * Precision secret redaction (redactionVersion: 2) aligned with deepseek-harness.
+ * Redacts credentials, tokens, headers, any-scheme URL credentials/query secrets,
+ * JWT and 2-segment SkillHub tokens, PEM private keys, and prefixed/named secret keys
+ * while preserving troubleshooting identifiers (code, errCode, osCode, httpStatus,
+ * sessionId, turnId, requestId, traceId, taskId, runId, deviceId, UUIDs, SHA-256).
  */
 
 export const REDACTION_VERSION = 2 as const
 
-const MASK = '****'
+const MASK = '[REDACTED]'
 const TRUNCATED_SUFFIX = '...[truncated]'
+const MAX_REDACT_DEPTH = 8
 
 const PEM_PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gu
-const COOKIE_OR_API_KEY_HEADER = /\b(Set-Cookie|Cookie|Proxy-Authorization|x-api-key|x-tpcowork-key)\s*:[^\r\n]*/giu
-const AUTHORIZATION_HEADER = /\bAuthorization\s*:\s*([^\r\n]*)/giu
-const WEB_URL = /https?:\/\/[^\s<>"']+/giu
-const SENSITIVE_QUERY_KEY = /^(?:token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|key|secret|client[_-]?secret|password|passwd|signature|sig|auth|auth[_-]?token|bearer[_-]?token|id[_-]?token|session[_-]?token|management[_-]?token|private[_-]?key|jwt|credential)$/iu
+
+const JSON_AUTH_HEADER = /("(?:authorization|proxy-authorization)"\s*:\s*")((?:Bearer|Basic|Digest|Token)\s+)?(?:[^"\\]|\\.)*"/giu
+const TEXT_AUTH_SCHEME = /(\b(?:Authorization|Proxy-Authorization)\s*[:=]\s*["']?)(Bearer|Basic|Digest|Token)\s+[^\s"',;}\])\\]+/giu
+const TEXT_AUTH_RAW = /((?:^|[{,\s])(?:Authorization|Proxy-Authorization)\s*:\s*)(?!(?:Bearer|Basic|Digest|Token)\b)(?!\[REDACTED\])([^\s"',;}\])\\][^\r\n"',;}\])\\]*)/gimu
+const STANDALONE_BEARER = /\b(Bearer)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/giu
+const STANDALONE_BASIC = /\b(Basic)\s+(?!\[REDACTED\])[A-Za-z0-9+/]+=*/giu
+
+const JSON_HEADER_SECRET = /("(?:cookie|set-cookie|x-api-key|x_api_key|x-tpcowork-key|x_tpcowork_key)"\s*:\s*")(?:[^"\\]|\\.)*"/giu
+const TEXT_HEADER_SECRET = /((?:^|[\r\n])\s*(?:Set-Cookie|Cookie|x-api-key|x-tpcowork-key)\s*:\s*)(?!\[REDACTED\])(\S[^\r\n\\]*)/gimu
+const INLINE_HEADER_SECRET = /(\b(?:Set-Cookie|Cookie|x-api-key|x-tpcowork-key)\s*[:=]\s*)(?!\[REDACTED\])([^\s"',}\])\\][^\r\n"',}\])\\]*)/giu
+
+const ANY_URL_USERINFO = /\b([a-z][a-z0-9+.-]*):\/\/([^/\s@?#"'<>()\\]+)@/giu
+const URL_SENSITIVE_QUERY = /([?&](?:token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|key|secret|client[_-]?secret|password|passwd|signature|sig|auth|auth[_-]?token|bearer[_-]?token|id[_-]?token|session[_-]?token|management[_-]?token|private[_-]?key|jwt|credential)=)(?!\[REDACTED\])([^&#\s"'<>)\[\]\\]*)/giu
+
+const SK_KEY = /\bsk-[A-Za-z0-9_-]{12,}\b/gu
+const GITHUB_TOKEN = /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/gu
+const AWS_ACCESS_KEY = /\bAKIA[0-9A-Z]{16}\b/gu
+const SLACK_TOKEN = /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/gu
+const GOOGLE_API_KEY = /\bAIza[0-9A-Za-z_-]{35}\b/gu
+const JWT_TOKEN = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/gu
+const SKILLHUB_TOKEN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}\b/gu
 
 // Explicitly excludes `code`, `errCode`, `osCode`, `status`, `httpStatus`, `session`, `sessionId`,
 // `session_id`, `turnId`, `requestId`, `traceId`, `runId`, `taskId`, `deviceId`.
-const SECRET_FIELD_NAME = String.raw`api[_-]?key|apikey|x[_-]api[_-]?key|x[_-]tpcowork[_-]key|access[_-]?token|refresh[_-]?token|id[_-]?token|management[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|token|client[_-]?secret|secret|password|passwd|private[_-]?key|credential|authorization|proxy[_-]authorization|signature`
+const SECRET_KEY_SUFFIX = String.raw`api[_-]?key|apikey|tpcowork[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|management[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|password|passwd|secret|token|credential|authorization|proxy[_-]authorization|signature`
+const PREFIXED_SECRET_KEY = String.raw`(?:[A-Za-z0-9_]*[_-])?(?:${SECRET_KEY_SUFFIX})`
 
-const QUOTED_NAMED_SECRET = new RegExp(
-  String.raw`(["'])(${SECRET_FIELD_NAME})\1(\s*:\s*)(["'])(?:\\.|(?!\4)[^\\])*\4`,
+const JSON_NAMED_SECRET = new RegExp(
+  String.raw`(["'])(${PREFIXED_SECRET_KEY})\1(\s*:\s*)(["'])(?:[^"'\\]|\\.)*\4`,
   'giu',
 )
-const ESCAPED_QUOTED_NAMED_SECRET = new RegExp(
-  String.raw`(\\")(${SECRET_FIELD_NAME})\\"(?:\s*:\s*)\\"(?:\\\\.|(?!\\")[^\\\r\n])*\\"`,
-  'giu',
+const KV_QUOTED_SECRET = new RegExp(
+  String.raw`(^|[\s,{;(-])(${PREFIXED_SECRET_KEY})(\s*[:=]\s*)(["'])(?:[^"'\\]|\\.)*\4`,
+  'gimu',
 )
-const NAMED_SECRET = new RegExp(
-  String.raw`\b(${SECRET_FIELD_NAME})\b(\s*[:=]\s*)(?!(?:Bearer|Basic)\b)(?:(\\")((?:\\\\.|(?!\\")[^\\\r\n])*)\\"|(["'])(?:\\.|(?!\5)[^\\\r\n])*\5|[^\s,;&"'}\]\\]+)`,
-  'giu',
+const KV_UNQUOTED_SECRET = new RegExp(
+  String.raw`(^|[\s,{;("'-])(${PREFIXED_SECRET_KEY})(\s*[:=]\s*)(?!["'])(?!\[REDACTED\])(?!(?:Bearer|Basic)\b)([^\s,"';}\])\\]+)`,
+  'gimu',
 )
 
-const SK_KEY = /\bsk-[A-Za-z0-9_-]{12,}/gu
-const JWT_TOKEN = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/gu
-const BEARER_TOKEN = /\bBearer\s+[A-Za-z0-9._~+/=-]+/giu
-const BASIC_TOKEN = /\bBasic\s+[A-Za-z0-9+/]+=*/giu
+const SENSITIVE_OBJECT_KEY = new RegExp(
+  String.raw`^(?:${PREFIXED_SECRET_KEY}|cookie|set[_-]cookie|x[_-]api[_-]?key|x[_-]tpcowork[_-]key)$`,
+  'iu',
+)
+const CAMEL_SENSITIVE_KEY = /(?:ApiKey|AccessToken|RefreshToken|IdToken|ManagementToken|AuthToken|BearerToken|SessionToken|ClientSecret|PrivateKey|SecretKey|Password|Passwd|Secret|Token|Credential|Authorization|Signature)$/u
 
-function maskUrl(raw: string): string {
-  const trailing = /[),.;]+$/u.exec(raw)?.[0] ?? ''
-  const value = trailing === '' ? raw : raw.slice(0, -trailing.length)
-  try {
-    const url = new URL(value)
-    if (url.username !== '') url.username = MASK
-    if (url.password !== '') url.password = MASK
-    for (const name of [...url.searchParams.keys()]) {
-      if (SENSITIVE_QUERY_KEY.test(name)) url.searchParams.set(name, MASK)
-    }
-    return `${url.href}${trailing}`
-  } catch {
-    return raw
-  }
+/** Return whether a structured object property name holds a secret credential. */
+export function isSensitiveObjectKey(key: string): boolean {
+  return SENSITIVE_OBJECT_KEY.test(key) || CAMEL_SENSITIVE_KEY.test(key)
 }
 
 /**
@@ -106,22 +116,86 @@ export function maskSecrets(text: string): string {
   if (!text) return text
   return text
     .replace(PEM_PRIVATE_KEY, MASK)
-    .replace(COOKIE_OR_API_KEY_HEADER, (_match, name: string) => `${name}: ${MASK}`)
-    .replace(WEB_URL, maskUrl)
-    .replace(QUOTED_NAMED_SECRET, (_match, keyQuote: string, name: string, separator: string, valueQuote: string) =>
-      `${keyQuote}${name}${keyQuote}${separator}${valueQuote}${MASK}${valueQuote}`)
-    .replace(ESCAPED_QUOTED_NAMED_SECRET, (_match, _q: string, name: string) =>
-      `\\"${name}\\":\\"${MASK}\\"`)
-    .replace(AUTHORIZATION_HEADER, (_match, value: string) => {
-      const scheme = /^(Bearer|Basic)\b/iu.exec(value)?.[1]
-      return `Authorization: ${scheme === undefined ? '' : `${scheme} `}${MASK}`
-    })
-    .replace(NAMED_SECRET, (_match, name: string, separator: string, escapedQuote?: string, _escapedInner?: string, quote?: string) => {
-      if (escapedQuote) return `${name}${separator}\\"${MASK}\\"`
-      return `${name}${separator}${quote ?? ''}${MASK}${quote ?? ''}`
-    })
-    .replace(JWT_TOKEN, 'eyJ****')
-    .replace(SK_KEY, 'sk-****')
-    .replace(BEARER_TOKEN, 'Bearer ****')
-    .replace(BASIC_TOKEN, 'Basic ****')
+    .replace(JSON_AUTH_HEADER, (_match, prefix: string, scheme: string | undefined) => `${prefix}${scheme ?? ''}${MASK}"`)
+    .replace(TEXT_AUTH_SCHEME, `$1$2 ${MASK}`)
+    .replace(TEXT_AUTH_RAW, `$1${MASK}`)
+    .replace(STANDALONE_BEARER, `$1 ${MASK}`)
+    .replace(STANDALONE_BASIC, `$1 ${MASK}`)
+    .replace(JSON_HEADER_SECRET, `$1${MASK}"`)
+    .replace(TEXT_HEADER_SECRET, `$1${MASK}`)
+    .replace(INLINE_HEADER_SECRET, `$1${MASK}`)
+    .replace(ANY_URL_USERINFO, `$1://${MASK}@`)
+    .replace(URL_SENSITIVE_QUERY, `$1${MASK}`)
+    .replace(SK_KEY, MASK)
+    .replace(GITHUB_TOKEN, MASK)
+    .replace(AWS_ACCESS_KEY, MASK)
+    .replace(SLACK_TOKEN, MASK)
+    .replace(GOOGLE_API_KEY, MASK)
+    .replace(JWT_TOKEN, MASK)
+    .replace(SKILLHUB_TOKEN, MASK)
+    .replace(JSON_NAMED_SECRET, `$1$2$1$3$4${MASK}$4`)
+    .replace(KV_QUOTED_SECRET, `$1$2$3$4${MASK}$4`)
+    .replace(KV_UNQUOTED_SECRET, `$1$2$3${MASK}`)
+}
+
+/**
+ * Recursively redact structured JSON-like values without running regexes over serialized JSON text,
+ * ensuring quotes and backslash escapes stay valid JSON on every leaf string.
+ */
+export function redactStructuredValue(
+  value: unknown,
+  maskFn: (text: string) => string = maskSecrets,
+  maxStringChars?: number,
+): unknown {
+  return redactNode(value, maskFn, maxStringChars, 0, new WeakSet<object>())
+}
+
+function redactLeaf(text: string, maskFn: (s: string) => string, maxStringChars?: number): string {
+  const masked = maskFn(text)
+  return maxStringChars !== undefined ? truncateText(masked, maxStringChars) : masked
+}
+
+function redactNode(
+  value: unknown,
+  maskFn: (text: string) => string,
+  maxStringChars: number | undefined,
+  depth: number,
+  seen: WeakSet<object>,
+): unknown {
+  if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'number') {
+    return value
+  }
+  if (typeof value === 'string') {
+    return redactLeaf(value, maskFn, maxStringChars)
+  }
+  if (typeof value === 'bigint') {
+    return value.toString()
+  }
+  if (typeof value !== 'object') {
+    return redactLeaf(String(value), maskFn, maxStringChars)
+  }
+  if (seen.has(value)) return '[Circular]'
+  if (depth >= MAX_REDACT_DEPTH) return '[MaxDepth]'
+  seen.add(value)
+  if (Array.isArray(value)) {
+    return value.map(item => redactNode(item, maskFn, maxStringChars, depth + 1, seen))
+  }
+  const output: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === undefined) continue
+    if (isSensitiveObjectKey(key)) {
+      if (typeof entry === 'boolean' || typeof entry === 'number' || entry === null) {
+        output[key] = entry
+      } else if (typeof entry === 'string') {
+        output[key] = MASK
+      } else if (Array.isArray(entry)) {
+        output[key] = entry.map(item => (typeof item === 'string' ? MASK : redactNode(item, maskFn, maxStringChars, depth + 1, seen)))
+      } else {
+        output[key] = redactNode(entry, maskFn, maxStringChars, depth + 1, seen)
+      }
+      continue
+    }
+    output[key] = redactNode(entry, maskFn, maxStringChars, depth + 1, seen)
+  }
+  return output
 }

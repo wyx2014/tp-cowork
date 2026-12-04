@@ -117,25 +117,11 @@ export async function connect(ctx: Context, definition: McpDefinition, signal: A
   try {
     await scope.ctx.plugin(McpClient, config)
     if (signal.aborted || stopping || timedOut) throw new Error(timedOut ? 'Request timed out' : 'cancelled')
-    emitDiagnosticLog(ctx, {
-      level: 'info', module: 'mcp', event: 'mcp.connect.succeeded',
-      msg: `Connected to MCP server '${definition.id}'.`,
-      durationMs: Date.now() - startedAt,
-      data: { serverId: definition.id, transport: definition.transport, endpoint: endpointSummary, managed: Boolean(managed), toolCount: latest.toolCount },
-    })
     return { close }
   } catch (error) {
     await close()
     const durationMs = Date.now() - startedAt
-    if (signal.aborted) {
-      emitDiagnosticLog(ctx, {
-        level: 'warn', module: 'mcp', event: 'mcp.connect.cancelled',
-        msg: `MCP connection cancelled for '${definition.id}'.`,
-        durationMs,
-        data: { serverId: definition.id, transport: definition.transport, endpoint: endpointSummary, managed: Boolean(managed) },
-      })
-      throw new Error('toolbox/mcp-cancelled: 连接已取消。')
-    }
+    if (signal.aborted) throw new Error('toolbox/mcp-cancelled: 连接已取消。')
     const reason = classifyMcpFailure(error, timedOut)
     emitDiagnosticLog(ctx, {
       level: 'error', module: 'mcp', event: 'mcp.connect.failed',

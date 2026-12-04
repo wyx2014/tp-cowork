@@ -133,51 +133,6 @@ export function createHostSetup(ctx: HostSetupContext): HostSetup {
     return (ctx as unknown as Record<string, unknown>)[name];
   };
 
-  // 将 $DSH_HOME/dsh-pet/logs.txt 注册为宿主诊断日志源，导出/问题上报时自动随包脱敏收集。
-  const petLogFile = join(userRoot, 'logs.txt');
-  const registerDiagnosticsSource = (targetCtx: HostSetupContext, service: unknown): void => {
-    const registerLogSource = (
-      service as
-        | {
-            registerLogSource?: (
-              id: string,
-              source: {
-                file: string;
-                archiveDir: string;
-                process?: 'main' | 'host' | 'renderer' | 'mcp';
-                maxFiles?: number;
-              },
-            ) => () => void;
-          }
-        | undefined
-    )?.registerLogSource;
-    if (typeof registerLogSource !== 'function') return;
-    targetCtx.effect(
-      () =>
-        registerLogSource('dsh-pet', {
-          file: petLogFile,
-          archiveDir: 'logs',
-          process: 'host',
-          maxFiles: 1,
-        }),
-      'dsh-pet: diagnostics log source',
-    );
-  };
-  const injectDiagnostics = (ctx as { inject?: (deps: string[], callback: (scope: HostSetupContext) => void) => void })
-    .inject;
-  if (typeof injectDiagnostics === 'function') {
-    injectDiagnostics.call(ctx, ['diagnostics'], (scope) => {
-      const get = (scope as { get?: (n: string, required?: boolean) => unknown }).get;
-      const service =
-        typeof get === 'function'
-          ? get.call(scope, 'diagnostics', false)
-          : (scope as unknown as Record<string, unknown>).diagnostics;
-      registerDiagnosticsSource(scope, service);
-    });
-  } else {
-    registerDiagnosticsSource(ctx, optionalService('diagnostics'));
-  }
-
   /** 独立模式的碎碎念授权策略（可选能力）：DSH 宿主里是 undefined → 回落到只看 pet.whisperEnabled。 */
   const standaloneAiPolicy = (): StandaloneWhisperPolicy | undefined =>
     optionalService('standaloneAi') as StandaloneWhisperPolicy | undefined;

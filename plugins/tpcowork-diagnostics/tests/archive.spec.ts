@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { collectDiagnosticsBundle, createDiagnosticsArchive, createFeedbackLogArchive } from '../src/archive.ts'
+import { collectDiagnosticsBundle, createDiagnosticsArchive, MAX_DIAGNOSTIC_BUNDLE_BYTES } from '../src/archive.ts'
 import { createZip } from '../src/zip.ts'
 
 const cleanup: (() => Promise<void>)[] = []
@@ -18,7 +18,7 @@ async function temporary() {
 const list = (zip: string) => execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).trim().split('\n').sort()
 const read = (zip: string, name: string) => execFileSync('unzip', ['-p', zip, name], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
 
-it('bundles schemaVersion 2 manifest, environment, crashes, and redacted logs without dropping .error.log', async () => {
+it('bundles schemaVersion 2 slim manifest with inline environment, crashes, and redacted logs', async () => {
   const root = await temporary()
   const main = join(root, 'main')
   const host = join(root, 'host')
@@ -31,75 +31,89 @@ it('bundles schemaVersion 2 manifest, environment, crashes, and redacted logs wi
   const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 
   await writeFile(join(main, `dsh-${dateStr}.log`), `${stamp} [I] [desktop] Authorization: Bearer fixture-credential\n${stamp} [I] [desktop] Window opened code=200 sessionId=sess_abc\n`)
-  await writeFile(join(main, 'crash-2026-11-03T01-02-03-004Z-host.log'), 'Crash report token=super-secret-value\n')
-  // Create a >500 KiB main host log newer than .error.log to prove the old 480 KB shared-budget bug is fixed.
-  const hugeInfo = Array.from({ length: 6000 }, (_, i) => `${stamp} [I] [toolbox] info line ${String(i)} ${'x'.repeat(80)}`).join('\n') + '\n'
+  await writeFile(join(main, 'crash-2026-11-03T01-02-03-004Z-host.log'), 'Crash report DSH_TPCOWORK_API_KEY=super-secret-value\n')
   await writeFile(join(host, `dsh-${dateStr}.error.log`), `${stamp} [E] [mcp] critical-error-must-survive code=502 sessionId=sess_abc\n`)
   const slightlyOlder = new Date(now - 5_000)
   await utimes(join(host, `dsh-${dateStr}.error.log`), slightlyOlder, slightlyOlder)
-  await writeFile(join(host, `dsh-${dateStr}.log`), hugeInfo)
   await writeFile(join(host, 'outside.txt'), 'Unrelated file\n')
 
-  const archive = await createFeedbackLogArchive(main, host, { now })
-  expect(archive).toBeTruthy()
-  const zip = join(root, 'feedback.zip')
-  await writeFile(zip, Buffer.from(archive!, 'base64'))
-  const names = list(zip)
-  expect(names).toEqual([
-    'crashes/crash-2026-11-03T01-02-03-004Z-host.log',
-    'environment.json',
-    'logs/host.jsonl',
-    'logs/main.jsonl',
-    'manifest.json',
-  ])
-  const manifest = JSON.parse(read(zip, 'manifest.json'))
-  expect(manifest.schemaVersion).toBe(2)
-  expect(manifest.redactionVersion).toBe(2)
-  expect(manifest.counts.crashes).toBe(1)
-  expect(manifest.counts.error).toBe(1)
-  expect(manifest.topErrors[0].msg).toContain('critical-error-must-survive code=502 sessionId=sess_abc')
+  const bundle = await collectDiagnosticsBundle({
+    mainLogsDir: main,
+    hostLogsDir: host,
+    appVersion: '0.1.0-rc.75',
+    environmentContributors: new Map([['tpcowork', { hubEnv: 'test', model: { activeModel: 'deepseek-chat', fallbackActive: false } }]]),
+    now,
+  })
+  try {
+    expect(bundle.manifest.maxBytes).toBe(MAX_DIAGNOSTIC_BUNDLE_BYTES)
+    expect(bundle.manifest.schemaVersion).toBe(2)
+    expect(bundle.manifest.redactionVersion).toBe(2)
+    expect('profile' in bundle.manifest).toBe(false)
+    expect(bundle.manifest.truncated).toBe(false)
+    expect(bundle.manifest.omittedLines).toBe(0)
+    expect(bundle.manifest.omittedTimeRange).toBeNull()
+    expect(bundle.manifest.environment).toMatchObject({
+      appVersion: '0.1.0-rc.75',
+      platform: process.platform,
+      arch: process.arch,
+      hubEnv: 'test',
+      model: 'deepseek-chat',
+      fallbackActive: false,
+    })
+    expect(bundle.manifest.counts.crashes).toBe(1)
+    expect(bundle.manifest.counts.error).toBe(1)
+    expect(bundle.manifest.topErrors[0]?.msg).toContain('critical-error-must-survive code=502 sessionId=sess_abc')
 
-  const mainJsonl = read(zip, 'logs/main.jsonl')
-  expect(mainJsonl).toContain('Window opened code=200 sessionId=sess_abc')
-  expect(mainJsonl).not.toContain('fixture-credential')
-  const hostJsonl = read(zip, 'logs/host.jsonl')
-  expect(hostJsonl).toContain('critical-error-must-survive code=502 sessionId=sess_abc')
-  expect(read(zip, 'crashes/crash-2026-11-03T01-02-03-004Z-host.log')).not.toContain('super-secret-value')
+    expect(list(bundle.zipPath)).toEqual([
+      'crashes/crash-2026-11-03T01-02-03-004Z-host.log',
+      'environment.json',
+      'logs/host.jsonl',
+      'logs/main.jsonl',
+      'manifest.json',
+    ])
+    const mainJsonl = read(bundle.zipPath, 'logs/main.jsonl')
+    expect(mainJsonl).toContain('Window opened code=200 sessionId=sess_abc')
+    expect(mainJsonl).not.toContain('fixture-credential')
+    expect(read(bundle.zipPath, 'crashes/crash-2026-11-03T01-02-03-004Z-host.log')).not.toContain('super-secret-value')
+  } finally {
+    await bundle.dispose()
+  }
 })
 
-it('enforces P0 > P1 > P2 tiered quotas, includes session + subagents while skipping binary media, and disposes temp files', async () => {
+it('trims oldest logs chronologically (including error/warn) in a single cap, records omittedTimeRange, and reads only target sessionId', async () => {
   const root = await temporary()
   const main = join(root, 'main')
   const host = join(root, 'host')
   const home = join(root, 'home')
   const sessionDir = join(home, 'sessions', 'proj-1', 'sess_target')
-  const subDir = join(home, 'sessions', 'proj-1', 'sess_child_1')
+  const otherSessionDir = join(home, 'sessions', 'proj-1', 'sess_unrelated')
   const mediaDir = join(sessionDir, 'attachments')
   await mkdir(main, { recursive: true })
   await mkdir(host, { recursive: true })
   await mkdir(mediaDir, { recursive: true })
-  await mkdir(subDir, { recursive: true })
+  await mkdir(otherSessionDir, { recursive: true })
 
   const now = Date.now()
-  const ts = new Date(now - 10_000).toISOString()
-  // Build many random-ish info lines so compressed P2 exceeds a tiny test budget, while P0 errors and P1 session fit.
-  const hostLines: string[] = [
-    JSON.stringify({ ts, level: 'error', process: 'host', module: 'llm', event: 'llm.failed', msg: 'P0 error must never be dropped', sessionId: 'sess_target' }),
-  ]
-  for (let i = 0; i < 400; i++) {
+  // Write 300 high-entropy error/info lines so even error/warn lines must be trimmed oldest-first to fit 6000 B.
+  const hostLines: string[] = []
+  for (let i = 0; i < 300; i++) {
     const noise = `${String(i * 7919)}_${String((i * 104729) % 999983)}_${Buffer.from(String(i * 1234567)).toString('base64')}`
-    hostLines.push(JSON.stringify({ ts: new Date(now - (400 - i) * 1000).toISOString(), level: 'info', process: 'host', module: 'agent', msg: `info-${String(i)}-${noise}` }))
+    hostLines.push(JSON.stringify({
+      ts: new Date(now - (300 - i) * 1000).toISOString(),
+      level: i % 2 === 0 ? 'error' : 'info',
+      process: 'host',
+      module: 'agent',
+      msg: `line-${String(i)}-${noise}`,
+    }))
   }
   await writeFile(join(host, 'host-2026-12-04.jsonl'), hostLines.join('\n') + '\n')
   await writeFile(join(sessionDir, 'session.v4.jsonl'), [
     JSON.stringify({ id: 'sess_target', title: 'Test Session', cwd: '/work' }),
-    JSON.stringify({ seq: 1, type: 'user/message', data: { text: 'hello apiKey="secret-123" code=500' } }),
+    JSON.stringify({ seq: 1, type: 'user/message', data: { text: 'hello {"apiKey":"secret-123"} curl -H "Authorization: Bearer tok123456789" code=500' } }),
   ].join('\n') + '\n')
   await writeFile(join(mediaDir, 'huge.png'), Buffer.alloc(4096, 0x89))
-  await writeFile(join(subDir, 'session.v4.jsonl'), [
-    JSON.stringify({ id: 'sess_child_1', origin: 'subagent', parentSession: 'sess_target' }),
-    JSON.stringify({ seq: 1, type: 'assistant/message', data: { text: 'subagent reply' } }),
-  ].join('\n') + '\n')
+  // Corrupt unrelated session zstd file must NEVER be read or decompressed when targeting sess_target.
+  await writeFile(join(otherSessionDir, 'session.v4.jsonl.zstd'), Buffer.from('not-valid-zstd-payload'))
 
   const bundle = await collectDiagnosticsBundle({
     mainLogsDir: main,
@@ -110,29 +124,53 @@ it('enforces P0 > P1 > P2 tiered quotas, includes session + subagents while skip
     maxCompressedBytes: 6000,
     now,
   })
-  expect(bundle.sizeBytes).toBeLessThanOrEqual(6000)
-  expect(existsSync(bundle.zipPath)).toBe(true)
-  const names = list(bundle.zipPath)
-  expect(names).toContain('manifest.json')
-  expect(names).toContain('environment.json')
-  expect(names).toContain('logs/host.jsonl')
-  expect(names).toContain('session/session-meta.json')
-  expect(names).toContain('session/session.v4.jsonl')
-  expect(names).toContain('session/subagents/sess_child_1/session.v4.jsonl')
-  expect(names.some(n => n.includes('huge.png'))).toBe(false)
+  try {
+    expect(bundle.sizeBytes).toBeLessThanOrEqual(6000)
+    expect(existsSync(bundle.zipPath)).toBe(true)
+    const names = list(bundle.zipPath)
+    expect(names).toContain('manifest.json')
+    expect(names).toContain('environment.json')
+    expect(names).toContain('logs/host.jsonl')
+    expect(names).toContain('session/session-meta.json')
+    expect(names).toContain('session/session.v4.jsonl')
+    expect(names.some(n => n.includes('huge.png'))).toBe(false)
+    expect(names.some(n => n.includes('sess_unrelated'))).toBe(false)
 
-  const hostOut = read(bundle.zipPath, 'logs/host.jsonl')
-  expect(hostOut).toContain('P0 error must never be dropped')
-  const sessionOut = read(bundle.zipPath, 'session/session.v4.jsonl')
-  expect(sessionOut).toContain('code=500')
-  expect(sessionOut).not.toContain('secret-123')
-  expect(bundle.manifest.hasSession).toBe(true)
-  expect(bundle.manifest.counts.error).toBe(1)
-  expect(bundle.manifest.omitted.length).toBeGreaterThan(0)
+    // Newest log line survives; oldest log line trimmed with accurate manifest truncation metadata.
+    const hostOut = read(bundle.zipPath, 'logs/host.jsonl')
+    expect(hostOut).toContain('line-299-')
+    expect(hostOut).not.toContain('line-0-')
+    expect(bundle.manifest.truncated).toBe(true)
+    expect(bundle.manifest.omittedLines).toBeGreaterThan(0)
+    expect(bundle.manifest.omittedTimeRange).not.toBeNull()
+    expect(Date.parse(bundle.manifest.omittedTimeRange!.from)).toBeLessThanOrEqual(Date.parse(bundle.manifest.omittedTimeRange!.to))
 
-  const pathBeforeDispose = bundle.zipPath
-  await bundle.dispose()
-  expect(existsSync(pathBeforeDispose)).toBe(false)
+    // Every exported session JSONL line must be valid JSON with secrets structurally redacted.
+    const sessionLines = read(bundle.zipPath, 'session/session.v4.jsonl').trim().split('\n')
+    expect(sessionLines).toHaveLength(2)
+    for (const line of sessionLines) expect(() => JSON.parse(line)).not.toThrow()
+    expect(sessionLines[1]).toContain('code=500')
+    expect(sessionLines[1]).not.toContain('secret-123')
+    expect(sessionLines[1]).not.toContain('tok123456789')
+  } finally {
+    const pathBeforeDispose = bundle.zipPath
+    await bundle.dispose()
+    expect(existsSync(pathBeforeDispose)).toBe(false)
+  }
+})
+
+it('clamps maxCompressedBytes to the 10 MiB hard ceiling', async () => {
+  const root = await temporary()
+  const bundle = await collectDiagnosticsBundle({
+    mainLogsDir: join(root, 'missing-main'),
+    hostLogsDir: join(root, 'missing-host'),
+    maxCompressedBytes: 50 * 1024 * 1024,
+  })
+  try {
+    expect(bundle.manifest.maxBytes).toBe(MAX_DIAGNOSTIC_BUNDLE_BYTES)
+  } finally {
+    await bundle.dispose()
+  }
 })
 
 it('writes archives that standard unzip reads back intact, compressed and stored', async () => {
@@ -175,6 +213,7 @@ it('bundles crash reports, crash dumps and recent logs, and keeps only three loc
   expect(env.app).toMatchObject({ name: 'TP Cowork', version: '1.2.3' })
   const manifest = JSON.parse(read(zip, 'manifest.json'))
   expect(manifest.schemaVersion).toBe(2)
+  expect(manifest.maxBytes).toBe(MAX_DIAGNOSTIC_BUNDLE_BYTES)
   expect(manifest.counts.crashes).toBe(1)
 
   await createDiagnosticsArchive(options)

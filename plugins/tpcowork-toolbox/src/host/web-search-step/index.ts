@@ -5,7 +5,6 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { WebError } from '@deepseek-ai/dsh-web'
 import type { WebSearchProvider, WebSearchRequest, WebSearchResult } from '@deepseek-ai/dsh-web'
 import { z as schema } from 'zod'
-import { emitDiagnosticLog, sanitizeUrlForLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 
 export const name = 'tpcowork-web-search-step'
 export const inject = ['web', 'credentials']
@@ -37,19 +36,10 @@ class StepSearchProvider implements WebSearchProvider {
 
   async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
     signal?.throwIfAborted()
-    const startedAt = Date.now()
-    const endpoint = sanitizeUrlForLog(this.config.endpoint)
     const key = await this.ctx.credentials.resolve(credentialRef(this.config.apiKeyRef))
-    if (!key?.value.trim()) {
-      emitDiagnosticLog(this.ctx, {
-        level: 'warn', module: 'tool', event: 'web_search.step.missing_credential',
-        msg: `Step search missing credential ${this.config.apiKeyRef}.`,
-        data: { endpoint, apiKeyRef: this.config.apiKeyRef },
-      })
-      throw new WebError(
-        `Step search requires the configured credential ${this.config.apiKeyRef}.`, 'WEB_MISSING_CREDENTIAL',
-      )
-    }
+    if (!key?.value.trim()) throw new WebError(
+      `Step search requires the configured credential ${this.config.apiKeyRef}.`, 'WEB_MISSING_CREDENTIAL',
+    )
     let response: Response
     try {
       response = await fetch(this.config.endpoint, {
@@ -59,42 +49,20 @@ class StepSearchProvider implements WebSearchProvider {
       })
     } catch (error) {
       if (signal?.aborted) throw new WebError('Step search was cancelled.', 'WEB_ABORTED', { cause: error })
-      emitDiagnosticLog(this.ctx, {
-        level: 'warn', module: 'tool', event: 'web_search.step.network_failed',
-        msg: 'Step search could not reach its configured endpoint.',
-        durationMs: Date.now() - startedAt, data: { endpoint }, error,
-      }, [key.value])
       throw new WebError('Step search could not reach its configured endpoint.', 'WEB_PROVIDER_ERROR', { cause: error })
     }
     if (!response.ok) {
       await response.body?.cancel()
-      emitDiagnosticLog(this.ctx, {
-        level: 'warn', module: 'tool', event: 'web_search.step.http_failed',
-        msg: `Step search failed with HTTP ${String(response.status)}.`,
-        durationMs: Date.now() - startedAt, data: { endpoint, httpStatus: response.status },
-      })
       throw new WebError(`Step search failed (HTTP ${response.status}). Check the Step credential and search quota.`, 'WEB_PROVIDER_ERROR')
     }
     let raw: unknown
     try { raw = await response.json() }
     catch (error) {
       if (signal?.aborted) throw new WebError('Step search was cancelled.', 'WEB_ABORTED', { cause: error })
-      emitDiagnosticLog(this.ctx, {
-        level: 'warn', module: 'tool', event: 'web_search.step.invalid_json',
-        msg: 'Step search returned invalid JSON.',
-        durationMs: Date.now() - startedAt, data: { endpoint, httpStatus: response.status }, error,
-      })
       throw new WebError('Step search returned invalid JSON.', 'WEB_PROVIDER_ERROR', { cause: error })
     }
     const parsed = responseSchema.safeParse(raw)
-    if (!parsed.success) {
-      emitDiagnosticLog(this.ctx, {
-        level: 'warn', module: 'tool', event: 'web_search.step.invalid_schema',
-        msg: 'Step search returned invalid sources schema.',
-        durationMs: Date.now() - startedAt, data: { endpoint, httpStatus: response.status },
-      })
-      throw new WebError('Step search returned invalid sources.', 'WEB_PROVIDER_ERROR')
-    }
+    if (!parsed.success) throw new WebError('Step search returned invalid sources.', 'WEB_PROVIDER_ERROR')
     // Step's time is an index timestamp, not a publication date. Full page content stays out of search snippets.
     return { sources: parsed.data.results.map(({ url, title, snippet }) => ({
       url, ...(title === undefined ? {} : { title }), ...(snippet === undefined ? {} : { snippet }),

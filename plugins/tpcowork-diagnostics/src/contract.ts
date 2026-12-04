@@ -1,5 +1,5 @@
 /**
- * Cross-repository diagnostics contract shared with deepseek-harness (v2).
+ * Cross-repository diagnostics contract shared with deepseek-harness (v2 slim).
  * Structural types allow external plugins to bind to `ctx.get('diagnostics')`
  * without requiring build-time coupling to a specific harness release.
  */
@@ -74,14 +74,34 @@ export interface DiagnosticsFileEntry {
   readonly truncated: boolean
 }
 
+export interface DiagnosticsOmittedTimeRange {
+  readonly from: string
+  readonly to: string
+}
+
+export interface DiagnosticsManifestEnvironment {
+  readonly appVersion?: string
+  readonly dshVersion?: string
+  readonly platform: string
+  readonly arch: string
+  readonly osRelease: string
+  readonly hubEnv?: string
+  readonly model?: string
+  readonly fallbackActive: boolean
+  readonly proxyConfigured: boolean
+}
+
 export interface DiagnosticsManifest {
   readonly schemaVersion: 2
   readonly generatedAt: string
   readonly windowHours: number
-  readonly profile: 'full' | 'compact'
+  readonly maxBytes: number
   readonly redactionVersion: 2
   readonly hasSession: boolean
   readonly sessionId?: string
+  readonly truncated: boolean
+  readonly omittedLines: number
+  readonly omittedTimeRange: DiagnosticsOmittedTimeRange | null
   readonly counts: {
     readonly totalLines: number
     readonly error: number
@@ -92,6 +112,7 @@ export interface DiagnosticsManifest {
   }
   readonly modules: string[]
   readonly processes: string[]
+  readonly environment: DiagnosticsManifestEnvironment
   readonly topErrors: DiagnosticsTopError[]
   readonly files: DiagnosticsFileEntry[]
   readonly omitted: string[]
@@ -103,7 +124,6 @@ export interface CollectBundleOptions {
   readonly sessionId?: string
   readonly includeSession?: boolean
   readonly includeCrashes?: boolean
-  readonly profile?: 'full' | 'compact'
 }
 
 export interface CollectedDiagnosticsBundle {

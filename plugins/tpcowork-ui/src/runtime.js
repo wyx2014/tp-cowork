@@ -137,7 +137,6 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
         generalLayout().rows['tpcowork-diagnostics'],
         window.dshDesktop?.browserAutomation,
         window.dshDesktop?.diagnostics,
-        currentSession,
       );
       installAppearanceSettings(ctx, React, primitives);
       // 界面字号: the text size setting moves all interface text, as in the reference product, not only chat content.
@@ -190,8 +189,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
         }, NavigationControls));
       });
       const account = createTpcoworkHubAccount(window.dshDesktop?.tpcoworkHub,
-        channel => ctx.get('remote.toolboxTpcoworkHub')?.selectLoginChannel?.({ channel }),
-        window.dshDesktop?.diagnostics);
+        channel => ctx.get('remote.toolboxTpcoworkHub')?.selectLoginChannel?.({ channel }));
       ctx.effect(() => () => account.dispose(), 'tpcowork: TpcoworkHub account lifetime');
       // The shell owns the root and its child seats. Use its supported overlay with the existing account source.
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
@@ -250,7 +248,10 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
         for (const [name, workspace] of [['shell.overlay', true], ['settings.action', false]]) {
           ctx.slots.inject(name, () => ctx.slots.register({
             name, id: 'tpcowork-help', locale: 'tpcowork', order: 100,
-            inject: () => ({ submitFeedback, attachFeedbackIssue, listFeedbackIssues, account: account.source, desktop, workspace, currentSession }),
+            inject: () => ({
+              submitFeedback, attachFeedbackIssue, listFeedbackIssues, account: account.source, desktop, workspace,
+              ...(workspace ? { currentSession } : {}),
+            }),
           }, HelpMenu));
         }
       }

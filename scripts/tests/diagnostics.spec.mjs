@@ -24,11 +24,18 @@ it('keeps masked Host log files in a real DSH Host and exports from General sett
   const logs = join(scaffold.harnessHome, 'logs', 'host')
   scaffold.ctx.logger('probe').warn('hub call failed: Authorization: Bearer hub-secret-token-value')
   const files = await readdir(logs)
-  expect(files).toEqual(expect.arrayContaining([`dsh-${today()}.log`, `dsh-${today()}.error.log`]))
-  const all = await readFile(join(logs, `dsh-${today()}.log`), 'utf8')
-  expect(all).toMatch(/^--- TP Cowork Host pid \d+ /u)
-  expect(all).toContain('[W] [probe] hub call failed: Authorization: Bearer ****')
-  expect(all).not.toContain('hub-secret-token-value')
+  if (scaffold.ctx.get('diagnostics') !== undefined) {
+    expect(files).toEqual(expect.arrayContaining([`host-${today()}.jsonl`]))
+    const all = await readFile(join(logs, `host-${today()}.jsonl`), 'utf8')
+    expect(all).toContain('hub call failed: Authorization: Bearer [REDACTED]')
+    expect(all).not.toContain('hub-secret-token-value')
+  } else {
+    expect(files).toEqual(expect.arrayContaining([`dsh-${today()}.log`, `dsh-${today()}.error.log`]))
+    const all = await readFile(join(logs, `dsh-${today()}.log`), 'utf8')
+    expect(all).toMatch(/^--- TP Cowork Host pid \d+ /u)
+    expect(all).toContain('[W] [probe] hub call failed: Authorization: Bearer [REDACTED]')
+    expect(all).not.toContain('hub-secret-token-value')
+  }
   // Start-up records logged before the plugin loaded are replayed from Cordis' buffer; host.spec.ts covers that, since
   // this scaffold silences the buffer's default level.
 

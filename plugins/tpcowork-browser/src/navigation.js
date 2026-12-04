@@ -1,5 +1,3 @@
-import { sanitizeBrowserUrl } from './diagnostic-log.js';
-
 /** Only page addresses belong in the browser chrome; bootstrap URLs stay private. */
 export function browserAddress(row) {
   return [row?.pendingUrl, row?.initialUrl, row?.url].find(url => typeof url === 'string' && /^https?:\/\//iu.test(url)) ?? '';
@@ -10,7 +8,7 @@ export function beginBrowserNavigation(row, url) {
 }
 
 /** Track the requested address separately until the main frame commits its document. */
-export function trackBrowserNavigation(row, guest, allowedUrl, publish, onLog) {
+export function trackBrowserNavigation(row, guest, allowedUrl, publish) {
   const update = () => {
     if (guest.isDestroyed()) return;
     const url = guest.getURL();
@@ -39,13 +37,6 @@ export function trackBrowserNavigation(row, guest, allowedUrl, publish, onLog) {
     if (!main || code === -3) return;
     if (allowedUrl(url)) row.pendingUrl = url;
     Object.assign(row, { error: message, loadErrorCode: code, loading: false });
-    onLog?.({
-      level: 'warn',
-      event: 'browser.navigation.did_fail_load',
-      msg: `Browser page failed to load (code=${code}): ${message}`,
-      ...(row.sessionId ? { sessionId: row.sessionId } : {}),
-      data: { tabId: row.id, errorCode: code, url: sanitizeBrowserUrl(url) },
-    });
     publish();
   });
   update();

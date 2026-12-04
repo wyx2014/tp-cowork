@@ -1,38 +1,23 @@
 import type { Context } from '@deepseek-ai/cordis'
 
-export interface SerializedDiagnosticError {
-  readonly name: string
-  readonly message: string
-  readonly code?: string
-  readonly cause?: string
-  readonly stack?: string
-}
-
 interface DiagnosticsLike {
   log?: (entry: Record<string, unknown>) => void
 }
 
-/** Serialize an unknown thrown value into a compact, structured diagnostic error object. */
-export function serializeAutomationError(error: unknown): SerializedDiagnosticError {
+function summarizeError(error: unknown): { name: string; message: string; code?: string; stack?: string } {
   if (error instanceof Error) {
-    const code = 'code' in error && (typeof error.code === 'string' || typeof error.code === 'number')
-      ? String(error.code)
-      : undefined
-    const cause = error.cause !== undefined
-      ? (error.cause instanceof Error ? `${error.cause.name}: ${error.cause.message}` : String(error.cause))
-      : undefined
+    const code = 'code' in error && (typeof error.code === 'string' || typeof error.code === 'number') ? String(error.code) : undefined
     return {
       name: error.name || 'Error',
       message: error.message || String(error),
       ...(code !== undefined ? { code } : {}),
-      ...(cause !== undefined ? { cause: cause.slice(0, 500) } : {}),
-      ...(error.stack ? { stack: error.stack.slice(0, 4000) } : {}),
+      ...(error.stack ? { stack: error.stack.slice(0, 2000) } : {}),
     }
   }
   return { name: 'Error', message: String(error) }
 }
 
-/** Emit a structured automation diagnostic log via `ctx.get('diagnostics')` or structured `ctx.logger`. */
+/** Emit a structured automation diagnostic log via `ctx.get('diagnostics')` or `ctx.logger`. */
 export function emitAutomationLog(
   ctx: Context,
   entry: {
@@ -47,14 +32,14 @@ export function emitAutomationLog(
     error?: unknown
   },
 ): void {
-  const serializedError = entry.error !== undefined ? serializeAutomationError(entry.error) : undefined
+  const errInfo = entry.error !== undefined ? summarizeError(entry.error) : undefined
   const data: Record<string, unknown> = {
     ...(entry.taskId !== undefined ? { taskId: entry.taskId } : {}),
     ...(entry.runId !== undefined ? { runId: entry.runId } : {}),
     ...(entry.data ?? {}),
   }
   const diagnostics = ctx.get('diagnostics' as never) as DiagnosticsLike | undefined
-  if (diagnostics && typeof diagnostics.log === 'function') {
+  if (typeof diagnostics?.log === 'function') {
     try {
       diagnostics.log({
         level: entry.level,
@@ -64,12 +49,10 @@ export function emitAutomationLog(
         ...(entry.sessionId !== undefined ? { sessionId: entry.sessionId } : {}),
         ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
         ...(Object.keys(data).length > 0 ? { data } : {}),
-        ...(serializedError !== undefined ? { error: serializedError } : {}),
+        ...(errInfo !== undefined ? { error: errInfo } : {}),
       })
       return
-    } catch {
-      // Fall through to ctx.logger when host diagnostics throws.
-    }
+    } catch { /* fall through to ctx.logger */ }
   }
   const logger = ctx.logger as unknown as Record<string, ((...args: unknown[]) => void) | undefined>
   const logFn = logger?.[entry.level] ?? logger?.warn ?? logger?.info
@@ -78,8 +61,6 @@ export function emitAutomationLog(
   if (entry.taskId !== undefined) parts.push(`taskId=${entry.taskId}`)
   if (entry.runId !== undefined) parts.push(`runId=${entry.runId}`)
   if (entry.sessionId !== undefined) parts.push(`sessionId=${entry.sessionId}`)
-  if (serializedError !== undefined) {
-    parts.push(`error=${serializedError.name}${serializedError.code ? `(${serializedError.code})` : ''}: ${serializedError.message}`)
-  }
+  if (errInfo !== undefined) parts.push(`error=${errInfo.name}${errInfo.code ? `(${errInfo.code})` : ''}: ${errInfo.message}`)
   logFn.call(ctx.logger, parts.join(' '))
 }

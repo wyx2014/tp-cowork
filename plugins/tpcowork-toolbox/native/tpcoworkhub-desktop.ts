@@ -7,6 +7,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { app, shell, type BrowserWindow } from 'electron'
 import { allowedHubUrl } from '../src/host/tpcoworkhub/hub-url.ts'
 import { JsonlLogSink } from '../../tpcowork-diagnostics/src/log-files.ts'
+import { serializeDiagnosticError } from '../../tpcowork-diagnostics/src/logger.ts'
 import { LOG_LIMITS } from '../../tpcowork-diagnostics/src/paths.ts'
 import { maskSecrets, truncateText } from '../../tpcowork-diagnostics/src/mask-secrets.ts'
 
@@ -42,23 +43,9 @@ export interface DesktopTpcoworkHubOptions {
 function scrubSecretText(raw: string, secrets: readonly string[] = []): string {
   let text = raw
   for (const secret of secrets) {
-    if (secret && secret.length >= 4) text = text.replaceAll(secret, '****')
+    if (secret && secret.length >= 4) text = text.replaceAll(secret, '[REDACTED]')
   }
   return truncateText(maskSecrets(text), 800)
-}
-
-function serializeAuthError(error: unknown, secrets: readonly string[] = []): DesktopAuthLogEntry['error'] {
-  if (error === undefined || error === null) return undefined
-  if (error instanceof Error) {
-    const code = 'code' in error && (typeof error.code === 'string' || typeof error.code === 'number') ? String(error.code) : undefined
-    return {
-      name: error.name || 'Error',
-      message: scrubSecretText(error.message || error.name || 'Unknown error', secrets),
-      ...(code !== undefined ? { code } : {}),
-      ...(error.stack ? { stack: scrubSecretText(error.stack, secrets) } : {}),
-    }
-  }
-  return { message: scrubSecretText(String(error), secrets) }
 }
 
 function createMainAuthLogger(): { log: DesktopAuthLogger; close: () => void } {
@@ -182,7 +169,7 @@ export class DesktopTpcoworkHub {
     extra: { durationMs?: number; data?: Record<string, unknown>; error?: unknown; secrets?: readonly string[] } = {},
   ): void {
     try {
-      const serialized = serializeAuthError(extra.error, extra.secrets)
+      const serialized = serializeDiagnosticError(extra.error, extra.secrets)
       this.authLog({
         level,
         module: 'auth',
@@ -258,14 +245,7 @@ export class DesktopTpcoworkHub {
         || !Number.isFinite(options.timeoutMs) || options.timeoutMs < 1000) throw new AuthenticationError('failed')
       const login = new URL(options.loginUrl)
       if (!allowedHubUrl(login)) throw new AuthenticationError('failed')
-      this.emitLog('info', 'auth.oauth.started', 'Starting system-browser OAuth sign-in flow.', {
-        data: { loginOrigin: login.origin, timeoutMs: options.timeoutMs },
-      })
       const state = await this.browserSession(login, options.timeoutMs, attempt)
-      this.emitLog('info', 'auth.oauth.succeeded', 'System-browser OAuth sign-in completed.', {
-        durationMs: Date.now() - startedAt,
-        data: { loginOrigin: login.origin, ...(state.user?.id ? { userId: state.user.id } : {}) },
-      })
       try { this.focusOwner() }
       catch (error) {
         this.emitLog('warn', 'auth.focus.failed', 'TP Cowork Hub signed in, but the application window could not be focused.', { error })
@@ -273,12 +253,10 @@ export class DesktopTpcoworkHub {
       return this.publish(state)
     } catch (error) {
       const code = attempt.controller.signal.aborted ? 'cancelled' : error instanceof AuthenticationError ? error.code : 'failed'
-      this.emitLog(code === 'cancelled' ? 'info' : 'warn', code === 'timeout' ? 'auth.oauth.timeout' : code === 'cancelled' ? 'auth.oauth.cancelled' : 'auth.oauth.failed',
-        `System-browser OAuth sign-in ended with '${code}'.`, {
-          durationMs: Date.now() - startedAt,
-          data: { code },
-          ...(code !== 'cancelled' ? { error } : {}),
-        })
+      if (code !== 'cancelled') {
+        this.emitLog('warn', code === 'timeout' ? 'auth.oauth.timeout' : 'auth.oauth.failed',
+          `System-browser OAuth sign-in ended with '${code}'.`, { durationMs: Date.now() - startedAt, data: { code }, error })
+      }
       let state: TpcoworkHubAccountState
       try { state = await this.read() }
       catch (readError) {
@@ -374,7 +352,6 @@ export class DesktopTpcoworkHub {
               respond(response, 409, 'expired'); return
             }
             if (payload.action === 'cancel') {
-              this.emitLog('info', 'auth.oauth.callback_cancelled', 'User cancelled OAuth sign-in from the browser page.')
               respond(response, 200, 'cancelled', () => { finish(new AuthenticationError('cancelled')) }); return
             }
             if (payload.action !== 'confirm' || typeof payload.token !== 'string'
@@ -412,26 +389,16 @@ export class DesktopTpcoworkHub {
           const address = server.address()
           if (address === null || typeof address === 'string') { finish(new AuthenticationError('failed')); return }
           callbackHost = `127.0.0.1:${address.port}`
-          this.emitLog('info', 'auth.oauth.listening', `OAuth loopback callback listening on port ${String(address.port)}.`, {
-            data: { port: address.port, loginOrigin: login.origin },
-          })
           const url = new URL(login)
           url.searchParams.set('redirect_uri', `http://${callbackHost}/callback`)
           url.searchParams.set('state', state)
           deadline = setTimeout(() => { finish(new AuthenticationError('timeout')) }, timeoutMs)
-          void this.openBrowser(url.href).then(
-            () => {
-              this.emitLog('info', 'auth.oauth.browser_opened', 'Opened system browser for OAuth authorization.', {
-                data: { loginOrigin: login.origin, port: address.port },
-              })
-            },
-            error => {
-              this.emitLog('error', 'auth.oauth.browser_open_failed', 'Failed to launch system browser for OAuth authorization.', {
-                data: { loginOrigin: login.origin, port: address.port }, error, secrets: [state],
-              })
-              finish(new AuthenticationError('failed'))
-            },
-          )
+          void this.openBrowser(url.href).catch(error => {
+            this.emitLog('error', 'auth.oauth.browser_open_failed', 'Failed to launch system browser for OAuth authorization.', {
+              data: { loginOrigin: login.origin, port: address.port }, error, secrets: [state],
+            })
+            finish(new AuthenticationError('failed'))
+          })
         })
       })
     } finally {

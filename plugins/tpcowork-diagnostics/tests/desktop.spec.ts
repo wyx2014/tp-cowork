@@ -36,10 +36,9 @@ async function setup(answer: number) {
   return { root, diagnostics, listeners, prompts, revealed, errors, release }
 }
 
-it('asks first, then exports schemaVersion 2 archive once for concurrent requests and reveals it', async () => {
+it('asks first, then exports schemaVersion 2 archive (without session) once for concurrent requests and reveals it', async () => {
   const { root, diagnostics, listeners, prompts, revealed, release } = await setup(0)
   listeners.get('child-process-gone')!({}, { type: 'Utility', name: 'network', reason: 'crashed', exitCode: -1073741819 })
-  diagnostics.log({ level: 'warn', module: 'browser', event: 'browser.navigation.failed', msg: 'did-fail-load', data: { errorCode: -105 } })
   const first = diagnostics.request({ action: 'export', locale: 'zh' })
   const second = diagnostics.request({ action: 'export', locale: 'zh' })
   release()
@@ -52,9 +51,10 @@ it('asks first, then exports schemaVersion 2 archive once for concurrent request
   expect(revealed).toEqual([a.path])
   const names = execFileSync('unzip', ['-Z1', a.path], { encoding: 'utf8' }).trim().split('\n').sort()
   expect(names).toEqual(['environment.json', 'logs/host.jsonl', 'logs/main.jsonl', 'manifest.json'])
+  const manifest = JSON.parse(execFileSync('unzip', ['-p', a.path, 'manifest.json'], { encoding: 'utf8' }))
+  expect(manifest.hasSession).toBe(false)
   const mainJsonl = execFileSync('unzip', ['-p', a.path, 'logs/main.jsonl'], { encoding: 'utf8' })
   expect(mainJsonl).toContain('child process gone (type: Utility, name: network, reason: crashed, exitCode: -1073741819 / 0xc0000005)')
-  expect(mainJsonl).toContain('browser.navigation.failed')
   const today = new Date()
   const suffix = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
   const mainLog = await readFile(join(root, 'Logs', `dsh-${suffix}.log`), 'utf8')

@@ -87,20 +87,14 @@ async function authorizedNames(root: URL, apiKey: string, signal: AbortSignal, l
     throw error
   }
   const durationMs = Date.now() - startedAt
-  if (response.status === 404) {
-    await response.body?.cancel()
-    log?.('info', 'mcp.gateway.list_fallback_404', 'Gateway MCP listing returned 404; falling back to legacy Juyuan server names.', { url, httpStatus: 404, durationMs })
-    return [...JUYUAN]
-  }
+  if (response.status === 404) { await response.body?.cancel(); return [...JUYUAN] }
   if (!response.ok) {
     await response.body?.cancel()
     log?.('warn', 'mcp.gateway.list_failed', `Gateway MCP listing failed with HTTP ${String(response.status)}.`, { url, httpStatus: response.status, durationMs })
     throw new Error(`Gateway MCP catalog was unavailable (HTTP ${String(response.status)})`)
   }
   try {
-    const names = myServers.parse(await response.json()).data.filter(row => row.protocol_type === 'streamableHttp').map(row => row.name)
-    log?.('info', 'mcp.gateway.list_succeeded', `Gateway MCP listing returned ${String(names.length)} streamableHttp server(s).`, { url, httpStatus: response.status, durationMs, count: names.length, servers: names })
-    return names
+    return myServers.parse(await response.json()).data.filter(row => row.protocol_type === 'streamableHttp').map(row => row.name)
   } catch (error) {
     log?.('warn', 'mcp.gateway.list_invalid', 'Gateway MCP listing returned invalid JSON or schema.', { url, httpStatus: response.status, durationMs }, error)
     throw error
@@ -121,13 +115,7 @@ async function loadOne(root: URL, name: string, apiKey: string, expiresAt: numbe
     throw error
   }
   const durationMs = Date.now() - startedAt
-  if (response.status === 403 || response.status === 404) {
-    await response.body?.cancel()
-    log?.('info', 'mcp.gateway.server_skipped', `Gateway MCP '${name}' skipped due to HTTP ${String(response.status)}.`, {
-      serverName: name, url, httpStatus: response.status, durationMs, reason: response.status === 403 ? 'forbidden' : 'not_found',
-    })
-    return
-  }
+  if (response.status === 403 || response.status === 404) { await response.body?.cancel(); return }
   if (!response.ok) {
     await response.body?.cancel()
     log?.('warn', 'mcp.gateway.direct_config_failed', `Gateway MCP direct-config failed for '${name}' with HTTP ${String(response.status)}.`, { serverName: name, url, httpStatus: response.status, durationMs })
@@ -140,9 +128,6 @@ async function loadOne(root: URL, name: string, apiKey: string, expiresAt: numbe
     throw new Error('Gateway MCP endpoint was unsupported')
   }
   const query = data.query ?? (data.token && JUYUAN.has(name) ? { token: data.token } : {})
-  log?.('info', 'mcp.gateway.direct_config_loaded', `Loaded gateway MCP '${name}'.`, {
-    serverName: name, url, httpStatus: response.status, durationMs, endpoint: sanitizeUrlForLog(endpointUrl),
-  })
   return { name, endpoint: endpointUrl.toString(), label: data.display_name, query, headers: data.headers ?? {}, expiresAt }
 }
 

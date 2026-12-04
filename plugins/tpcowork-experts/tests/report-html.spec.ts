@@ -245,13 +245,4 @@ describe('deterministic static institutional investment report HTML renderer', (
     expect(doc.body.textContent).toContain('标题')
     expect(doc.body.textContent).toContain('普通段落')
   })
-
-  it('emits structured degradation diagnostics when markdown lacks H1 or H2 sections', () => {
-    const events: Array<{ level: string; event: string; msg: string; data?: Record<string, unknown> }> = []
-    const html = renderInvestmentReportHtml('仅有正文段落，没有标题结构。', {
-      onDiagnostic: entry => { events.push(entry) },
-    })
-    expect(html).toContain('仅有正文段落')
-    expect(events.some(entry => entry.event === 'experts.report_html.degraded')).toBe(true)
-  })
 })

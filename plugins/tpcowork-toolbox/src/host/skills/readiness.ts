@@ -9,44 +9,26 @@ import { z } from 'zod'
 import type { SkillFile } from '../installer/files.ts'
 import { parseSkill } from '../installer/files.ts'
 import { nativeMissing, type NativeOptions } from './native.ts'
-import { emitDiagnosticLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 const exec = promisify(execFile)
 /** Shares Python probes across inventories; an explicit readiness check starts new probes. */
 export class PythonModuleChecks {
   private readonly checks = new Map<string, Promise<string[] | null>>()
   clear(): void { this.checks.clear() }
-  async missing(python: string, modules: string[], ctx?: Context): Promise<string[] | null> {
+  async missing(python: string, modules: string[]): Promise<string[] | null> {
     const names = [...new Set(modules)].sort()
     const key = JSON.stringify([python, names])
     let pending = this.checks.get(key)
     if (!pending) {
-      pending = this.probe(python, names, ctx)
+      pending = this.probe(python, names)
       this.checks.set(key, pending)
     }
     return pending
   }
-  private async probe(python: string, modules: string[], ctx?: Context): Promise<string[] | null> {
-    const startedAt = Date.now()
+  private async probe(python: string, modules: string[]): Promise<string[] | null> {
     try {
       const { stdout } = await exec(python, ['-I', '-c', 'import importlib.util,json,sys; print(json.dumps([m for m in sys.argv[1:] if importlib.util.find_spec(m) is None]))', ...modules], { timeout: 10000, env: scrubbedEnv(), maxBuffer: 4096 })
       return z.array(z.string()).parse(JSON.parse(stdout))
-    } catch (error) {
-      if (ctx) {
-        const err = error as { code?: unknown; stderr?: unknown }
-        emitDiagnosticLog(ctx, {
-          level: 'warn', module: 'skillhub', event: 'skills.python_check.failed',
-          msg: `Python dependency check failed for ${python}.`,
-          durationMs: Date.now() - startedAt,
-          data: {
-            python, modules,
-            ...(err?.code !== undefined ? { exitCode: err.code } : {}),
-            ...(typeof err?.stderr === 'string' && err.stderr.trim() ? { stderrSummary: err.stderr.trim().slice(0, 400) } : {}),
-          },
-          error,
-        })
-      }
-      return null
-    }
+    } catch { return null }
   }
 }
 export const dependencySchema = z.object({
@@ -74,7 +56,7 @@ export async function readiness(ctx: Context, files: readonly SkillFile[], optio
       const tools = ctx.get('tools')
       for (const tool of dependencies.tools) if (!tools?.get(tool, options.scope)) reasons.push({ code: 'missing-tool', message: `当前会话未提供工具：${tool}` })
       if (dependencies.pythonModules.length) {
-        const missing = await pythonChecks.missing(python, dependencies.pythonModules, ctx)
+        const missing = await pythonChecks.missing(python, dependencies.pythonModules)
         if (missing === null) reasons.push({ code: 'python-unavailable', message: 'Python 依赖检测失败，请配置可用的 Python 环境。' })
         else for (const module of missing) reasons.push({ code: 'missing-python-module', message: `缺少 Python 依赖：${module}` })
       }
@@ -87,13 +69,6 @@ export async function readiness(ctx: Context, files: readonly SkillFile[], optio
       const name = parseSkill(entry.bytes).name
       for (const ref of await nativeMissing(ctx, name, native)) reasons.push({ code: 'needs-configuration', message: name === 'call' ? ref : `尚未配置：${ref}` })
     }
-  } catch (error) {
-    emitDiagnosticLog(ctx, {
-      level: 'warn', module: 'skillhub', event: 'skills.readiness.credentials_failed',
-      msg: 'Failed to check native skill credentials during readiness evaluation.',
-      error,
-    })
-    reasons.push({ code: 'credentials-unavailable', message: '无法检查 TP Cowork 凭证服务，请检查配置后重试。' })
-  }
+  } catch { reasons.push({ code: 'credentials-unavailable', message: '无法检查 TP Cowork 凭证服务，请检查配置后重试。' }) }
   return { state: reasons.some(reason => reason.code === 'credentials-unavailable') ? 'error' : reasons.length ? 'blocked' : 'ready', checkedAt: Date.now(), reasons }
 }

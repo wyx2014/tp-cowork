@@ -5,36 +5,18 @@ import { BrowserError, CHANNEL, VERSION, envelope } from './protocol.js';
 export class DesktopTransport {
   pending = new Map();
   closed = false;
-  constructor(carrier = process, timeoutMs = 40000, onLog) {
+  constructor(carrier = process, timeoutMs = 40000) {
     this.carrier = carrier;
     this.timeoutMs = timeoutMs;
-    this.onLog = typeof onLog === 'function' ? onLog : () => {};
     this.receive = value => {
       if (value?.type !== CHANNEL || value.kind !== 'result') return;
-      try { envelope(value); } catch (error) {
-        this.onLog({
-          level: 'error',
-          event: 'browser.ipc.protocol_error',
-          msg: `Desktop browser IPC envelope validation failed: ${error?.message ?? String(error)}`,
-          error,
-        });
-        this.dispose(error);
-        return;
-      }
+      try { envelope(value); } catch (error) { this.dispose(error); return; }
       const pending = this.pending.get(value.id);
       if (!pending) return;
       if (value.error) pending.reject(new BrowserError(value.error.code, value.error.message));
       else pending.resolve(value.value);
     };
-    this.disconnected = () => {
-      this.onLog({
-        level: 'warn',
-        event: 'browser.ipc.disconnected',
-        msg: 'Desktop browser IPC carrier disconnected.',
-        data: { pendingCount: this.pending.size },
-      });
-      this.dispose(new BrowserError('disconnected', 'Desktop browser disconnected. Reopen the desktop before continuing.'));
-    };
+    this.disconnected = () => this.dispose(new BrowserError('disconnected', 'Desktop browser disconnected. Reopen the desktop before continuing.'));
     carrier.on('message', this.receive);
     carrier.on('disconnect', this.disconnected);
   }
@@ -42,7 +24,6 @@ export class DesktopTransport {
     if (this.closed || !this.carrier.connected || !this.carrier.send) throw new BrowserError('desktop_required', 'This browser plugin requires the matching DSH desktop bridge.');
     signal?.throwIfAborted();
     const id = randomUUID();
-    const startedAt = Date.now();
     let timer;
     let abort;
     try {
@@ -54,15 +35,6 @@ export class DesktopTransport {
         };
         signal?.addEventListener('abort', abort, { once: true });
         timer = setTimeout(() => {
-          this.onLog({
-            level: 'warn',
-            event: 'browser.ipc.timeout',
-            msg: `Desktop browser IPC request '${op}' timed out after ${this.timeoutMs}ms.`,
-            requestId: id,
-            ...(typeof payload?.sessionId === 'string' ? { sessionId: payload.sessionId } : {}),
-            durationMs: Date.now() - startedAt,
-            data: { op, method: payload?.command?.method, timeoutMs: this.timeoutMs },
-          });
           this.send({ type: CHANNEL, version: VERSION, kind: 'cancel', id });
           reject(new BrowserError('timeout', 'Browser operation timed out. Inspect the page before repeating an action.'));
         }, this.timeoutMs);
@@ -76,31 +48,8 @@ export class DesktopTransport {
   }
   send(message, reject = () => {}) {
     if (!this.carrier.connected) { reject(new BrowserError('disconnected', 'Desktop browser disconnected')); return; }
-    try {
-      this.carrier.send(message, error => {
-        if (error) {
-          this.onLog({
-            level: 'warn',
-            event: 'browser.ipc.send_failed',
-            msg: `Desktop browser IPC send failed: ${error?.message ?? String(error)}`,
-            requestId: message.id,
-            data: { kind: message.kind, op: message.op },
-            error,
-          });
-          reject(error);
-        }
-      });
-    } catch (error) {
-      this.onLog({
-        level: 'warn',
-        event: 'browser.ipc.send_failed',
-        msg: `Desktop browser IPC send threw: ${error?.message ?? String(error)}`,
-        requestId: message.id,
-        data: { kind: message.kind, op: message.op },
-        error,
-      });
-      reject(error);
-    }
+    try { this.carrier.send(message, error => { if (error) reject(error); }); }
+    catch (error) { reject(error); }
   }
   dispose(error = new BrowserError('disposed', 'Browser plugin disabled')) {
     if (this.closed) return;

@@ -47,7 +47,7 @@ it('explains when this desktop build cannot export', async () => {
   await waitFor(() => expect(screen.getByText(/当前桌面版本不支持导出诊断信息/u)).toBeTruthy())
 })
 
-it('prefers window.dshDesktop.diagnostics.exportToFile when available and logs failures', async () => {
+it('prefers window.dshDesktop.diagnostics.exportToFile with includeSession=false and logs failures', async () => {
   const registered: { options: Record<string, unknown>; component: (props: { t: typeof t }) => React.ReactNode }[] = []
   const ctx = {
     locale: { getSnapshot: () => ({ active: 'zh-CN' }) },
@@ -66,14 +66,12 @@ it('prefers window.dshDesktop.diagnostics.exportToFile when available and logs f
     42,
     { request: legacyRequest },
     { exportToFile, logRendererEvent },
-    () => ({ id: 'sess_settings_1' }),
   )
   render(React.createElement(registered[0]!.component, { t }))
   fireEvent.click(screen.getByRole('button', { name: '导出…' }))
   await waitFor(() => expect(exportToFile).toHaveBeenCalledWith({
     windowHours: 24,
-    sessionId: 'sess_settings_1',
-    includeSession: true,
+    includeSession: false,
   }))
   expect(legacyRequest).not.toHaveBeenCalled()
   expect(logRendererEvent).toHaveBeenCalledWith(expect.objectContaining({

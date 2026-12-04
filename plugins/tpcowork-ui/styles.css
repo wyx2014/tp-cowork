@@ -1658,7 +1658,6 @@ body:has(.tpcowork-help-floating) header:has(> [data-conversation-header-leading
   display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; border-radius: 8px;
   border: 1px solid var(--dsw-alias-border-l3);
 }
-.tpcowork-feedback-logs[data-disabled="true"] { opacity: 0.65; }
 .tpcowork-feedback-logs > button { flex: none; }
 .tpcowork-feedback-logs > span { display: grid; gap: 3px; }
 .tpcowork-feedback-logs small, .tpcowork-feedback-progress { color: var(--dsw-alias-label-secondary); }

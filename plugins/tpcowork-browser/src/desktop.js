@@ -14,7 +14,6 @@ import { createDesktopDiagnostics } from '../../tpcowork-diagnostics/src/desktop
 // dsh-pet hosts transparent desktop pet windows inside the main process so intranet installs need no second Electron binary.
 import { createDesktopPetHost } from '../../dsh-pet/src/desktop/host.ts';
 import { beginBrowserNavigation, trackBrowserNavigation } from './navigation.js';
-import { sanitizeBrowserUrl, serializeBrowserError } from './diagnostic-log.js';
 
 const SCOPE = 'dsh-desktop';
 const BROWSER = 'tpcowork-dsh-iab';
@@ -43,8 +42,7 @@ export function createDesktopBrowser(options) {
     { window: options.window },
   );
   let browser;
-  const log = entry => diagnostics.log({ module: 'browser', ...entry });
-  const live = () => browser ??= new DesktopBrowser({ ...options, log });
+  const live = () => browser ??= new DesktopBrowser(options);
   return {
     willAttach: (...args) => live().willAttach(...args),
     didAttach: (...args) => live().didAttach(...args),
@@ -78,15 +76,9 @@ class DesktopBrowser {
   config = resolveConfig();
   constructor(options) {
     this.options = options;
-    this.log = typeof options.log === 'function' ? options.log : () => {};
     this.directory = join(options.userData, 'tpcowork-browser');
     this.browserSession = session.fromPartition(PARTITION);
-    this.recovery = new BrowserTabRecoveryStore(join(this.directory, 'tabs.json'), {
-      onWarning: message => {
-        this.log({ level: 'warn', event: 'browser.recovery.warning', msg: String(message) });
-        console.warn('[tpcowork-browser]', message);
-      },
-    });
+    this.recovery = new BrowserTabRecoveryStore(join(this.directory, 'tabs.json'), { onWarning: message => console.warn('[tpcowork-browser]', message) });
     this.data = new BrowserData(this.browserSession, this.directory, () => this.publish(), () => this.config.permissionTimeoutMs);
     // Tests point the reader at fixture folders instead of the person's own browsers.
     this.bookmarks = new BookmarkStore(this.directory, () => this.publish(), options.bookmarkDirs);
@@ -214,74 +206,18 @@ class DesktopBrowser {
       if (!this.enabled || !row || row.guest || owner !== this.window().webContents) { guest.close(); return; }
       row.guest = guest;
       const attached = this.manager.attachGuest(row.id, guest.id, { active: true, windowId: this.window().id, workspaceKey: SCOPE, sessionId: row.sessionId, ...(row.residencyGeneration === undefined ? {} : { residencyGeneration: row.residencyGeneration }) });
-      if (!attached.ok) {
-        row.error = attached.reason;
-        this.log({
-          level: 'warn',
-          event: 'browser.guest.attach_failed',
-          msg: `Browser guest attach rejected: ${attached.reason}`,
-          sessionId: row.sessionId,
-          data: { tabId: row.id, guestId: guest.id, reason: attached.reason },
-        });
-        guest.close();
-        this.publish();
-        return;
-      }
+      if (!attached.ok) { row.error = attached.reason; guest.close(); this.publish(); return; }
       row.ready = true; row.error = undefined;
-      trackBrowserNavigation(row, guest, url => this.allowedUrl(url), () => this.publish(), entry => this.log(entry));
+      trackBrowserNavigation(row, guest, url => this.allowedUrl(url), () => this.publish());
       // A new document has not announced its favicon yet; the previous site's icon must not linger.
       guest.on('did-navigate', () => { if (row.favicon) { row.favicon = undefined; this.publish(); } });
       guest.on('page-favicon-updated', (_event, favicons) => { const favicon = faviconUrl(favicons); if (favicon !== row.favicon) { row.favicon = favicon; this.publish(); } });
-      guest.on('render-process-gone', (_event, details) => {
-        row.ready = false; row.loading = false; row.error = 'Page process exited. Restoring the tab.';
-        this.log({
-          level: 'error',
-          event: 'browser.guest.render_process_gone',
-          msg: `Browser guest render process gone (reason=${details?.reason ?? 'unknown'}, exitCode=${details?.exitCode ?? 'unknown'})`,
-          sessionId: row.sessionId,
-          data: {
-            tabId: row.id,
-            reason: details?.reason,
-            exitCode: details?.exitCode,
-            url: sanitizeBrowserUrl(row.url ?? row.pendingUrl ?? ''),
-          },
-        });
-        this.publish();
-        if (!guest.isDestroyed()) guest.close({ waitForBeforeUnload: false });
-      });
+      guest.on('render-process-gone', () => { row.ready = false; row.loading = false; row.error = 'Page process exited. Restoring the tab.'; this.publish(); if (!guest.isDestroyed()) guest.close({ waitForBeforeUnload: false }); });
       guest.once('destroyed', () => { if (row.guest === guest) { delete row.guest; row.ready = false; row.loading = false; row.attaching = false; this.publish(); } });
-      if (row.initialUrl) {
-        const url = row.initialUrl; delete row.initialUrl;
-        void guest.loadURL(url).catch(error => {
-          if (error.code !== 'ERR_ABORTED') {
-            this.log({
-              level: 'warn',
-              event: 'browser.guest.load_url_failed',
-              msg: `Browser guest loadURL failed: ${error?.message ?? String(error)}`,
-              sessionId: row.sessionId,
-              data: { tabId: row.id, url: sanitizeBrowserUrl(url) },
-              error: serializeBrowserError(error),
-            });
-            if (!row.error) { row.error = error.message; row.loading = false; this.publish(); }
-          }
-        });
-      }
+      if (row.initialUrl) { const url = row.initialUrl; delete row.initialUrl; void guest.loadURL(url).catch(error => { if (error.code !== 'ERR_ABORTED' && !row.error) { row.error = error.message; row.loading = false; this.publish(); } }); }
     });
     guest.setWindowOpenHandler(({ url }) => {
-      if (row && this.allowedUrl(url)) {
-        void this.humanOpen(row.sessionId, url).catch(error => {
-          this.log({
-            level: 'warn',
-            event: 'browser.guest.window_open_failed',
-            msg: `Failed to open popup URL in browser tab: ${error?.message ?? String(error)}`,
-            sessionId: row.sessionId,
-            data: { tabId: row.id, url: sanitizeBrowserUrl(url) },
-            error: serializeBrowserError(error),
-          });
-          row.error = error.message;
-          this.publish();
-        });
-      }
+      if (row && this.allowedUrl(url)) void this.humanOpen(row.sessionId, url).catch(error => { row.error = error.message; this.publish(); });
       return { action: 'deny' };
     });
     guest.on('will-frame-navigate', event => { if (event.isMainFrame && !this.allowedUrl(event.url)) event.preventDefault(); });
@@ -372,20 +308,7 @@ class DesktopBrowser {
       else if (message.op === 'bookmarks') result = { sources: this.bookmarks.sources };
       else throw new BrowserError('invalid_operation', 'Unknown browser bridge operation');
       reply({ type: CHANNEL, version: VERSION, kind: 'result', id: message.id, value: result });
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        this.log({
-          level: 'warn',
-          event: 'browser.ipc.request_failed',
-          msg: `Desktop browser bridge request '${message.op}' failed: ${error?.message ?? String(error)}`,
-          requestId: message.id,
-          ...(typeof message.payload?.sessionId === 'string' ? { sessionId: message.payload.sessionId } : {}),
-          data: { op: message.op, method: message.payload?.command?.method, code: error?.code },
-          error: serializeBrowserError(error),
-        });
-      }
-      reply({ type: CHANNEL, version: VERSION, kind: 'result', id: message.id, error: failure(error) });
-    }
+    } catch (error) { reply({ type: CHANNEL, version: VERSION, kind: 'result', id: message.id, error: failure(error) }); }
     finally { this.running.delete(message.id); }
   }
   async request(op, payload = {}) {

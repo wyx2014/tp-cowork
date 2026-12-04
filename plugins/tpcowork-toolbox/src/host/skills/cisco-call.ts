@@ -2,17 +2,9 @@
 import { z } from 'zod'
 import { SkillError } from '../installer/errors.ts'
 import { ciscoEndpointUrl, readBundledCiscoDeployment, type CiscoDeployment, type CiscoEndpoints } from './cisco-deployment.ts'
-import { sanitizeUrlForLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 
 export type { CiscoDeployment, CiscoEndpoints }
 export interface CiscoContact { number?: string | undefined; name?: string | undefined }
-export type CiscoLogCallback = (
-  level: 'debug' | 'info' | 'warn' | 'error',
-  event: string,
-  msg: string,
-  data?: Record<string, unknown>,
-  error?: unknown,
-) => void
 
 const extension = /^1121\d{4}$/
 const protocol = '2024-11-05'
@@ -86,13 +78,9 @@ async function readReply(response: Response): Promise<unknown> {
   }
 }
 
-async function callMcp(url: URL, name: '用户查询' | '打电话', args: Record<string, string>, bearer: string, signal: AbortSignal, log?: CiscoLogCallback): Promise<unknown> {
+async function callMcp(url: URL, name: '用户查询' | '打电话', args: Record<string, string>, bearer: string, signal: AbortSignal): Promise<unknown> {
   const dialing = name === '打电话'
-  const endpoint = sanitizeUrlForLog(url)
-  const startedAt = Date.now()
   let dialSent = false
-  let lastHttpStatus: number | undefined
-  let stage = 'initialize'
   const post = async (message: object, session?: string): Promise<Response> => {
     const response = await fetch(url, {
       method: 'POST', redirect: 'error', signal, body: JSON.stringify({ jsonrpc: '2.0', ...message }),
@@ -102,11 +90,10 @@ async function callMcp(url: URL, name: '用户查询' | '打电话', args: Recor
         ...(session ? { 'Mcp-Session-Id': session } : {}),
       },
     })
-    lastHttpStatus = response.status
     if (response.ok) return response
     await response.body?.cancel()
     if (response.status === 401 || response.status === 403) throw new SkillError('skills/cisco-auth-rejected')
-    throw new Error(`Cisco MCP HTTP response rejected (HTTP ${String(response.status)})`)
+    throw new Error('Cisco MCP HTTP response rejected')
   }
   try {
     const initialized = await post({ id: 1, method: 'initialize', params: {
@@ -115,11 +102,9 @@ async function callMcp(url: URL, name: '用户查询' | '打电话', args: Recor
     const session = initialized.headers.get('mcp-session-id')
     await initialized.body?.cancel()
     if (!session) throw new Error('Cisco MCP session missing')
-    stage = 'notifications/initialized'
     const notification = await post({ method: 'notifications/initialized' }, session)
     await notification.body?.cancel()
     signal.throwIfAborted()
-    stage = 'tools/call'
     dialSent = dialing
     // This proxy also passes the Bearer value to the downstream tool in its arguments.
     const response = await post({ id: 3, method: 'tools/call', params: { name, arguments: { ...args, token: bearer } } }, session)
@@ -129,16 +114,6 @@ async function callMcp(url: URL, name: '用户查询' | '打电话', args: Recor
     if (payload === undefined) throw new Error('Cisco MCP result is invalid')
     return payload
   } catch (error) {
-    if (!signal.aborted) {
-      log?.('warn', 'skills.cisco.mcp_failed', `Cisco MCP '${name}' failed at stage '${stage}'.`, {
-        operation: dialing ? 'dial' : 'lookup',
-        stage,
-        endpoint,
-        dialSent,
-        ...(lastHttpStatus !== undefined ? { httpStatus: lastHttpStatus } : {}),
-        durationMs: Date.now() - startedAt,
-      }, error)
-    }
     if (error instanceof SkillError) throw error
     if (dialSent) throw new SkillError('skills/cisco-dial-uncertain')
     signal.throwIfAborted()
@@ -147,20 +122,17 @@ async function callMcp(url: URL, name: '用户查询' | '打电话', args: Recor
 }
 
 /** Send one explicit dial request using the current Host account grant. */
-export async function dialCisco(endpoints: CiscoEndpoints, target: CiscoContact, token: string, signal: AbortSignal, log?: CiscoLogCallback): Promise<string> {
+export async function dialCisco(endpoints: CiscoEndpoints, target: CiscoContact, token: string, signal: AbortSignal): Promise<string> {
   const number = target.number?.trim()
   const contact = number || target.name?.trim() || ''
   const bearer = `Bearer ${token}`
   let phone = contact
   if (!extension.test(contact)) {
     if (!contact || number || /^[+\d][\d()\s.-]*$/u.test(contact)) throw new SkillError('skills/cisco-invalid-extension')
-    const raw = await callMcp(endpoints.query, '用户查询', contact.includes('@') ? { email: contact } : { name: contact }, bearer, signal, log)
+    const raw = await callMcp(endpoints.query, '用户查询', contact.includes('@') ? { email: contact } : { name: contact }, bearer, signal)
     const code = resultCode.safeParse(raw)
     if (code.success && (code.data.code === 401 || code.data.code === 403)) throw new SkillError('skills/cisco-auth-rejected')
-    if (code.success && code.data.code !== 200) {
-      log?.('warn', 'skills.cisco.lookup_rejected', `Cisco directory lookup returned code ${String(code.data.code)}.`, { responseCode: code.data.code })
-      throw new SkillError('skills/cisco-lookup-failed')
-    }
+    if (code.success && code.data.code !== 200) throw new SkillError('skills/cisco-lookup-failed')
     const parsed = directoryResult.safeParse(raw)
     if (!parsed.success) throw new SkillError('skills/cisco-lookup-failed')
     const rows = parsed.data.data ?? []
@@ -169,16 +141,10 @@ export async function dialCisco(endpoints: CiscoEndpoints, target: CiscoContact,
     if (!extension.test(phone)) throw new SkillError('skills/cisco-contact-not-found')
   }
   signal.throwIfAborted()
-  const result = resultCode.safeParse(await callMcp(endpoints.dial, '打电话', { vc_ip_phone: phone }, bearer, signal, log))
+  const result = resultCode.safeParse(await callMcp(endpoints.dial, '打电话', { vc_ip_phone: phone }, bearer, signal))
   if (!result.success) throw new SkillError('skills/cisco-dial-uncertain')
   if (result.data.code === 401 || result.data.code === 403) throw new SkillError('skills/cisco-auth-rejected')
-  if (result.data.code >= 500) {
-    log?.('warn', 'skills.cisco.dial_uncertain', `Cisco dial returned server error code ${String(result.data.code)}.`, { responseCode: result.data.code })
-    throw new SkillError('skills/cisco-dial-uncertain')
-  }
-  if (result.data.code !== 200) {
-    log?.('warn', 'skills.cisco.dial_rejected', `Cisco dial rejected with code ${String(result.data.code)}.`, { responseCode: result.data.code })
-    throw new SkillError('skills/cisco-dial-rejected')
-  }
+  if (result.data.code >= 500) throw new SkillError('skills/cisco-dial-uncertain')
+  if (result.data.code !== 200) throw new SkillError('skills/cisco-dial-rejected')
   return `已向分机 ${phone} 发送 Cisco 拨号指令，请留意话机振铃。是否接通以话机状态为准。`
 }

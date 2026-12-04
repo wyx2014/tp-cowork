@@ -1,7 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { InitializationIssue, ToolboxInitialization } from './contracts/index.ts'
 import { SkillError } from './host/installer/errors.ts'
-import { emitDiagnosticLog } from '../../tpcowork-diagnostics/src/logger.ts'
 
 /** Keep OS failure codes useful without returning paths, error messages or secret values. */
 export function initializationCode(error: unknown): string {
@@ -35,22 +34,9 @@ export class DefaultInitialization {
     this.pending = Promise.resolve().then(async () => {
       try {
         const issues = await this.work(this.lifetime.signal)
-        if (issues.length) {
-          emitDiagnosticLog(this.ctx, {
-            level: 'warn', module: 'boot', event: 'toolbox.initialization.issues',
-            msg: `Toolbox default initialization finished with ${String(issues.length)} issue(s).`,
-            data: { issues },
-          })
-        }
         this.publish({ state: issues.length ? 'failed' : 'ready', issues })
       } catch (error) {
-        const code = initializationCode(error)
-        emitDiagnosticLog(this.ctx, {
-          level: 'error', module: 'boot', event: 'toolbox.initialization.failed',
-          msg: `Toolbox default initialization failed (${code}).`,
-          data: { code }, error,
-        })
-        this.publish({ state: 'failed', issues: [{ kind: 'settings', resourceId: 'defaults', code }] })
+        this.publish({ state: 'failed', issues: [{ kind: 'settings', resourceId: 'defaults', code: initializationCode(error) }] })
       }
     }).finally(() => { this.pending = undefined })
     return this.pending

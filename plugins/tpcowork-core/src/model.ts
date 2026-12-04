@@ -11,7 +11,7 @@ import { resolveProfiles } from '../../../../deepseek-harness/packages/llm/llm-p
 import { authContextFrom, credentialStoreFrom } from '../../../../deepseek-harness/packages/llm/llm-pi-ai/src/auth.ts'
 import { discoverModels } from '../../../../deepseek-harness/packages/llm/llm-pi-ai/src/discovery.ts'
 import { chatModels, replacementModel, syncedModels, type ModelEntry } from './model-sync.ts'
-import { emitCoreLog, safeModelOrigin } from './diagnostic-log.ts'
+import { emitDiagnosticLog, sanitizeUrlForLog } from '../../tpcowork-diagnostics/src/logger.ts'
 
 /** Ask the model server for its models once per launch, as nanobot-gui does; a failed ask keeps the built-in list. */
 const SYNC_TIMEOUT_MS = 15_000
@@ -117,11 +117,6 @@ export function apply(ctx: Context, config: ModelConfig): void {
       served.set(provider, models)
       servedRevision++
       republish()
-      emitCoreLog(ctx, {
-        level: 'info', module: 'model-config', event: 'model_config.sync_route.succeeded',
-        msg: `Synced ${String(models.length)} models for provider '${provider}'.`,
-        data: { provider, baseOrigin: safeModelOrigin(profile.baseURL), modelCount: models.length },
-      })
     }
     const defaults = defaultModel()
     const selection = defaults?.currentSelection()
@@ -153,11 +148,11 @@ export function apply(ctx: Context, config: ModelConfig): void {
           await syncRoute(provider, profile, AbortSignal.any([lifetime.signal, AbortSignal.timeout(SYNC_TIMEOUT_MS)]))
         } catch (error) {
           if (!lifetime.signal.aborted) {
-            emitCoreLog(ctx, {
+            emitDiagnosticLog(ctx, {
               level: 'warn', module: 'model-config', event: 'model_config.sync_route.failed',
               msg: `Static model route sync failed for provider '${provider}'; keeping built-in model list.`,
               durationMs: Date.now() - startedAt,
-              data: { provider, baseOrigin: safeModelOrigin(profile.baseURL) },
+              data: { provider, baseOrigin: sanitizeUrlForLog(profile.baseURL) },
               error,
             })
           }

@@ -8,18 +8,15 @@ import type {} from '../../../../tpcowork-core/src/gateway-contract.ts'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { randomUUID, webcrypto } from 'node:crypto'
 import { openAsBlob } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { homedir, release } from 'node:os'
 import { join } from 'node:path'
 import { z as zod } from 'zod'
 import {
   collectDiagnosticsBundle,
-  COMPACT_DIAGNOSTIC_BUNDLE_BYTES,
-  LEGACY_FEEDBACK_ARCHIVE_BYTES,
-  MAX_DIAGNOSTIC_EVIDENCE_BYTES,
+  MAX_DIAGNOSTIC_BUNDLE_BYTES,
 } from '../../../../tpcowork-diagnostics/src/archive.ts'
 import type { CollectBundleOptions, CollectedDiagnosticsBundle, DiagnosticsService } from '../../../../tpcowork-diagnostics/src/contract.ts'
-import { emitDiagnosticLog, serializeDiagnosticError } from '../../../../tpcowork-diagnostics/src/logger.ts'
+import { emitDiagnosticLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 import { maskSecrets, truncateText } from '../../../../tpcowork-diagnostics/src/mask-secrets.ts'
 import type {} from '../../host.ts'
 import type { InstallSource, TpcoworkHubApi, TpcoworkHubFile, TpcoworkHubLoginChannel, TpcoworkHubSkill } from '../../contracts/index.ts'
@@ -79,7 +76,8 @@ const VERIFY_INTERVAL_MS = 5 * 60_000
 const VERIFY_TIMEOUT_MS = 5_000
 const MODEL_REFRESH_MS = 5 * 60_000
 const FALLBACK_CHECK_MS = 30_000
-const FEEDBACK_UPLOAD_TIMEOUT_MS = 120_000
+const FEEDBACK_COLLECT_TIMEOUT_MS = 15_000
+const FEEDBACK_UPLOAD_TIMEOUT_MS = 45_000
 const MAX_FEEDBACK_LOG_ERROR_CHARS = 500
 const FILE_DOWNLOAD_CONCURRENCY = 6
 const DEFAULT_DOWNLOAD_RETRY_DELAYS_MS = [300, 1000] as const
@@ -423,7 +421,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
                     msg,
                     ...(typeof data?.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
                     ...(data !== undefined ? { data } : {}),
-                    ...(error !== undefined ? { error: serializeDiagnosticError(error) } : {}),
+                    ...(error !== undefined ? { error } : {}),
                   })
                 },
               }) : []
@@ -442,7 +440,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
                   ...(connection ? { baseOrigin: safeOrigin(connection.baseURL) } : {}),
                   ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
                 },
-                error: serializeDiagnosticError(error),
+                error,
               })
             }
           } finally {
@@ -466,7 +464,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
                 ...(httpStatus !== undefined ? { httpStatus } : {}),
                 reason: sanitizeErrorCause(error),
               },
-              error: serializeDiagnosticError(error),
+              error,
             })
             return
           }
@@ -489,7 +487,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               expired,
               reason: sanitizeErrorCause(error),
             },
-            error: serializeDiagnosticError(error),
+            error,
           })
         }).finally(() => {
           if (inFlight?.controller === loading) inFlight = undefined
@@ -551,7 +549,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               ...(httpStatus !== undefined ? { httpStatus } : {}),
               reason: sanitizeErrorCause(error),
             },
-            error: serializeDiagnosticError(error),
+            error,
           })
         }).finally(() => { if (checkController === checking) checkController = undefined })
       }
@@ -601,7 +599,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               msg,
               ...(typeof data?.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
               ...(data !== undefined ? { data } : {}),
-              ...(error !== undefined ? { error: serializeDiagnosticError(error) } : {}),
+              ...(error !== undefined ? { error } : {}),
             })
           },
         }).then((relay) => {
@@ -622,7 +620,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             module: 'skillhub',
             event: 'relay.start_failed',
             msg: `tpcowork skill API relay did not start: ${sanitizeErrorCause(error)}`,
-            error: serializeDiagnosticError(error),
+            error,
           })
         })
         return () => { closed = true; unregister?.(); void stop?.() }
@@ -721,7 +719,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           module: 'auth',
           event: 'auth.credentials.read_failed',
           msg: 'Failed to read stored TP Cowork Hub session credentials',
-          error: serializeDiagnosticError(error),
+          error,
         })
       }
       throw new TpcoworkHubError('credentials-unavailable')
@@ -738,17 +736,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   }
   /** Host-only action. The stored account grant never leaves the request path. */
   dialCisco(endpoints: CiscoEndpoints, contact: CiscoContact, signal: AbortSignal): Promise<string> {
-    return this.run(signal, async active => dialCisco(endpoints, contact, await this.token(), active, (level, event, msg, data, error) => {
-      emitDiagnosticLog(this.ctx, {
-        level,
-        module: 'skillhub',
-        event,
-        msg,
-        ...(typeof data?.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
-        ...(data !== undefined ? { data } : {}),
-        ...(error !== undefined ? { error: serializeDiagnosticError(error) } : {}),
-      })
-    }))
+    return this.run(signal, async active => dialCisco(endpoints, contact, await this.token(), active))
   }
   /**
    * Ask the Hub whether a same-day desktop grant is still valid upstream. Otherwise a restored account would
@@ -783,7 +771,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             ...(errCode !== undefined ? { errCode } : {}),
             ...(httpStatus !== undefined ? { httpStatus } : {}),
           },
-          error: serializeDiagnosticError(error),
+          error,
         })
       }).finally(() => { this.verifying.delete(key) })
       this.verifying.set(key, pending)
@@ -811,7 +799,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           module: 'auth',
           event: 'auth.account.failed',
           msg: 'Failed to read TP Cowork Hub account state',
-          error: serializeDiagnosticError(error),
+          error,
         })
       }
       throw new TpcoworkHubError('credentials-unavailable')
@@ -866,24 +854,58 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
               ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
             },
-            error: serializeDiagnosticError(error),
+            error,
           })
         }
         throw error
       }
     })
   }
-  private async collectLocalDiagnosticsBundle(options: CollectBundleOptions): Promise<CollectedDiagnosticsBundle> {
-    const diagnostics = this.ctx.get('diagnostics' as never) as DiagnosticsService | undefined
-    if (diagnostics && typeof diagnostics.collectBundle === 'function') {
-      return await diagnostics.collectBundle(options)
+  private maskForLog(text: string): string {
+    const diagnostics = this.ctx.get('diagnostics' as never) as Partial<DiagnosticsService> | undefined
+    return typeof diagnostics?.maskSecrets === 'function' ? diagnostics.maskSecrets(text) : maskSecrets(text)
+  }
+  private async collectLocalDiagnosticsBundle(options: CollectBundleOptions, signal: AbortSignal): Promise<CollectedDiagnosticsBundle> {
+    const diagnostics = this.ctx.get('diagnostics' as never) as Partial<DiagnosticsService> | undefined
+    const collect = (): Promise<CollectedDiagnosticsBundle> => {
+      if (diagnostics && typeof diagnostics.collectBundle === 'function') {
+        return diagnostics.collectBundle(options)
+      }
+      const desktopLogsDir = process.env.DSH_DESKTOP_LOGS_DIR?.trim()
+      return collectDiagnosticsBundle({
+        dshHomeDir: this.resolveDshHome(),
+        ...(desktopLogsDir ? { mainLogsDir: desktopLogsDir } : {}),
+        ...(this.clientMetadata.appVersion ? { appVersion: this.clientMetadata.appVersion } : {}),
+        ...(typeof diagnostics?.maskSecrets === 'function' ? { maskFn: text => diagnostics.maskSecrets!(text) } : {}),
+        ...options,
+      })
     }
-    const desktopLogsDir = process.env.DSH_DESKTOP_LOGS_DIR?.trim()
-    return await collectDiagnosticsBundle({
-      dshHomeDir: this.resolveDshHome(),
-      ...(desktopLogsDir ? { mainLogsDir: desktopLogsDir } : {}),
-      ...(this.clientMetadata.appVersion ? { appVersion: this.clientMetadata.appVersion } : {}),
-      ...options,
+    const timeout = AbortSignal.timeout(FEEDBACK_COLLECT_TIMEOUT_MS)
+    const active = AbortSignal.any([signal, timeout])
+    active.throwIfAborted()
+    let settled = false
+    const work = collect()
+    return await new Promise<CollectedDiagnosticsBundle>((resolvePromise, rejectPromise) => {
+      const onAbort = () => {
+        if (settled) return
+        settled = true
+        rejectPromise(signal.aborted ? new TpcoworkHubError('cancelled') : new TpcoworkHubError('timeout'))
+      }
+      active.addEventListener('abort', onAbort, { once: true })
+      work.then(
+        bundle => {
+          active.removeEventListener('abort', onAbort)
+          if (settled) { void bundle.dispose().catch(() => undefined); return }
+          settled = true
+          resolvePromise(bundle)
+        },
+        err => {
+          active.removeEventListener('abort', onAbort)
+          if (settled) return
+          settled = true
+          rejectPromise(err)
+        },
+      )
     })
   }
   attachFeedbackIssue(request: Parameters<TpcoworkHubApi['attachFeedbackIssue']>[0], signal?: AbortSignal): Promise<string> {
@@ -901,123 +923,58 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       let bundle: CollectedDiagnosticsBundle | undefined
       let logStatus: 'uploaded' | 'failed' | 'not_requested' = 'not_requested'
       let logError: string | undefined
-      let legacyZipBytes: Buffer | undefined
-      let activeProfile: 'full' | 'compact' = 'full'
-
-      const buildUploadForm = async (
-        zipSource: { zipPath?: string; bytes?: Buffer } | undefined,
-        status: 'uploaded' | 'failed' | 'not_requested',
-        errorDetail?: string,
-      ): Promise<FormData> => {
-        const form = new FormData()
-        form.set('includeLogs', String(includeLogs))
-        form.set('includeSession', String(includeSession))
-        form.set('logStatus', status)
-        if (errorDetail) form.set('logError', truncateText(maskSecrets(errorDetail), MAX_FEEDBACK_LOG_ERROR_CHARS))
-        if (zipSource?.zipPath) {
-          const blob = await openAsBlob(zipSource.zipPath, { type: 'application/zip' })
-          form.set('logArchive', blob, 'diagnostics-bundle.zip')
-        } else if (zipSource?.bytes) {
-          form.set('logArchive', new Blob([Uint8Array.from(zipSource.bytes)], { type: 'application/zip' }), 'diagnostics-bundle.zip')
-        }
-        for (let i = 0; i < input.images.length; i++) {
-          const { blob, filename } = decodeDataUrlImage(input.images[i]!, i)
-          form.append('images', blob, filename)
-        }
-        return form
-      }
-
-      const sendMultipart = async (
-        zipSource: { zipPath?: string; bytes?: Buffer } | undefined,
-        status: 'uploaded' | 'failed' | 'not_requested',
-        errorDetail?: string,
-      ): Promise<string> => {
-        const form = await buildUploadForm(zipSource, status, errorDetail)
-        const raw = await this.request(
-          `/tpcoworkapi/feedback/issues/${input.id}/attachments/upload`,
-          { method: 'POST', body: form },
-          active,
-          token,
-          true,
-          endpoint,
-          { timeoutMs: uploadTimeoutMs },
-        )
-        return decode(feedbackUploadReceiptSchema, raw)
-      }
-
-      const sendLegacyPut = async (): Promise<string> => {
-        let legacyArchive: string | undefined
-        if (input.logArchive !== undefined) {
-          if (Buffer.from(input.logArchive, 'base64').byteLength <= LEGACY_FEEDBACK_ARCHIVE_BYTES) {
-            legacyArchive = input.logArchive
-          }
-        } else if (shouldCollect) {
-          try {
-            if (!bundle || bundle.sizeBytes > LEGACY_FEEDBACK_ARCHIVE_BYTES) {
-              await bundle?.dispose().catch(() => undefined)
-              bundle = undefined
-              bundle = await this.collectLocalDiagnosticsBundle({
-                windowHours: includeLogs ? 24 : 0,
-                maxCompressedBytes: LEGACY_FEEDBACK_ARCHIVE_BYTES,
-                ...(includeSession && input.sessionId ? { sessionId: input.sessionId } : {}),
-                includeSession,
-                includeCrashes: includeLogs,
-                profile: 'compact',
-              })
-            }
-            if (bundle.sizeBytes <= LEGACY_FEEDBACK_ARCHIVE_BYTES) {
-              const b64 = (await readFile(bundle.zipPath)).toString('base64')
-              const imagesSize = input.images.reduce((sum, img) => sum + img.length, 0)
-              if (b64.length <= 1_400_000 && imagesSize + b64.length <= 12_000_000) {
-                legacyArchive = b64
-              }
-            }
-          } catch (collectError) {
-            emitDiagnosticLog(this.ctx, {
-              level: 'warn',
-              module: 'feedback',
-              event: 'feedback.attachments.legacy_compact_failed',
-              msg: 'Failed to prepare compact ZIP for legacy feedback attachments endpoint; uploading images only',
-              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-              data: { issueId: input.id },
-              error: serializeDiagnosticError(collectError),
-            })
-          }
-        }
-        const legacyBody = {
-          images: input.images,
-          ...(legacyArchive !== undefined ? { logArchive: legacyArchive } : {}),
-        }
-        return decode(feedbackReceiptSchema, await this.request(
-          '/tpcoworkapi/feedback/issues/' + input.id + '/attachments',
-          { method: 'PUT', body: JSON.stringify(legacyBody) },
-          active,
-          token,
-          true,
-          endpoint,
-          { timeoutMs: uploadTimeoutMs },
-        ))
-      }
+      let inlineZipBytes: Buffer | undefined
 
       try {
         if (input.logArchive !== undefined) {
-          legacyZipBytes = Buffer.from(input.logArchive, 'base64')
+          inlineZipBytes = Buffer.from(input.logArchive, 'base64')
+          if (inlineZipBytes.byteLength > MAX_DIAGNOSTIC_BUNDLE_BYTES) {
+            const err = new TpcoworkHubError('payload-too-large')
+            emitDiagnosticLog(this.ctx, {
+              level: 'error',
+              module: 'feedback',
+              event: 'feedback.bundle.too_large',
+              msg: `Inline diagnostic archive (${String(inlineZipBytes.byteLength)} bytes) exceeds 10 MiB limit`,
+              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+              data: { issueId: input.id, sizeBytes: inlineZipBytes.byteLength, maxBytes: MAX_DIAGNOSTIC_BUNDLE_BYTES },
+              error: err,
+            })
+            throw err
+          }
           logStatus = 'uploaded'
         } else if (shouldCollect) {
           try {
             bundle = await this.collectLocalDiagnosticsBundle({
               windowHours: includeLogs ? 24 : 0,
-              maxCompressedBytes: MAX_DIAGNOSTIC_EVIDENCE_BYTES,
+              maxCompressedBytes: MAX_DIAGNOSTIC_BUNDLE_BYTES,
               ...(includeSession && input.sessionId ? { sessionId: input.sessionId } : {}),
               includeSession,
               includeCrashes: includeLogs,
-              profile: 'full',
-            })
+            }, active)
+            if (bundle.sizeBytes > MAX_DIAGNOSTIC_BUNDLE_BYTES) {
+              const sizeBytes = bundle.sizeBytes
+              await bundle.dispose().catch(() => undefined)
+              bundle = undefined
+              const err = new TpcoworkHubError('payload-too-large')
+              emitDiagnosticLog(this.ctx, {
+                level: 'error',
+                module: 'feedback',
+                event: 'feedback.bundle.too_large',
+                msg: `Collected diagnostic bundle (${String(sizeBytes)} bytes) exceeds 10 MiB limit`,
+                ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                data: { issueId: input.id, sizeBytes, maxBytes: MAX_DIAGNOSTIC_BUNDLE_BYTES },
+                error: err,
+              })
+              throw err
+            }
             logStatus = 'uploaded'
           } catch (collectError) {
+            if (active.aborted || (collectError instanceof TpcoworkHubError && collectError.code === 'tpcoworkhub/payload-too-large')) {
+              throw collectError
+            }
             logStatus = 'failed'
             const detail = collectError instanceof Error ? collectError.message : String(collectError)
-            logError = truncateText(maskSecrets(detail) || 'Failed to collect local diagnostics bundle', MAX_FEEDBACK_LOG_ERROR_CHARS)
+            logError = truncateText(this.maskForLog(detail) || 'Failed to collect local diagnostics bundle', MAX_FEEDBACK_LOG_ERROR_CHARS)
             emitDiagnosticLog(this.ctx, {
               level: 'error',
               module: 'feedback',
@@ -1025,14 +982,37 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               msg: 'Local diagnostics bundle collection failed; proceeding with logStatus=failed',
               ...(input.sessionId ? { sessionId: input.sessionId } : {}),
               data: { issueId: input.id, includeLogs, includeSession },
-              error: serializeDiagnosticError(collectError),
+              error: collectError,
             })
           }
         }
 
-        const initialZip = bundle ? { zipPath: bundle.zipPath } : legacyZipBytes ? { bytes: legacyZipBytes } : undefined
+        const form = new FormData()
+        form.set('includeLogs', String(includeLogs))
+        form.set('includeSession', String(includeSession))
+        form.set('logStatus', logStatus)
+        if (logError) form.set('logError', truncateText(this.maskForLog(logError), MAX_FEEDBACK_LOG_ERROR_CHARS))
+        if (bundle) {
+          form.set('logArchive', await openAsBlob(bundle.zipPath, { type: 'application/zip' }), 'diagnostics-bundle.zip')
+        } else if (inlineZipBytes) {
+          form.set('logArchive', new Blob([Uint8Array.from(inlineZipBytes)], { type: 'application/zip' }), 'diagnostics-bundle.zip')
+        }
+        for (let i = 0; i < input.images.length; i++) {
+          const { blob, filename } = decodeDataUrlImage(input.images[i]!, i)
+          form.append('images', blob, filename)
+        }
+
         try {
-          const receipt = await sendMultipart(initialZip, logStatus, logError)
+          const raw = await this.request(
+            `/tpcoworkapi/feedback/issues/${input.id}/attachments/upload`,
+            { method: 'POST', body: form },
+            active,
+            token,
+            true,
+            endpoint,
+            { timeoutMs: uploadTimeoutMs },
+          )
+          const receipt = decode(feedbackUploadReceiptSchema, raw)
           emitDiagnosticLog(this.ctx, {
             level: 'info',
             module: 'feedback',
@@ -1043,8 +1023,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             data: {
               issueId: input.id,
               logStatus,
-              profile: activeProfile,
-              logSizeBytes: bundle?.sizeBytes ?? legacyZipBytes?.byteLength ?? 0,
+              logSizeBytes: bundle?.sizeBytes ?? inlineZipBytes?.byteLength ?? 0,
               imageCount: input.images.length,
               includeLogs,
               includeSession,
@@ -1053,80 +1032,14 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           return receipt
         } catch (error) {
           const status = httpStatusOf(error)
-          if (status === 413 && shouldCollect) {
-            emitDiagnosticLog(this.ctx, {
-              level: 'warn',
-              module: 'feedback',
-              event: 'feedback.attachments.payload_too_large_retry',
-              msg: 'Feedback attachment upload returned HTTP 413; downgrading diagnostics bundle to compact 8 MiB profile and retrying once',
-              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-              data: { issueId: input.id, originalSizeBytes: bundle?.sizeBytes ?? 0 },
-            })
-            await bundle?.dispose().catch(() => undefined)
-            bundle = undefined
-            activeProfile = 'compact'
-            let compactStatus: 'uploaded' | 'failed' = 'uploaded'
-            let compactError = 'Full diagnostics bundle exceeded server limit (HTTP 413); downgraded to compact 8 MiB bundle.'
-            try {
-              bundle = await this.collectLocalDiagnosticsBundle({
-                windowHours: includeLogs ? 24 : 0,
-                maxCompressedBytes: COMPACT_DIAGNOSTIC_BUNDLE_BYTES,
-                ...(includeSession && input.sessionId ? { sessionId: input.sessionId } : {}),
-                includeSession,
-                includeCrashes: includeLogs,
-                profile: 'compact',
-              })
-            } catch (compactCollectError) {
-              compactStatus = 'failed'
-              const detail = compactCollectError instanceof Error ? compactCollectError.message : String(compactCollectError)
-              compactError = truncateText(`HTTP 413 compact bundle fallback failed: ${maskSecrets(detail)}`, MAX_FEEDBACK_LOG_ERROR_CHARS)
-              emitDiagnosticLog(this.ctx, {
-                level: 'error',
-                module: 'feedback',
-                event: 'feedback.bundle.compact_collect_failed',
-                msg: 'Compact diagnostics bundle collection failed after HTTP 413',
-                ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-                data: { issueId: input.id },
-                error: serializeDiagnosticError(compactCollectError),
-              })
-            }
-            const receipt = await sendMultipart(bundle ? { zipPath: bundle.zipPath } : undefined, compactStatus, compactError)
-            emitDiagnosticLog(this.ctx, {
-              level: 'info',
-              module: 'feedback',
-              event: 'feedback.attachments.uploaded',
-              msg: `Uploaded compact feedback attachments after HTTP 413 (logStatus=${compactStatus})`,
-              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-              durationMs: Date.now() - startedAt,
-              data: {
-                issueId: input.id,
-                logStatus: compactStatus,
-                profile: 'compact',
-                logSizeBytes: bundle?.sizeBytes ?? 0,
-                imageCount: input.images.length,
-                includeLogs,
-                includeSession,
-              },
-            })
-            return receipt
-          }
-          if (status === 404 || status === 405) {
-            emitDiagnosticLog(this.ctx, {
-              level: 'warn',
-              module: 'feedback',
-              event: 'feedback.attachments.legacy_fallback',
-              msg: `Multipart feedback upload returned HTTP ${status}; falling back to legacy PUT attachments endpoint`,
-              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-              data: { issueId: input.id, httpStatus: status },
-            })
-            return await sendLegacyPut()
-          }
           if (!active.aborted) {
             emitDiagnosticLog(this.ctx, {
-              level: 'warn',
+              level: status === 413 ? 'error' : 'warn',
               module: 'feedback',
               event: 'feedback.attachments.failed',
-              msg: 'Feedback attachment upload failed',
+              msg: status === 413
+                ? 'Feedback attachment upload rejected with HTTP 413 (exceeds 10 MiB limit)'
+                : 'Feedback attachment upload failed',
               ...(input.sessionId ? { sessionId: input.sessionId } : {}),
               durationMs: Date.now() - startedAt,
               data: {
@@ -1134,7 +1047,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
                 ...(status !== undefined ? { httpStatus: status } : {}),
                 ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
               },
-              error: serializeDiagnosticError(error),
+              error,
             })
           }
           throw error
@@ -1221,21 +1134,13 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               event: 'auth.credentials.write_failed',
               msg: 'Failed to store browser session in credentials store',
               data: { channel: this.loginChannel, origin: safeOrigin(endpoint) },
-              error: serializeDiagnosticError(error),
+              error,
             })
             throw new TpcoworkHubError('credentials-unavailable')
           }
           this.activeSessionEndpoint = endpoint
           this.lastLoggedIn = true
           this.verified.set(sha256(endpoint + '\0' + token), Date.now())
-          emitDiagnosticLog(this.ctx, {
-            level: 'info',
-            module: 'auth',
-            event: 'auth.browser_session.accepted',
-            msg: `Accepted Hub browser login session on channel '${this.loginChannel}'`,
-            durationMs: Date.now() - startedAt,
-            data: { channel: this.loginChannel, origin: safeOrigin(endpoint), userId: user.id },
-          })
           return { configured: true }
         } catch (error) {
           if (!active.aborted) {
@@ -1251,7 +1156,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
                 ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
                 ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
               },
-              error: serializeDiagnosticError(error),
+              error,
             })
           }
           throw error
@@ -1281,7 +1186,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               event: 'auth.credentials.resolve_failed',
               msg: 'Failed to resolve password credential reference for Hub login',
               data: { channel: this.loginChannel, origin: safeOrigin(endpoint) },
-              error: serializeDiagnosticError(error),
+              error,
             })
             throw new TpcoworkHubError('credentials-unavailable')
           }
@@ -1301,21 +1206,13 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               event: 'auth.credentials.write_failed',
               msg: 'Failed to persist Hub login session',
               data: { channel: this.loginChannel, origin: safeOrigin(endpoint) },
-              error: serializeDiagnosticError(error),
+              error,
             })
             throw new TpcoworkHubError('credentials-unavailable')
           }
           this.activeSessionEndpoint = endpoint
           this.lastLoggedIn = true
           this.verified.set(sha256(endpoint + '\0' + result.token), Date.now())
-          emitDiagnosticLog(this.ctx, {
-            level: 'info',
-            module: 'auth',
-            event: 'auth.login.succeeded',
-            msg: `Signed in to Hub on channel '${this.loginChannel}'`,
-            durationMs: Date.now() - startedAt,
-            data: { channel: this.loginChannel, origin: safeOrigin(endpoint), userId: result.user.id },
-          })
           return { configured: true }
         } catch (error) {
           if (!active.aborted) {
@@ -1331,7 +1228,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
                 ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
                 ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
               },
-              error: serializeDiagnosticError(error),
+              error,
             })
           }
           throw error
@@ -1392,7 +1289,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             module: 'auth',
             event: 'auth.logout.failed',
             msg: 'Failed to delete Hub session credentials during logout',
-            error: serializeDiagnosticError(error),
+            error,
           })
           void this.syncPresence()
           throw new TpcoworkHubError('credentials-unavailable')
@@ -1401,13 +1298,6 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         this.lastLoggedIn = false
         this.loginChannel = 'internal'
         this.pages.clear(); this.changed()
-        emitDiagnosticLog(this.ctx, {
-          level: 'info',
-          module: 'auth',
-          event: 'auth.logout.succeeded',
-          msg: 'Signed out of TP Cowork Hub',
-          data: { ...(offlineSession?.userId ? { userId: offlineSession.userId } : {}) },
-        })
         if (offlineSession) await this.presence.goOffline(offlineSession)
       })
       this.authTail = work.catch(() => undefined)
@@ -1416,99 +1306,58 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   }
   list(request: Parameters<TpcoworkHubApi['list']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['list']> {
     return this.run(signal, async active => {
-      const startedAt = Date.now()
       const input = parse(listSchema, request)
-      try {
-        const token = await this.token()
-        const query = (input.query ?? '').trim().toLowerCase()
-        let key: string, offset = 0, items: TpcoworkHubSkill[]
-        if (input.cursor) {
-          const match = /^([a-f0-9-]{36}):(\d+)$/.exec(input.cursor)
-          if (!match) throw new TpcoworkHubError('invalid-request')
-          key = match[1]!; offset = Number(match[2])
-          const snapshot = this.pages.get(key)
-          if (!snapshot || snapshot.expires < Date.now() || snapshot.query !== query || !Number.isSafeInteger(offset) || offset >= snapshot.items.length) throw new TpcoworkHubError('catalog-expired')
-          items = snapshot.items
-        } else {
-          const records = new Map<string, TpcoworkHubSkill>()
-          const seen = new Set<string>()
-          let cursor: string | null = null
-          do {
-            const result = page(await this.request('/tpcoworkapi/convex/query', { method: 'POST', body: JSON.stringify({ path: 'skills:listPublicPageV4', args: cursor ? { paginationOpts: { numItems: 100, cursor } } : {} }) }, active, token, false))
-            for (const item of result.items) records.set(item.id, item)
-            if (records.size > this.config.maxCatalogItems || (result.next && seen.has(result.next)) || seen.size >= 100) throw new TpcoworkHubError('catalog-limit')
-            cursor = result.next
-            if (cursor) seen.add(cursor)
-          } while (cursor)
-          items = [...records.values()].filter(item => {
-            const visible = (!item.visibility && !item.approvalStatus) || (item.visibility === 'public' && item.approvalStatus === 'approved') || ['pending', 'rejected'].includes(item.approvalStatus ?? '')
-            return visible && [item.name, item.displayName, item.skillName, item.ownerHandle, item.description, ...(item.tags ?? [])].some(value => value?.toLowerCase().includes(query))
-          })
-          key = randomUUID()
-          if (this.pages.size >= 16) this.pages.delete(this.pages.keys().next().value!)
-          this.pages.set(key, { query, items, expires: Date.now() + 5 * 60_000 })
-        }
-        const next = offset + this.config.pageSize
-        return { items: items.slice(offset, next), ...(next < items.length ? { cursor: `${key}:${next}` } : {}) }
-      } catch (error) {
-        if (!active.aborted) {
-          emitDiagnosticLog(this.ctx, {
-            level: 'warn',
-            module: 'skillhub',
-            event: 'skillhub.list.failed',
-            msg: `SkillHub catalog list failed (${sanitizeErrorCause(error)})`,
-            durationMs: Date.now() - startedAt,
-            data: {
-              hasCursor: Boolean(input.cursor),
-              ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
-              ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
-            },
-            error: serializeDiagnosticError(error),
-          })
-        }
-        throw error
+      const token = await this.token()
+      const query = (input.query ?? '').trim().toLowerCase()
+      let key: string, offset = 0, items: TpcoworkHubSkill[]
+      if (input.cursor) {
+        const match = /^([a-f0-9-]{36}):(\d+)$/.exec(input.cursor)
+        if (!match) throw new TpcoworkHubError('invalid-request')
+        key = match[1]!; offset = Number(match[2])
+        const snapshot = this.pages.get(key)
+        if (!snapshot || snapshot.expires < Date.now() || snapshot.query !== query || !Number.isSafeInteger(offset) || offset >= snapshot.items.length) throw new TpcoworkHubError('catalog-expired')
+        items = snapshot.items
+      } else {
+        const records = new Map<string, TpcoworkHubSkill>()
+        const seen = new Set<string>()
+        let cursor: string | null = null
+        do {
+          const result = page(await this.request('/tpcoworkapi/convex/query', { method: 'POST', body: JSON.stringify({ path: 'skills:listPublicPageV4', args: cursor ? { paginationOpts: { numItems: 100, cursor } } : {} }) }, active, token, false))
+          for (const item of result.items) records.set(item.id, item)
+          if (records.size > this.config.maxCatalogItems || (result.next && seen.has(result.next)) || seen.size >= 100) throw new TpcoworkHubError('catalog-limit')
+          cursor = result.next
+          if (cursor) seen.add(cursor)
+        } while (cursor)
+        items = [...records.values()].filter(item => {
+          const visible = (!item.visibility && !item.approvalStatus) || (item.visibility === 'public' && item.approvalStatus === 'approved') || ['pending', 'rejected'].includes(item.approvalStatus ?? '')
+          return visible && [item.name, item.displayName, item.skillName, item.ownerHandle, item.description, ...(item.tags ?? [])].some(value => value?.toLowerCase().includes(query))
+        })
+        key = randomUUID()
+        if (this.pages.size >= 16) this.pages.delete(this.pages.keys().next().value!)
+        this.pages.set(key, { query, items, expires: Date.now() + 5 * 60_000 })
       }
+      const next = offset + this.config.pageSize
+      return { items: items.slice(offset, next), ...(next < items.length ? { cursor: `${key}:${next}` } : {}) }
     })
   }
   detail(request: Parameters<TpcoworkHubApi['detail']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['detail']> {
     return this.run(signal, async active => {
-      const startedAt = Date.now()
       const input = parse(detailSchema, request)
-      try {
-        const token = await this.token()
-        const snapshot = await this.readDetail(input.id, active, token, input.preview)
-        if (!input.preview || !snapshot.skill.versionId) return snapshot
-        const entryMeta = snapshot.files.find(file => file.path === 'SKILL.md')
-          ?? snapshot.files.find(file => !file.path.includes('/') && ['skill.md', 'skills.md'].includes(file.path.toLowerCase()))
-        if (!entryMeta) return snapshot
-        const file = await this.readFile(entryMeta, snapshot.skill.versionId, active, token)
-        let parsedSkillName: string | undefined
-        if (!snapshot.skill.skillName) {
-          try { parsedSkillName = parseSkill(file.bytes).name } catch { /* Preview tolerates draft SKILL.md */ }
-        }
-        return {
-          ...snapshot,
-          skill: { ...snapshot.skill, ...(parsedSkillName ? { skillName: parsedSkillName } : {}) },
-          content: new TextDecoder('utf-8', { fatal: true }).decode(file.bytes),
-        }
-      } catch (error) {
-        if (!active.aborted) {
-          emitDiagnosticLog(this.ctx, {
-            level: 'warn',
-            module: 'skillhub',
-            event: 'skillhub.detail.failed',
-            msg: `SkillHub skill detail failed for '${input.id}' (${sanitizeErrorCause(error)})`,
-            durationMs: Date.now() - startedAt,
-            data: {
-              skillId: input.id,
-              preview: Boolean(input.preview),
-              ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
-              ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
-            },
-            error: serializeDiagnosticError(error),
-          })
-        }
-        throw error
+      const token = await this.token()
+      const snapshot = await this.readDetail(input.id, active, token, input.preview)
+      if (!input.preview || !snapshot.skill.versionId) return snapshot
+      const entryMeta = snapshot.files.find(file => file.path === 'SKILL.md')
+        ?? snapshot.files.find(file => !file.path.includes('/') && ['skill.md', 'skills.md'].includes(file.path.toLowerCase()))
+      if (!entryMeta) return snapshot
+      const file = await this.readFile(entryMeta, snapshot.skill.versionId, active, token)
+      let parsedSkillName: string | undefined
+      if (!snapshot.skill.skillName) {
+        try { parsedSkillName = parseSkill(file.bytes).name } catch { /* Preview tolerates draft SKILL.md */ }
+      }
+      return {
+        ...snapshot,
+        skill: { ...snapshot.skill, ...(parsedSkillName ? { skillName: parsedSkillName } : {}) },
+        content: new TextDecoder('utf-8', { fatal: true }).decode(file.bytes),
       }
     })
   }
@@ -1737,7 +1586,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
               ...(error instanceof TpcoworkHubError ? { errCode: error.code, ...(error.details?.field ? { field: error.details.field } : {}) } : {}),
             },
-            error: serializeDiagnosticError(error),
+            error,
           })
         }
         throw error

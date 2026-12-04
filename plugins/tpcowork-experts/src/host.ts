@@ -241,7 +241,6 @@ interface LiveRun {
   workflow?: WorkflowRun
   done: Promise<void>
   startedAt: number
-  phaseStartedAt?: number | undefined
   currentPhase?: string | undefined
   children: Map<string, { memberId: string; seq: number; startedAt: number; lastEventId?: string }>
 }
@@ -300,30 +299,14 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     ctx.on('workflow/phase', (info, phase) => {
       const live = this.byWorkflow(info.id)
       if (!live) return
-      const now = Date.now()
       const previous = live.state.events.findLast(event => event.type === 'phase_started')?.phaseId
       if (previous) {
         const start = live.state.events.findLastIndex(event => event.type === 'phase_started')
         const failed = live.state.events.slice(start).some(event => event.type === 'member_finished' && event.status !== 'succeeded')
-        const phaseStatus = failed ? 'partial' : 'succeeded'
-        this.event(live, { type: 'phase_finished', phaseId: previous, status: phaseStatus })
-        emitDiagnosticLog(this.ctx, {
-          level: failed ? 'warn' : 'info', module: 'experts', event: 'experts.phase.finished',
-          msg: `Expert team phase '${previous}' finished with status '${phaseStatus}'.`,
-          sessionId: live.parent.id,
-          ...(live.phaseStartedAt !== undefined ? { durationMs: now - live.phaseStartedAt } : {}),
-          data: { runId: live.state.runId, teamId: live.state.context.team?.id, phaseId: previous, status: phaseStatus },
-        })
+        this.event(live, { type: 'phase_finished', phaseId: previous, status: failed ? 'partial' : 'succeeded' })
       }
       live.currentPhase = phase
-      live.phaseStartedAt = now
       this.event(live, { type: 'phase_started', phaseId: phase })
-      emitDiagnosticLog(this.ctx, {
-        level: 'info', module: 'experts', event: 'experts.phase.started',
-        msg: `Expert team phase '${phase}' started.`,
-        sessionId: live.parent.id,
-        data: { runId: live.state.runId, teamId: live.state.context.team?.id, phaseId: phase },
-      })
     })
     ctx.on('workflow/agent-start', (info, member) => {
       const live = this.byWorkflow(info.id)
@@ -336,12 +319,6 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
         label: memberName(team, id), childId: member.childId, ...(member.phase ? { phase: phaseName(member.phase) } : {}) })
       updateTeamTask(live.parent.session, todoLabelForMember(team, id), 'in_progress')
       this.event(live, { type: 'member_started', memberId: id, ...(member.phase ? { phaseId: member.phase } : {}), sessionEventId: `${member.childId}:0` })
-      emitDiagnosticLog(this.ctx, {
-        level: 'info', module: 'experts', event: 'experts.member.started',
-        msg: `Dispatched expert subagent '${id}'.`,
-        sessionId: live.parent.id,
-        data: { runId: live.state.runId, teamId: team.id, memberId: id, childId: member.childId, ...(member.phase ? { phaseId: member.phase } : {}) },
-      })
     })
     ctx.on('workflow/agent-end', (info, member) => {
       const live = this.byWorkflow(info.id)
@@ -356,13 +333,15 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       this.event(live, { type: 'member_finished', memberId: id,
         status: memberStatus,
         sessionEventId: child?.lastEventId ?? `${member.childId}:0` })
-      emitDiagnosticLog(this.ctx, {
-        level: memberStatus === 'succeeded' ? 'info' : 'warn', module: 'experts', event: 'experts.member.finished',
-        msg: `Expert subagent '${id}' finished with outcome '${member.outcome}'.`,
-        sessionId: live.parent.id,
-        ...(durationMs !== undefined ? { durationMs } : {}),
-        data: { runId: live.state.runId, teamId: team.id, memberId: id, childId: member.childId, outcome: member.outcome, status: memberStatus },
-      })
+      if (memberStatus !== 'succeeded') {
+        emitDiagnosticLog(this.ctx, {
+          level: 'warn', module: 'experts', event: 'experts.member.failed',
+          msg: `Expert subagent '${id}' finished with outcome '${member.outcome}'.`,
+          sessionId: live.parent.id,
+          ...(durationMs !== undefined ? { durationMs } : {}),
+          data: { runId: live.state.runId, teamId: team.id, memberId: id, childId: member.childId, outcome: member.outcome, status: memberStatus },
+        })
+      }
     })
     ctx.on('tools/result', (exec, result) => {
       if (!exec.agent) return
@@ -593,12 +572,6 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
     nameTeamSession(parent.session, team, '')
     beginTeamPlan(parent.session, team)
     this.event(live, { type: 'started', status: 'running' })
-    emitDiagnosticLog(this.ctx, {
-      level: 'info', module: 'experts', event: 'experts.run.started',
-      msg: `Expert team '${team.id}' run started.`,
-      sessionId: parent.id,
-      data: { runId, taskId: context.taskId, teamId: team.id, teamVersion: team.version, mode: team.mode, mcpCount: context.mcp.length, skillCount: context.skills.length },
-    })
     const cancel = () => live.abort.abort()
     signal.addEventListener('abort', cancel, { once: true })
     if (signal.aborted) cancel()
@@ -695,14 +668,6 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
         const html = renderInvestmentReportHtml(mdVerified.text, {
           currentDate: runtime.currentDate,
           ...(auditStatus ? { auditStatus } : {}),
-          onDiagnostic: diag => {
-            emitDiagnosticLog(this.ctx, {
-              level: diag.level, module: 'experts', event: diag.event, msg: diag.msg,
-              sessionId: parent.id,
-              data: { runId: state.runId, teamId: team.id, htmlRelPath, ...(diag.data ?? {}) },
-              ...(diag.error !== undefined ? { error: diag.error } : {}),
-            })
-          },
         })
         await this.writeFile(parent, htmlRelPath, html, live.abort.signal)
       }
@@ -718,13 +683,14 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       updateTeamTask(parent.session, deliveryTask, 'in_progress')
       state.settlement.execution = state.artifacts.filter(item => item.kind === 'member').length === team.members.length ? 'succeeded' : 'partial'
       this.save(live)
-      emitDiagnosticLog(this.ctx, {
-        level: state.settlement.execution === 'succeeded' ? 'info' : 'warn',
-        module: 'experts', event: 'experts.run.completed',
-        msg: `Expert team '${team.id}' finished with execution '${state.settlement.execution}'.`,
-        sessionId: parent.id, durationMs: Date.now() - live.startedAt,
-        data: { runId: state.runId, taskId: state.context.taskId, teamId: team.id, execution: state.settlement.execution, artifactCount: state.artifacts.length },
-      })
+      if (state.settlement.execution !== 'succeeded') {
+        emitDiagnosticLog(this.ctx, {
+          level: 'warn', module: 'experts', event: 'experts.run.partial',
+          msg: `Expert team '${team.id}' finished with partial execution.`,
+          sessionId: parent.id, durationMs: Date.now() - live.startedAt,
+          data: { runId: state.runId, taskId: state.context.taskId, teamId: team.id, artifactCount: state.artifacts.length },
+        })
+      }
     } catch (error) {
       state.settlement.execution = live.abort.signal.aborted && state.code !== 'mcp_revoked' ? 'cancelled' : 'failed'
       state.code ??= state.settlement.execution === 'cancelled' ? 'cancelled' : error instanceof ResearchFailure ? error.code : 'execution_failed'

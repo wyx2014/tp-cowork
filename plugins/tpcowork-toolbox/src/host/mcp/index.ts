@@ -450,24 +450,20 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       const connection = await this.connectRecord(isolated.ctx, row, activity.controller.signal, snapshot => this.observe(token, request.id, snapshot))
       successful = await this.item(row)
       await connection.close()
-      emitDiagnosticLog(this.ownerCtx, {
-        level: 'info', module: 'mcp', event: 'mcp.probe.succeeded',
-        msg: `MCP probe succeeded for '${request.id}'.`,
-        durationMs: Date.now() - startedAt,
-        data: { serverId: request.id, transport: row.definition.transport, endpoint, managed: Boolean(row.managed), toolCount: successful.toolCount },
-      })
     } catch (error) {
       const aborted = activity.controller.signal.aborted
-      emitDiagnosticLog(this.ownerCtx, {
-        level: aborted ? 'warn' : 'error', module: 'mcp', event: 'mcp.probe.failed',
-        msg: `MCP probe failed for '${request.id}'.`,
-        durationMs: Date.now() - startedAt,
-        data: {
-          serverId: request.id, transport: row.definition.transport, endpoint, managed: Boolean(row.managed), aborted,
-          classifiedCode: error instanceof McpConnectError ? error.reason.code : DEFAULT_PROBE_FAILURE.code,
-        },
-        error,
-      })
+      if (!aborted) {
+        emitDiagnosticLog(this.ownerCtx, {
+          level: 'error', module: 'mcp', event: 'mcp.probe.failed',
+          msg: `MCP probe failed for '${request.id}'.`,
+          durationMs: Date.now() - startedAt,
+          data: {
+            serverId: request.id, transport: row.definition.transport, endpoint, managed: Boolean(row.managed),
+            classifiedCode: error instanceof McpConnectError ? error.reason.code : DEFAULT_PROBE_FAILURE.code,
+          },
+          error,
+        })
+      }
       if (this.records().some(current => current.definition.id === request.id && current.revision === row.revision)) {
         if (aborted) this.lastFailure.delete(request.id)
         else this.lastFailure.set(request.id, error instanceof McpConnectError ? error.reason : DEFAULT_PROBE_FAILURE)

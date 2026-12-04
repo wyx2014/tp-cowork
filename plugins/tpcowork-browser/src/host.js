@@ -10,7 +10,6 @@ import { BrowserError, VERSION } from './protocol.js';
 import { resolveConfig } from './config.js';
 import { CDP_DESCRIPTOR, IAB_DESCRIPTOR, materializeSdk, sdkAvailable } from './sdk-assets.js';
 import { createSkillProvider } from './skills.js';
-import { emitBrowserHostLog } from './diagnostic-log.js';
 
 export const name = 'tpcowork-browser';
 export const inject = ['tools', 'workingDirectory', 'attachments'];
@@ -62,30 +61,14 @@ const NO_DESKTOP = new Set(['desktop_required', 'native_unavailable', 'disconnec
  * only when this Host has no desktop browser; an explicit desktop choice still fails loudly.
  */
 async function openBackend(ctx, config) {
-  const onLog = entry => emitBrowserHostLog(ctx, entry);
   if (config.backend !== 'headless') {
-    const transport = new DesktopTransport(process, config.timeoutMs, onLog);
+    const transport = new DesktopTransport(process, config.timeoutMs);
     try {
       const capabilities = await transport.call('enable', config);
       if (capabilities.version !== VERSION) throw new BrowserError('protocol', 'Update the desktop browser bridge and plugin together');
     } catch (error) {
       transport.dispose();
-      if (config.backend !== 'auto' || !NO_DESKTOP.has(error?.code)) {
-        emitBrowserHostLog(ctx, {
-          level: 'error',
-          event: 'browser.backend.open_failed',
-          msg: `Failed to enable desktop browser backend (${error?.code ?? 'unknown'}): ${error?.message ?? String(error)}`,
-          data: { backend: config.backend, code: error?.code },
-          error,
-        });
-        throw error;
-      }
-      emitBrowserHostLog(ctx, {
-        level: 'info',
-        event: 'browser.backend.headless_fallback',
-        msg: `Desktop browser bridge unavailable (${error?.code ?? 'unknown'}); falling back to headless Chromium.`,
-        data: { reason: error?.code },
-      });
+      if (config.backend !== 'auto' || !NO_DESKTOP.has(error?.code)) throw error;
       return openHeadless(ctx, config);
     }
     ctx.effect(() => async () => {
@@ -99,7 +82,7 @@ async function openBackend(ctx, config) {
 
 async function openHeadless(ctx, config) {
   const { createHeadlessBackend } = await import('./headless.js');
-  const backend = createHeadlessBackend(config, { log: entry => emitBrowserHostLog(ctx, entry) });
+  const backend = createHeadlessBackend(config);
   ctx.effect(() => () => backend.dispose(), 'tpcowork-browser: headless lifecycle');
   // A launched headless browser belongs to its Session, as for DSH's other browser-use providers.
   ctx.on('agent/disposed', ({ agent }) => backend.closeSession(agent.session.id));
@@ -129,15 +112,7 @@ export async function apply(ctx, config = {}) {
     }] };
     // In PTC mode the browser tools are program bindings; advertise the SDK bootstrap instead.
     if (!assembly.tools.some(tool => tool.name === 'run_code') || !request?.agent || !ctx.tools.get('browser_navigate', request.agent)) return assembly;
-    const url = await sdkUrl().catch(error => {
-      emitBrowserHostLog(ctx, {
-        level: 'warn',
-        event: 'browser.sdk.unavailable',
-        msg: 'tpcowork-browser: SDK unavailable',
-        error,
-      });
-      return undefined;
-    });
+    const url = await sdkUrl().catch(error => { ctx.logger?.warn?.('tpcowork-browser: SDK unavailable', error); return undefined; });
     return { ...assembly, sections: [...assembly.sections, {
       name: 'tpcowork-browser:usage', order: 3050, text: `${programGuidance(url)}\n${bookmarkGuidance}`, interpolate: false,
     }] };
@@ -199,39 +174,10 @@ export async function apply(ctx, config = {}) {
       },
       presentCall: args => presentCommand(toolName, methods, args),
       async execute(args, exec) {
-        const startedAt = Date.now();
         const command = parseCommand(args.command, methods);
         if (toolName === 'browser_download' && !isDownloadCommand(command)) throw new BrowserError('invalid_operation', 'Use waitForEvent(download), downloadPath, or locator.downloadMedia');
-        let result;
-        try {
-          result = await transport.call('command', { sessionId: exec.agent.session.id, command }, exec.signal);
-        } catch (error) {
-          if (!exec.signal?.aborted) {
-            emitBrowserHostLog(ctx, {
-              level: 'warn',
-              event: 'browser.tool.failed',
-              msg: `Browser tool ${toolName}:${command.method} failed: ${error?.message ?? String(error)}`,
-              sessionId: exec.agent.session.id,
-              durationMs: Date.now() - startedAt,
-              data: { toolName, method: command.method, code: error?.code },
-              error,
-            });
-          }
-          throw error;
-        }
-        if (!result.ok) {
-          const failureError = new BrowserError(result.error?.code ?? 'execution_error', (result.error?.message ?? 'Browser operation failed') + (result.error?.sideEffect === 'uncertain' ? ' The action may have completed. Inspect the page before retrying.' : ''));
-          emitBrowserHostLog(ctx, {
-            level: 'warn',
-            event: 'browser.tool.rejected',
-            msg: `Browser tool ${toolName}:${command.method} returned error (${failureError.code}): ${failureError.message}`,
-            sessionId: exec.agent.session.id,
-            durationMs: Date.now() - startedAt,
-            data: { toolName, method: command.method, code: failureError.code, sideEffect: result.error?.sideEffect },
-            error: failureError,
-          });
-          throw failureError;
-        }
+        const result = await transport.call('command', { sessionId: exec.agent.session.id, command }, exec.signal);
+        if (!result.ok) throw new BrowserError(result.error?.code ?? 'execution_error', (result.error?.message ?? 'Browser operation failed') + (result.error?.sideEffect === 'uncertain' ? ' The action may have completed. Inspect the page before retrying.' : ''));
         const value = { ...result };
         if (result.meta?.tabId) value.page = { tabId: result.meta.tabId, url: result.meta.currentUrl };
         delete value.meta;

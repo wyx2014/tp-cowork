@@ -6,7 +6,7 @@ import { LlmError } from '@deepseek-ai/dsh-llm'
 import { resolveProfiles } from '../../../../deepseek-harness/packages/llm/llm-pi-ai/src/config.ts'
 import { authContextFrom, credentialStoreFrom } from '../../../../deepseek-harness/packages/llm/llm-pi-ai/src/auth.ts'
 import type { GatewayModelConnection } from './gateway-contract.ts'
-import { emitCoreLog, safeModelOrigin } from './diagnostic-log.ts'
+import { emitDiagnosticLog, sanitizeUrlForLog } from '../../tpcowork-diagnostics/src/logger.ts'
 
 export const name = 'tpcowork-hub-model'
 export const inject = ['llm', 'credentials']
@@ -67,7 +67,7 @@ export class GatewayModels extends Service {
     })
     ctx.inject(['agentDefaultModel' as never], child => {
       void this.selectDefault().catch(error => {
-        emitCoreLog(child, {
+        emitDiagnosticLog(child, {
           level: 'warn', module: 'model-config', event: 'model_config.default_selection.failed',
           msg: 'Cannot select the personal default model.', error,
         })
@@ -95,7 +95,7 @@ export class GatewayModels extends Service {
   private assertStreamAllowed(provider: string): void {
     if (this.isStreamAllowed(provider)) return
     const deny = (reason: string, message: string): never => {
-      emitCoreLog(this.ctx, {
+      emitDiagnosticLog(this.ctx, {
         level: 'warn', module: 'model-config', event: 'model_config.stream.denied',
         msg: `Blocked LLM stream for provider '${provider}': ${reason}.`,
         data: { provider, status: this.status, reason, fallbackActive: this.fallbackRevision !== null },
@@ -160,7 +160,7 @@ export class GatewayModels extends Service {
     this.profiles = new Map()
     this.registration?.replace([])
     if (previousStatus !== status || previousFallback !== null) {
-      emitCoreLog(this.ctx, {
+      emitDiagnosticLog(this.ctx, {
         level: ['expired', 'unavailable', 'exhausted', 'disabled'].includes(status) ? 'warn' : 'info',
         module: 'model-config',
         event: 'model_config.cleared',
@@ -171,40 +171,29 @@ export class GatewayModels extends Service {
   }
 
   async configure(value: unknown, expiresAt = Infinity): Promise<void> {
-    if (Number.isNaN(expiresAt) || expiresAt <= Date.now()) {
+    const rejectConfig = (reason: string, msg: string, data: Record<string, unknown> = {}, errorMessage = 'Invalid model configuration'): never => {
       this.clear()
-      emitCoreLog(this.ctx, {
-        level: 'warn', module: 'model-config', event: 'model_config.configure.rejected',
-        msg: 'Rejected expired model configuration.', data: { reason: 'expired_deadline' },
-      })
-      throw new Error('Expired model configuration')
+      emitDiagnosticLog(this.ctx, { level: 'warn', module: 'model-config', event: 'model_config.configure.rejected', msg, data: { reason, ...data } })
+      throw new Error(errorMessage)
+    }
+    if (Number.isNaN(expiresAt) || expiresAt <= Date.now()) {
+      rejectConfig('expired_deadline', 'Rejected expired model configuration.', {}, 'Expired model configuration')
     }
     if (!value || typeof value !== 'object') {
-      this.clear()
-      emitCoreLog(this.ctx, {
-        level: 'warn', module: 'model-config', event: 'model_config.configure.rejected',
-        msg: 'Rejected non-object model configuration.', data: { reason: 'invalid_payload' },
-      })
-      throw new Error('Invalid model configuration')
+      rejectConfig('invalid_payload', 'Rejected non-object model configuration.')
     }
     const config = value as Record<string, unknown>
     if (config.quotaStatus !== 'active') {
       const quotaStatus = String(config.quotaStatus)
       if (!['not_configured', 'not_assigned', 'exhausted', 'disabled', 'expired', 'no_models'].includes(quotaStatus)) {
-        this.clear()
-        emitCoreLog(this.ctx, {
-          level: 'warn', module: 'model-config', event: 'model_config.configure.rejected',
-          msg: `Rejected model configuration with unsupported quotaStatus '${quotaStatus}'.`,
-          data: { reason: 'unsupported_quota_status', quotaStatus },
-        })
-        throw new Error('Invalid model configuration')
+        rejectConfig('unsupported_quota_status', `Rejected model configuration with unsupported quotaStatus '${quotaStatus}'.`, { quotaStatus })
       }
       const previousStatus = this.status
       this.clear(quotaStatus)
       if (quotaStatus !== 'expired' && quotaStatus !== 'disabled') {
         this.authExpiresAt = expiresAt
       }
-      emitCoreLog(this.ctx, {
+      emitDiagnosticLog(this.ctx, {
         level: 'warn', module: 'model-config', event: 'model_config.quota_status.changed',
         msg: `Gateway quota status is '${quotaStatus}'.`,
         data: { previousStatus, quotaStatus },
@@ -213,31 +202,14 @@ export class GatewayModels extends Service {
     }
     if (typeof config.apiKey !== 'string' || !/^[\x21-\x7e]{1,2048}$/u.test(config.apiKey)
       || typeof config.baseURL !== 'string' || !Array.isArray(config.models) || !config.models.length || config.models.length > 1000) {
-      this.clear()
-      emitCoreLog(this.ctx, {
-        level: 'warn', module: 'model-config', event: 'model_config.configure.rejected',
-        msg: 'Rejected active model configuration with missing key, baseURL, or models.',
-        data: { reason: 'invalid_active_fields', modelCount: Array.isArray(config.models) ? config.models.length : -1 },
-      })
-      throw new Error('Invalid model configuration')
+      rejectConfig('invalid_active_fields', 'Rejected active model configuration with missing key, baseURL, or models.', { modelCount: Array.isArray(config.models) ? config.models.length : -1 })
     }
     let url: URL
     try { url = new URL(config.baseURL) } catch {
-      this.clear()
-      emitCoreLog(this.ctx, {
-        level: 'warn', module: 'model-config', event: 'model_config.configure.rejected',
-        msg: 'Rejected model configuration with invalid baseURL.', data: { reason: 'invalid_url' },
-      })
-      throw new Error('Invalid model configuration')
+      rejectConfig('invalid_url', 'Rejected model configuration with invalid baseURL.')
     }
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-      this.clear()
-      emitCoreLog(this.ctx, {
-        level: 'warn', module: 'model-config', event: 'model_config.configure.rejected',
-        msg: 'Rejected model configuration with unsupported baseURL format.',
-        data: { reason: 'unsupported_url', baseOrigin: safeModelOrigin(config.baseURL) },
-      })
-      throw new Error('Invalid model configuration')
+      rejectConfig('unsupported_url', 'Rejected model configuration with unsupported baseURL format.', { baseOrigin: sanitizeUrlForLog(config.baseURL) })
     }
     const octets = url.hostname.split('.').map(Number)
     const privateAddress = octets.length === 4 && octets.every(part => Number.isInteger(part) && part >= 0 && part <= 255)
@@ -245,13 +217,7 @@ export class GatewayModels extends Service {
     const testFallback = typeof config.fallbackRevision === 'string' && url.origin === 'http://isptest.tpasset.com:54905'
       && url.pathname === '/tpcoworkapi/tpcoworkapi/model-fallback/v1'
     if (url.protocol === 'http:' && !privateAddress && !testFallback && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      this.clear()
-      emitCoreLog(this.ctx, {
-        level: 'warn', module: 'model-config', event: 'model_config.configure.rejected',
-        msg: 'Rejected non-HTTPS public model gateway URL.',
-        data: { reason: 'https_required', baseOrigin: safeModelOrigin(config.baseURL) },
-      })
-      throw new Error('Model gateway requires HTTPS')
+      rejectConfig('https_required', 'Rejected non-HTTPS public model gateway URL.', { baseOrigin: sanitizeUrlForLog(config.baseURL) }, 'Model gateway requires HTTPS')
     }
     const models = config.models.map((item: unknown) => {
       if (!item || typeof item !== 'object') { this.clear(); throw new Error('Invalid model configuration') }
@@ -262,26 +228,27 @@ export class GatewayModels extends Service {
     const preferred = models[0]!.id
     const nextFallbackRevision = typeof config.fallbackRevision === 'string' && config.fallbackRevision ? config.fallbackRevision : null
     const previousFallbackRevision = this.fallbackRevision
-    const previousStatus = this.status
+    const logFallbackSwitch = () => {
+      if (previousFallbackRevision === nextFallbackRevision) return
+      emitDiagnosticLog(this.ctx, {
+        level: nextFallbackRevision !== null ? 'warn' : 'info',
+        module: 'model-config', event: 'model_config.fallback.switched',
+        msg: nextFallbackRevision !== null
+          ? `Switched to fallback model revision '${nextFallbackRevision}'.`
+          : `Restored primary model gateway from fallback revision '${previousFallbackRevision}'.`,
+        data: {
+          previousFallbackRevision, nextFallbackRevision,
+          fallbackActive: nextFallbackRevision !== null,
+          baseOrigin: sanitizeUrlForLog(config.baseURL), defaultModel: preferred, modelCount: models.length,
+        },
+      })
+    }
     const signature = JSON.stringify({ baseURL: config.baseURL, models, preferred })
     if (this.status === 'active' && this.key === config.apiKey && this.profileSignature === signature && this.profiles.has(providerId)) {
       this.expiresAt = expiresAt
       this.authExpiresAt = expiresAt
       this.fallbackRevision = nextFallbackRevision
-      if (previousFallbackRevision !== nextFallbackRevision) {
-        emitCoreLog(this.ctx, {
-          level: nextFallbackRevision !== null ? 'warn' : 'info',
-          module: 'model-config', event: 'model_config.fallback.switched',
-          msg: nextFallbackRevision !== null
-            ? `Switched to fallback model revision '${nextFallbackRevision}'.`
-            : `Restored primary model gateway from fallback revision '${previousFallbackRevision}'.`,
-          data: {
-            previousFallbackRevision, nextFallbackRevision,
-            fallbackActive: nextFallbackRevision !== null,
-            baseOrigin: safeModelOrigin(config.baseURL), defaultModel: preferred, modelCount: models.length,
-          },
-        })
-      }
+      logFallbackSwitch()
       return
     }
     const profiles = resolveProfiles({ [providerId]: {
@@ -302,29 +269,7 @@ export class GatewayModels extends Service {
     this.preferred = preferred
     this.modelIds = models.map(model => model.id)
     this.fallbackRevision = nextFallbackRevision
-    if (previousFallbackRevision !== nextFallbackRevision) {
-      emitCoreLog(this.ctx, {
-        level: nextFallbackRevision !== null ? 'warn' : 'info',
-        module: 'model-config', event: 'model_config.fallback.switched',
-        msg: nextFallbackRevision !== null
-          ? `Switched to fallback model revision '${nextFallbackRevision}'.`
-          : `Restored primary model gateway from fallback revision '${previousFallbackRevision}'.`,
-        data: {
-          previousFallbackRevision, nextFallbackRevision,
-          fallbackActive: nextFallbackRevision !== null,
-          baseOrigin: safeModelOrigin(config.baseURL), defaultModel: preferred, modelCount: models.length,
-        },
-      })
-    }
-    emitCoreLog(this.ctx, {
-      level: 'info', module: 'model-config', event: 'model_config.configured',
-      msg: `Configured gateway models (${String(models.length)} models, default '${preferred}').`,
-      data: {
-        provider: providerId, previousStatus, quotaStatus: 'active',
-        baseOrigin: safeModelOrigin(config.baseURL), defaultModel: preferred, modelCount: models.length,
-        fallbackActive: nextFallbackRevision !== null, fallbackRevision: nextFallbackRevision,
-      },
-    })
+    logFallbackSwitch()
     await this.selectDefault()
   }
 

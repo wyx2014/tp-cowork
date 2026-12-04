@@ -2,7 +2,9 @@ import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { MAX_DIAGNOSTIC_BUNDLE_BYTES } from '../../tpcowork-diagnostics/src/archive.ts'
 import type { CollectBundleOptions, CollectedDiagnosticsBundle, DiagnosticLogInput, DiagnosticsManifest } from '../../tpcowork-diagnostics/src/contract.ts'
+import { maskSecrets } from '../../tpcowork-diagnostics/src/mask-secrets.ts'
 import { createZip } from '../../tpcowork-diagnostics/src/zip.ts'
 import { ownerPeer } from '../../../../deepseek-harness/packages/api/gateway/tests/peer.ts'
 import { hubFixture, secret } from './tpcoworkhub-fixture.ts'
@@ -10,36 +12,40 @@ import { hubFixture, secret } from './tpcoworkhub-fixture.ts'
 const TINY_PNG_DATA_URL = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]).toString('base64')
 const ISSUE_ID = '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043'
 
-function dummyManifest(profile: 'full' | 'compact'): DiagnosticsManifest {
+function dummyManifest(): DiagnosticsManifest {
   return {
     schemaVersion: 2,
     generatedAt: new Date().toISOString(),
     windowHours: 24,
-    profile,
+    maxBytes: MAX_DIAGNOSTIC_BUNDLE_BYTES,
     redactionVersion: 2,
     hasSession: true,
     sessionId: 'sess_diag_1',
+    truncated: false,
+    omittedLines: 0,
+    omittedTimeRange: null,
     counts: { totalLines: 1, error: 1, warn: 0, info: 0, debug: 0, crashes: 0 },
     modules: ['skillhub'],
     processes: ['host'],
+    environment: { platform: process.platform, arch: process.arch, osRelease: 'test', fallbackActive: false, proxyConfigured: false },
     topErrors: [],
     files: [{ path: 'logs/host.jsonl', bytes: 64, lines: 1, truncated: false }],
     omitted: [],
   }
 }
 
-async function makeTempBundle(profile: 'full' | 'compact', payload = 'log-line'): Promise<{ bundle: CollectedDiagnosticsBundle; disposed: () => boolean }> {
+async function makeTempBundle(payload = 'log-line', overrideSizeBytes?: number): Promise<{ bundle: CollectedDiagnosticsBundle; disposed: () => boolean }> {
   const dir = await mkdtemp(join(tmpdir(), 'tpcowork-bundle-test-'))
-  const zipPath = join(dir, `bundle-${profile}.zip`)
-  const zip = await createZip([{ name: 'manifest.json', data: Buffer.from(JSON.stringify(dummyManifest(profile))) }, { name: 'logs/host.jsonl', data: Buffer.from(payload) }])
+  const zipPath = join(dir, 'bundle.zip')
+  const zip = await createZip([{ name: 'manifest.json', data: Buffer.from(JSON.stringify(dummyManifest())) }, { name: 'logs/host.jsonl', data: Buffer.from(payload) }])
   await writeFile(zipPath, zip)
   let wasDisposed = false
   return {
     bundle: {
       zipPath,
-      sizeBytes: zip.byteLength,
+      sizeBytes: overrideSizeBytes ?? zip.byteLength,
       sha256: '0'.repeat(64),
-      manifest: dummyManifest(profile),
+      manifest: dummyManifest(),
       dispose: async () => {
         wasDisposed = true
         await rm(dir, { recursive: true, force: true })
@@ -49,16 +55,16 @@ async function makeTempBundle(profile: 'full' | 'compact', payload = 'log-line')
   }
 }
 
-describe('Feedback multipart diagnostics upload, fallback and structured Hub logs', () => {
-  it('streams binary ZIP + decoded screenshots to /attachments/upload and disposes temp bundle', async () => {
+describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs', () => {
+  it('streams binary ZIP (10 MiB cap, no profile) + screenshots to /attachments/upload and disposes temp bundle', async () => {
     const { ctx, state, service } = await hubFixture()
     const logs: DiagnosticLogInput[] = []
     const collectCalls: CollectBundleOptions[] = []
-    const created = await makeTempBundle('full')
+    const created = await makeTempBundle()
     onTestFinished(async () => { await created.bundle.dispose() })
     ctx.provide('diagnostics' as never, {
       log: (entry: DiagnosticLogInput) => { logs.push(entry) },
-      maskSecrets: (text: string) => text,
+      maskSecrets,
       registerEnvironmentContributor: () => () => {},
       registerLogSource: () => () => {},
       collectBundle: async (options: CollectBundleOptions = {}) => {
@@ -122,11 +128,10 @@ describe('Feedback multipart diagnostics upload, fallback and structured Hub log
     expect(collectCalls).toEqual([
       {
         windowHours: 24,
-        maxCompressedBytes: 50 * 1024 * 1024,
+        maxCompressedBytes: MAX_DIAGNOSTIC_BUNDLE_BYTES,
         sessionId: 'sess_diag_1',
         includeSession: true,
         includeCrashes: true,
-        profile: 'full',
       },
     ])
     expect(parsedUpload).toEqual({
@@ -143,82 +148,72 @@ describe('Feedback multipart diagnostics upload, fallback and structured Hub log
     expect(logs.some(entry => entry.module === 'feedback' && entry.event === 'feedback.attachments.uploaded')).toBe(true)
   })
 
-  it('auto-downgrades to compact 8 MiB profile once on HTTP 413 and attaches logError', async () => {
+  it('fails explicitly on HTTP 413 without compact retry, logs real error message/stack, and disposes temp bundle', async () => {
     const { ctx, state, service } = await hubFixture()
-    const profiles: Array<string | undefined> = []
-    const bundles: Array<{ bundle: CollectedDiagnosticsBundle; disposed: () => boolean }> = []
+    const logs: DiagnosticLogInput[] = []
+    const created = await makeTempBundle()
+    onTestFinished(async () => { await created.bundle.dispose() })
+    const collectBundle = vi.fn(async () => created.bundle)
     ctx.provide('diagnostics' as never, {
-      log: () => {},
-      maskSecrets: (text: string) => text,
+      log: (entry: DiagnosticLogInput) => { logs.push(entry) },
+      maskSecrets,
       registerEnvironmentContributor: () => () => {},
       registerLogSource: () => () => {},
-      collectBundle: async (options: CollectBundleOptions = {}) => {
-        profiles.push(options.profile)
-        const next = await makeTempBundle(options.profile ?? 'full', options.profile === 'compact' ? 'compact' : 'full-data')
-        bundles.push(next)
-        return next.bundle
-      },
+      collectBundle,
     })
-    onTestFinished(async () => { await Promise.all(bundles.map(item => item.bundle.dispose())) })
 
-    let attempt = 0
-    let secondLogError = ''
-    state.override = async (req, res, bytes) => {
+    let attempts = 0
+    state.override = async (req, res) => {
       if (req.url !== `/tpcoworkapi/feedback/issues/${ISSUE_ID}/attachments/upload`) return false
-      attempt++
-      if (attempt === 1) {
-        res.statusCode = 413
-        res.end('Payload Too Large')
-        return true
-      }
-      const form = await new Request('http://fixture', {
-        method: 'POST',
-        headers: { 'content-type': req.headers['content-type']! },
-        body: new Uint8Array(bytes),
-      }).formData()
-      secondLogError = String(form.get('logError') ?? '')
-      res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({ code: 200, data: { id: ISSUE_ID, logStatus: 'uploaded' } }))
+      attempts++
+      res.statusCode = 413
+      res.end('Payload Too Large')
       return true
     }
 
     await service.acceptBrowserSession({ token: secret })
-    const receipt = await ctx.typertGateway.invoke({
+    await expect(ctx.typertGateway.invoke({
       peer: ownerPeer(ctx),
       namespace: 'toolboxTpcoworkHub',
       method: 'attachFeedbackIssue',
       args: { request: { id: ISSUE_ID, images: [], includeLogs: true, includeSession: false } },
-    })
+    })).rejects.toThrow()
 
-    expect(receipt).toBe(ISSUE_ID)
-    expect(attempt).toBe(2)
-    expect(profiles).toEqual(['full', 'compact'])
-    expect(secondLogError).toContain('413')
-    expect(bundles.every(item => item.disposed())).toBe(true)
+    expect(attempts).toBe(1)
+    expect(collectBundle).toHaveBeenCalledTimes(1)
+    expect(created.disposed()).toBe(true)
+    const failed = logs.find(entry => entry.event === 'feedback.attachments.failed')
+    expect(failed?.level).toBe('error')
+    expect(failed?.data?.httpStatus).toBe(413)
+    const loggedError = failed?.error as { code?: string; message?: string; stack?: string } | undefined
+    expect(loggedError?.code).toBe('tpcoworkhub/payload-too-large')
+    expect(loggedError?.message).toBeTruthy()
+    expect(loggedError?.message).not.toBe('[object Object]')
+    expect(loggedError?.stack).toBeTruthy()
   })
 
-  it('falls back to legacy PUT /attachments on HTTP 404 or 405', async () => {
+  it('fails explicitly on HTTP 404 without falling back to legacy PUT /attachments', async () => {
     const { ctx, state, service } = await hubFixture()
-    const created = await makeTempBundle('full')
+    const created = await makeTempBundle()
     onTestFinished(async () => { await created.bundle.dispose() })
     ctx.provide('diagnostics' as never, {
       log: () => {},
-      maskSecrets: (text: string) => text,
+      maskSecrets,
       registerEnvironmentContributor: () => () => {},
       registerLogSource: () => () => {},
       collectBundle: async () => created.bundle,
     })
 
-    let putBody: { images?: string[]; logArchive?: string } | undefined
-    state.override = async (req, res, bytes) => {
+    let legacyPutCalled = false
+    state.override = async (req, res) => {
       if (req.url === `/tpcoworkapi/feedback/issues/${ISSUE_ID}/attachments/upload`) {
         res.statusCode = 404
         res.end('Not Found')
         return true
       }
       if (req.method === 'PUT' && req.url === `/tpcoworkapi/feedback/issues/${ISSUE_ID}/attachments`) {
-        putBody = JSON.parse(bytes.toString('utf8')) as { images?: string[]; logArchive?: string }
-        res.setHeader('Content-Type', 'application/json')
+        legacyPutCalled = true
+        res.statusCode = 200
         res.end(JSON.stringify({ code: 200, data: ISSUE_ID }))
         return true
       }
@@ -226,29 +221,66 @@ describe('Feedback multipart diagnostics upload, fallback and structured Hub log
     }
 
     await service.acceptBrowserSession({ token: secret })
-    const receipt = await ctx.typertGateway.invoke({
+    await expect(ctx.typertGateway.invoke({
       peer: ownerPeer(ctx),
       namespace: 'toolboxTpcoworkHub',
       method: 'attachFeedbackIssue',
       args: { request: { id: ISSUE_ID, images: [TINY_PNG_DATA_URL], includeLogs: true } },
-    })
+    })).rejects.toThrow()
 
-    expect(receipt).toBe(ISSUE_ID)
-    expect(putBody?.images).toEqual([TINY_PNG_DATA_URL])
-    expect(putBody?.logArchive?.startsWith('UEsDB')).toBe(true)
+    expect(legacyPutCalled).toBe(false)
     expect(created.disposed()).toBe(true)
   })
 
-  it('still uploads screenshots and logStatus=failed with masked logError when local bundle collection fails', async () => {
+  it('rejects a collected bundle exceeding 10 MiB before uploading and logs feedback.bundle.too_large', async () => {
+    const { ctx, state, service } = await hubFixture()
+    const logs: DiagnosticLogInput[] = []
+    const oversized = await makeTempBundle('oversized', MAX_DIAGNOSTIC_BUNDLE_BYTES + 1)
+    onTestFinished(async () => { await oversized.bundle.dispose() })
+    ctx.provide('diagnostics' as never, {
+      log: (entry: DiagnosticLogInput) => { logs.push(entry) },
+      maskSecrets,
+      registerEnvironmentContributor: () => () => {},
+      registerLogSource: () => () => {},
+      collectBundle: async () => oversized.bundle,
+    })
+
+    let uploadCalled = false
+    state.override = async (req, res) => {
+      if (req.url?.includes('/attachments')) {
+        uploadCalled = true
+        res.statusCode = 200
+        res.end('{}')
+        return true
+      }
+      return false
+    }
+
+    await service.acceptBrowserSession({ token: secret })
+    await expect(ctx.typertGateway.invoke({
+      peer: ownerPeer(ctx),
+      namespace: 'toolboxTpcoworkHub',
+      method: 'attachFeedbackIssue',
+      args: { request: { id: ISSUE_ID, images: [], includeLogs: true } },
+    })).rejects.toThrow()
+
+    expect(uploadCalled).toBe(false)
+    expect(oversized.disposed()).toBe(true)
+    const errLog = logs.find(entry => entry.event === 'feedback.bundle.too_large')
+    expect(errLog?.level).toBe('error')
+    expect((errLog?.error as { message?: string } | undefined)?.message).not.toBe('[object Object]')
+  })
+
+  it('uploads screenshots with logStatus=failed and logs intact error.message + error.stack when local collection fails', async () => {
     const { ctx, state, service } = await hubFixture()
     const logs: DiagnosticLogInput[] = []
     ctx.provide('diagnostics' as never, {
       log: (entry: DiagnosticLogInput) => { logs.push(entry) },
-      maskSecrets: (text: string) => text,
+      maskSecrets,
       registerEnvironmentContributor: () => () => {},
       registerLogSource: () => () => {},
       collectBundle: vi.fn(async () => {
-        throw new Error('Disk read failed with apiKey="sk-secret1234567890123456"')
+        throw new Error('Disk read failed with OPENAI_API_KEY=sk-secret1234567890123456')
       }),
     })
 
@@ -285,7 +317,15 @@ describe('Feedback multipart diagnostics upload, fallback and structured Hub log
     expect(receivedForm?.imageCount).toBe(1)
     expect(receivedForm?.logError).toContain('Disk read failed')
     expect(receivedForm?.logError).not.toContain('sk-secret1234567890123456')
-    expect(logs.some(entry => entry.module === 'feedback' && entry.event === 'feedback.bundle.collect_failed')).toBe(true)
+
+    const collectFail = logs.find(entry => entry.module === 'feedback' && entry.event === 'feedback.bundle.collect_failed')
+    expect(collectFail).toBeDefined()
+    const loggedError = collectFail?.error as { name?: string; message?: string; stack?: string } | undefined
+    expect(loggedError?.name).toBe('Error')
+    expect(loggedError?.message).toContain('Disk read failed')
+    expect(loggedError?.message).not.toBe('[object Object]')
+    expect(loggedError?.message).not.toContain('sk-secret1234567890123456')
+    expect(loggedError?.stack).toContain('Disk read failed')
   })
 
   it('classifies HTTP failure log tags by route instead of labeling non-download routes as [hub-download]', async () => {
@@ -293,10 +333,10 @@ describe('Feedback multipart diagnostics upload, fallback and structured Hub log
     const logs: DiagnosticLogInput[] = []
     ctx.provide('diagnostics' as never, {
       log: (entry: DiagnosticLogInput) => { logs.push(entry) },
-      maskSecrets: (text: string) => text,
+      maskSecrets,
       registerEnvironmentContributor: () => () => {},
       registerLogSource: () => () => {},
-      collectBundle: async () => (await makeTempBundle('full')).bundle,
+      collectBundle: async () => (await makeTempBundle()).bundle,
     })
 
     state.override = (req, res) => {
@@ -322,5 +362,11 @@ describe('Feedback multipart diagnostics upload, fallback and structured Hub log
     expect(httpFailure?.msg).toContain('[feedback] http-failed')
     expect(httpFailure?.msg).not.toContain('[hub-download]')
     expect(httpFailure?.data?.httpStatus).toBe(502)
+
+    const submitFail = logs.find(entry => entry.event === 'feedback.submit_failed')
+    const submitErr = submitFail?.error as { message?: string; stack?: string } | undefined
+    expect(submitErr?.message).toBeTruthy()
+    expect(submitErr?.message).not.toBe('[object Object]')
+    expect(submitErr?.stack).toBeTruthy()
   })
 })

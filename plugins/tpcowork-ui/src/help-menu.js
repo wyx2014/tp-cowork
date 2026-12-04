@@ -5,7 +5,7 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
   const maxImages = 5;
   const maxImageBytes = 2 * 1024 * 1024;
   const maxAttachments = 12_000_000;
-  const attachTimeoutMs = 120_000;
+  const attachTimeoutMs = 65_000;
   const imageTypes = ['image/png', 'image/jpeg', 'image/webp'];
   const newDraft = (contact, includeLogs, session = null) => ({
     requestId: crypto.randomUUID(),
@@ -136,6 +136,7 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
     const exportAvailable = typeof desktop?.diagnostics?.exportToFile === 'function' || nativeAvailable;
     const contactKey = accountId ? 'tpcowork.feedback.contact.' + accountId : null;
     const readActiveSession = () => {
+      if (!workspace) return null;
       try {
         const value = typeof currentSession === 'function' ? currentSession() : null;
         return value && typeof value.id === 'string' && value.id ? value : null;
@@ -236,7 +237,7 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
       const controller = new AbortController();
       updateJob(key, { ...job, status: 'sending', error: null, controller });
       const includeLogs = Boolean(snapshot.includeLogs);
-      const includeSession = Boolean(snapshot.includeSession && snapshot.sessionId);
+      const includeSession = Boolean(workspace && snapshot.includeSession && snapshot.sessionId);
       try {
         if (account.getSnapshot().user?.id !== job.accountId) {
           const changed = new Error('Feedback account changed');
@@ -284,7 +285,7 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
       setError('');
       try {
         const includeLogs = Boolean(draft.includeLogs);
-        const includeSession = Boolean(draft.includeSession && draft.sessionId);
+        const includeSession = Boolean(workspace && draft.includeSession && draft.sessionId);
         const common = { requestId: draft.requestId, content: draft.content.trim(), contact: draft.contact.trim() };
         const id = await submitFeedback(
           issue
@@ -352,15 +353,11 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
         return;
       }
       if (action === 'about') { setDialog(action); return; }
-      const activeSession = readActiveSession();
       try {
         if (typeof desktop?.diagnostics?.exportToFile === 'function') {
-          const result = await desktop.diagnostics.exportToFile({
-            windowHours: 24,
-            ...(activeSession?.id ? { sessionId: activeSession.id, includeSession: true } : { includeSession: false }),
-          });
+          const result = await desktop.diagnostics.exportToFile({ windowHours: 24, includeSession: false });
           if (result?.error) {
-            logRenderer('warn', 'ui.diagnostics.export_failed', `Diagnostics export returned error: ${result.error}`, { source: 'preload' }, undefined, activeSession?.id);
+            logRenderer('warn', 'ui.diagnostics.export_failed', `Diagnostics export returned error: ${result.error}`, { source: 'preload' });
             setNotice({ key: 'diagnosticsExportFailed' });
           }
           return;
@@ -368,10 +365,9 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
         await desktop.browserAutomation.request('diagnostics', {
           action: 'export',
           locale: t('feedbackLocale'),
-          ...(activeSession?.id ? { sessionId: activeSession.id, includeSession: true } : {}),
         });
       } catch (err) {
-        logRenderer('warn', 'ui.diagnostics.export_failed', `Diagnostics export failed: ${err?.message ?? String(err)}`, { source: 'help-menu' }, err, activeSession?.id);
+        logRenderer('warn', 'ui.diagnostics.export_failed', `Diagnostics export failed: ${err?.message ?? String(err)}`, { source: 'help-menu' }, err);
         setNotice({ key: 'diagnosticsUnavailable' });
       }
     };
@@ -389,12 +385,12 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
     const formTitle = t(issue ? 'feedbackIssue' : 'feedbackFeature');
     const fit = !issue || attachmentsFit(draft.images);
     const formError = error || (!fit ? 'feedbackAttachmentLimit' : '');
-    const hasSession = Boolean(draft?.sessionId);
+    const hasSession = Boolean(workspace && draft?.sessionId);
     const sessionMetaText = hasSession
       ? (draft.sessionTitle
         ? t('feedbackSessionMeta', { name: draft.sessionTitle, id: draft.sessionId })
         : t('feedbackSessionMetaIdOnly', { id: draft.sessionId }))
-      : t('feedbackNoActiveSession');
+      : '';
     const form = issue || dialog === 'feature' ? h(Modal, {
       open: true, title: formTitle, closeLabel: t('feedbackCancel'), className: 'tpcowork-feedback-dialog', onClose: close,
       footer: h('div', { className: 'tpcowork-feedback-actions' },
@@ -429,13 +425,13 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
           h('span', null, h('strong', null, t('feedbackIncludeLogs')), h('small', null, t('feedbackLogsHint'))),
           h(Switch, { checked: draft.includeLogs, disabled: busy || loadingImages, label: t('feedbackIncludeLogs'),
             onChange: checked => { change('includeLogs', checked); setError(''); } })),
-        h('div', { className: 'tpcowork-feedback-logs', 'data-testid': 'feedback-include-session', 'data-disabled': !hasSession ? 'true' : 'false' },
+        hasSession ? h('div', { className: 'tpcowork-feedback-logs', 'data-testid': 'feedback-include-session' },
           h('span', null,
             h('strong', null, t('feedbackIncludeSession')),
             h('small', { 'data-testid': 'feedback-session-meta' }, sessionMetaText),
-            hasSession ? h('small', null, t('feedbackSessionHint')) : null),
-          h(Switch, { checked: hasSession && draft.includeSession, disabled: busy || loadingImages || !hasSession, label: t('feedbackIncludeSession'),
-            onChange: checked => { change('includeSession', checked); setError(''); } }))) : null,
+            h('small', null, t('feedbackSessionHint'))),
+          h(Switch, { checked: draft.includeSession, disabled: busy || loadingImages, label: t('feedbackIncludeSession'),
+            onChange: checked => { change('includeSession', checked); setError(''); } })) : null) : null,
       busy ? h('p', { className: 'tpcowork-feedback-progress', role: 'status' }, t('feedbackConnecting')) : null,
       formError ? h('p', { role: 'alert', className: 'tpcowork-feedback-error' }, t(formError)) : null)) : null;
 
