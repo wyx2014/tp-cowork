@@ -5,10 +5,18 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
   const maxImages = 5;
   const maxImageBytes = 2 * 1024 * 1024;
   const maxAttachments = 12_000_000;
-  const logAllowance = 1_400_000;
+  const attachTimeoutMs = 65_000;
   const imageTypes = ['image/png', 'image/jpeg', 'image/webp'];
-  const newDraft = (contact, includeLogs) => ({
-    requestId: crypto.randomUUID(), content: '', solution: '', contact, images: [], includeLogs,
+  const newDraft = (contact, includeLogs, session = null) => ({
+    requestId: crypto.randomUUID(),
+    content: '',
+    solution: '',
+    contact,
+    images: [],
+    includeLogs,
+    includeSession: Boolean(includeLogs && session?.id),
+    sessionId: session?.id || '',
+    sessionTitle: session?.title || '',
   });
   const makeImage = (url, name) => ({ id: crypto.randomUUID(), url, name });
   const readImage = file => new Promise((resolve, reject) => {
@@ -17,16 +25,46 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
   });
-  const attachmentsFit = (images, includeLogs) =>
-    images.reduce((total, image) => total + image.url.length, includeLogs ? logAllowance : 0) <= maxAttachments;
-  const nativeRequest = async (desktop, action, timeout) => {
+  const attachmentsFit = images => images.reduce((total, image) => total + image.url.length, 0) <= maxAttachments;
+  const nativeRequest = async (desktop, action, timeout, payload = {}) => {
     let timer;
     try {
       return await Promise.race([
-        desktop.browserAutomation.request('diagnostics', { action }),
+        desktop.browserAutomation.request('diagnostics', { action, ...payload }),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Desktop feedback request timed out')), timeout); }),
       ]);
     } finally { clearTimeout(timer); }
+  };
+  const serializeRendererError = err => {
+    if (!err) return undefined;
+    if (err instanceof Error) {
+      return {
+        name: err.name || 'Error',
+        message: err.message || String(err),
+        ...(err.stack ? { stack: String(err.stack).slice(0, 4000) } : {}),
+      };
+    }
+    return { name: 'Error', message: String(err) };
+  };
+  const classifySubmitError = err => {
+    const code = typeof err?.code === 'string' ? err.code : '';
+    if (code === 'tpcoworkhub/session-expired' || code === 'tpcoworkhub/login-required') return 'feedbackErrorAuth';
+    if (code === 'tpcoworkhub/payload-too-large') return 'feedbackErrorTooLarge';
+    if (code === 'tpcoworkhub/unsupported' || code === 'tpcoworkhub/not-found') return 'feedbackErrorUnsupported';
+    if (code === 'tpcoworkhub/server-error') return 'feedbackErrorServer';
+    if (code === 'tpcoworkhub/timeout' || err?.name === 'TimeoutError') return 'feedbackErrorTimeout';
+    if (code === 'tpcoworkhub/network') return 'feedbackErrorNetwork';
+    return 'feedbackFailed';
+  };
+  const classifyAttachError = err => {
+    const code = typeof err?.code === 'string' ? err.code : '';
+    if (code === 'tpcoworkhub/payload-too-large') return 'feedbackUploadTooLarge';
+    if (code === 'tpcoworkhub/unsupported' || code === 'tpcoworkhub/not-found') return 'feedbackUploadUnsupported';
+    if (code === 'tpcoworkhub/server-error') return 'feedbackUploadServer';
+    if (code === 'tpcoworkhub/timeout' || err?.name === 'TimeoutError') return 'feedbackUploadTimeout';
+    if (code === 'tpcoworkhub/session-expired' || code === 'tpcoworkhub/login-required') return 'feedbackUploadAuth';
+    if (code === 'tpcoworkhub/network') return 'feedbackUploadNetwork';
+    return 'feedbackUploadFailed';
   };
 
   let jobs = [];
@@ -75,7 +113,7 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
         onChange: event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; void accept(files); } })));
   }
 
-  return function HelpMenu({ t, submitFeedback, attachFeedbackIssue, listFeedbackIssues, account, desktop, workspace = false }) {
+  return function HelpMenu({ t, submitFeedback, attachFeedbackIssue, listFeedbackIssues, account, desktop, workspace = false, currentSession = undefined }) {
     const opening = React.useRef(false);
     const readingImages = React.useRef(false);
     const sending = React.useRef(null);
@@ -99,8 +137,34 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
     const allJobs = React.useSyncExternalStore(subscribe, getJobs, getJobs);
     const userJobs = allJobs.filter(job => job.accountId === accountId);
     const selectedJob = userJobs.find(job => job.key === jobKey);
-    const nativeAvailable = typeof desktop.browserAutomation?.request === 'function';
+    const nativeAvailable = typeof desktop?.browserAutomation?.request === 'function';
+    const exportAvailable = nativeAvailable;
     const contactKey = accountId ? 'tpcowork.feedback.contact.' + accountId : null;
+    const readActiveSession = () => {
+      if (!workspace) return null;
+      try {
+        const value = typeof currentSession === 'function' ? currentSession() : null;
+        return value && typeof value.id === 'string' && value.id ? value : null;
+      } catch {
+        return null;
+      }
+    };
+    const logRenderer = (level, event, msg, data = undefined, err = undefined, sessionId = undefined) => {
+      try {
+        void Promise.resolve(desktop?.browserAutomation?.request?.('diagnostics', {
+          action: 'logRendererEvent',
+          entry: {
+            level,
+            module: 'ui',
+            event,
+            msg,
+            ...(sessionId ? { sessionId } : {}),
+            ...(data ? { data } : {}),
+            ...(err !== undefined ? { error: serializeRendererError(err) } : {}),
+          },
+        })).catch(() => undefined);
+      } catch { /* Renderer diagnostics logging is best-effort. */ }
+    };
 
     React.useLayoutEffect(() => {
       if (!workspace) return;
@@ -119,7 +183,12 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
       setIssues(null);
       void listFeedbackIssues({ page: issuePage }, active.signal).then(
         value => { if (!active.signal.aborted) setIssues(value); },
-        () => { if (!active.signal.aborted) setIssues({ error: true }); },
+        err => {
+          if (!active.signal.aborted) {
+            logRenderer('warn', 'ui.feedback.list_failed', `Failed to load issue reports page ${issuePage}`, { page: issuePage, code: err?.code }, err);
+            setIssues({ error: true });
+          }
+        },
       );
       return () => active.abort();
     }, [dialog, issuePage, issuesRevision, listFeedbackIssues]);
@@ -160,12 +229,14 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
       setError('');
       try {
         const images = [...draft.images, ...await Promise.all(files.slice(0, remaining).map(readImage))];
-        if (attachmentsFit(images, draft.includeLogs)) {
+        if (attachmentsFit(images)) {
           change('images', images);
           if (files.length > remaining) setError('feedbackImageLimit');
         } else setError('feedbackAttachmentLimit');
-      } catch { setError('feedbackImageReadError'); }
-      finally { readingImages.current = false; setLoadingImages(false); }
+      } catch (err) {
+        logRenderer('warn', 'ui.feedback.image_read_failed', 'Failed to read selected feedback screenshot', { count: files.length }, err, draft.sessionId || undefined);
+        setError('feedbackImageReadError');
+      } finally { readingImages.current = false; setLoadingImages(false); }
     };
 
     const uploadIssueAttachments = async job => {
@@ -173,27 +244,36 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
       if (jobs.some(current => current.key === key && current.status === 'sending')) return;
       const controller = new AbortController();
       updateJob(key, { ...job, status: 'sending', error: null, controller });
-      let logArchive;
+      const includeLogs = Boolean(snapshot.includeLogs);
+      const includeSession = Boolean(workspace && snapshot.includeSession && snapshot.sessionId);
       try {
-        if (snapshot.includeLogs) {
-          logArchive = await nativeRequest(desktop, 'feedbackLogs', 8000);
-          if (typeof logArchive !== 'string' || logArchive.length > logAllowance) throw new Error('Unavailable logs');
+        if (account.getSnapshot().user?.id !== job.accountId) {
+          const changed = new Error('Feedback account changed');
+          changed.code = 'tpcoworkhub/session-expired';
+          throw changed;
         }
-      } catch {
-        if (!controller.signal.aborted) updateJob(key, { ...job, status: 'error', error: 'feedbackLogsFailed' });
-        return;
-      }
-      if (controller.signal.aborted) return;
-      try {
-        if (account.getSnapshot().user?.id !== job.accountId) throw new Error('Feedback account changed');
         await attachFeedbackIssue({
-          id, images: snapshot.images.map(image => image.url),
-          ...(logArchive ? { logArchive } : {}),
-        }, AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]));
+          id,
+          images: snapshot.images.map(image => image.url),
+          includeLogs,
+          includeSession,
+          ...(includeSession ? { sessionId: snapshot.sessionId } : {}),
+        }, AbortSignal.any([controller.signal, AbortSignal.timeout(attachTimeoutMs)]));
         if (controller.signal.aborted) return;
         showReceipt(key, job.accountId, id);
-      } catch {
-        if (!controller.signal.aborted) updateJob(key, { ...job, status: 'error', error: 'feedbackUploadFailed' });
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          const errorKey = classifyAttachError(err);
+          logRenderer(
+            'warn',
+            'ui.feedback.attach_failed',
+            `Issue attachment upload failed (${err?.code ?? err?.name ?? 'unknown'}): ${err?.message ?? String(err)}`,
+            { issueId: id, code: err?.code, errorKey, includeLogs, includeSession, imageCount: snapshot.images.length },
+            err,
+            includeSession ? snapshot.sessionId : undefined,
+          );
+          updateJob(key, { ...job, status: 'error', error: errorKey });
+        }
       }
     };
 
@@ -206,28 +286,45 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
     const submit = async event => {
       event.preventDefault();
       if (sending.current || readingImages.current || !draft.content.trim()) return;
-      if (issue ? !attachmentsFit(draft.images, draft.includeLogs) : !draft.solution.trim()) return;
+      if (issue ? !attachmentsFit(draft.images) : !draft.solution.trim()) return;
       const active = new AbortController();
       sending.current = active;
       setBusy(true);
       setError('');
       try {
+        const includeLogs = Boolean(draft.includeLogs);
+        const includeSession = Boolean(workspace && draft.includeSession && draft.sessionId);
         const common = { requestId: draft.requestId, content: draft.content.trim(), contact: draft.contact.trim() };
-        const id = await submitFeedback(issue ? { ...common, type: 'issue', images: [] }
-          : { ...common, type: 'feature', solution: draft.solution.trim() }, active.signal);
+        const id = await submitFeedback(
+          issue
+            ? { ...common, type: 'issue', images: [], includeLogs, includeSession }
+            : { ...common, type: 'feature', solution: draft.solution.trim() },
+          active.signal,
+        );
         if (active.signal.aborted) return;
-        if (issue && (draft.images.length || draft.includeLogs)) {
+        if (issue && (draft.images.length || includeLogs || includeSession)) {
           setDialog(null);
           void uploadIssueAttachments({ key: draft.requestId, id, accountId, snapshot: draft });
         } else {
           showReceipt(draft.requestId, accountId, id);
           if (issue) {
-            setDraft(newDraft(draft.contact, nativeAvailable));
+            setDraft(newDraft(draft.contact, true, readActiveSession()));
             showIssues();
           } else setDialog(null);
         }
-      } catch {
-        if (!active.signal.aborted) setError('feedbackFailed');
+      } catch (err) {
+        if (!active.signal.aborted) {
+          const errorKey = classifySubmitError(err);
+          logRenderer(
+            'warn',
+            'ui.feedback.submit_failed',
+            `Feedback submission failed (${err?.code ?? err?.name ?? 'unknown'}): ${err?.message ?? String(err)}`,
+            { type: issue ? 'issue' : 'feature', code: err?.code, errorKey },
+            err,
+            draft.sessionId || undefined,
+          );
+          setError(errorKey);
+        }
       } finally {
         if (active.signal.aborted) setError('feedbackCancelled');
         sending.current = null;
@@ -243,7 +340,8 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
       if (action === 'issue' || action === 'feature') {
         let contact = '';
         try { contact = contactKey ? localStorage.getItem(contactKey) || '' : ''; } catch { /* Optional preference. */ }
-        const next = newDraft(contact.slice(0, 200), action === 'issue' && nativeAvailable);
+        const activeSession = action === 'issue' ? readActiveSession() : null;
+        const next = newDraft(contact.slice(0, 200), action === 'issue', activeSession);
         if (action === 'issue' && nativeAvailable) {
           opening.current = true;
           try {
@@ -253,7 +351,9 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
             if (typeof url === 'string' && url.startsWith('data:image/jpeg;base64,') && url.length <= 2_800_000) {
               next.images.push(makeImage(url, t('feedbackAutoScreenshot')));
             }
-          } catch { /* A failed capture must not prevent reporting the issue. */ }
+          } catch (err) {
+            logRenderer('warn', 'ui.feedback.screenshot_failed', 'Auto window screenshot capture failed', undefined, err, activeSession?.id);
+          }
           finally { opening.current = false; }
         }
         setDraft(next);
@@ -261,8 +361,19 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
         return;
       }
       if (action === 'about') { setDialog(action); return; }
-      try { await desktop.browserAutomation.request('diagnostics', { action: 'export', locale: t('feedbackLocale') }); }
-      catch { setNotice({ key: 'diagnosticsUnavailable' }); }
+      try {
+        const result = await desktop.browserAutomation.request('diagnostics', {
+          action: 'export',
+          locale: t('feedbackLocale'),
+        });
+        if (result?.status === 'failed') {
+          logRenderer('warn', 'ui.diagnostics.export_failed', `Diagnostics export returned error: ${result.message ?? 'unknown'}`, { source: 'help-menu' });
+          setNotice({ key: 'diagnosticsExportFailed' });
+        }
+      } catch (err) {
+        logRenderer('warn', 'ui.diagnostics.export_failed', `Diagnostics export failed: ${err?.message ?? String(err)}`, { source: 'help-menu' }, err);
+        setNotice({ key: 'diagnosticsUnavailable' });
+      }
     };
     const showIssues = () => { setIssues(null); setIssuePage(1); setDialog('issues'); };
     const field = (key, label, placeholder, maxLength) => h('label', { className: 'tpcowork-feedback-field' },
@@ -276,8 +387,14 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
     const statusLabel = { new: 'feedbackStatusNew', in_progress: 'feedbackStatusWorking', closed: 'feedbackStatusClosed' };
     const issue = dialog === 'issue';
     const formTitle = t(issue ? 'feedbackIssue' : 'feedbackFeature');
-    const fit = !issue || attachmentsFit(draft.images, draft.includeLogs);
+    const fit = !issue || attachmentsFit(draft.images);
     const formError = error || (!fit ? 'feedbackAttachmentLimit' : '');
+    const hasSession = Boolean(workspace && draft?.sessionId);
+    const sessionMetaText = hasSession
+      ? (draft.sessionTitle
+        ? t('feedbackSessionMeta', { name: draft.sessionTitle, id: draft.sessionId })
+        : t('feedbackSessionMetaIdOnly', { id: draft.sessionId }))
+      : '';
     const form = issue || dialog === 'feature' ? h(Modal, {
       open: true, title: formTitle, closeLabel: t('feedbackCancel'), className: 'tpcowork-feedback-dialog', onClose: close,
       footer: h('div', { className: 'tpcowork-feedback-actions' },
@@ -307,10 +424,18 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
       h('label', { className: 'tpcowork-feedback-field' }, h('span', { className: 'tpcowork-feedback-label' }, t('feedbackContact')),
         h('input', { type: 'text', inputMode: 'email', autoComplete: 'email', maxLength: 200, disabled: busy,
           value: draft.contact, placeholder: t('feedbackContactPlaceholder'), onChange: event => updateContact(event.target.value) })),
-      issue && nativeAvailable ? h('div', { className: 'tpcowork-feedback-logs' },
-        h('span', null, h('strong', null, t('feedbackIncludeLogs')), h('small', null, t('feedbackLogsHint'))),
-        h(Switch, { checked: draft.includeLogs, disabled: busy || loadingImages, label: t('feedbackIncludeLogs'),
-          onChange: checked => { change('includeLogs', checked); setError(''); } })) : null,
+      issue ? h('div', { className: 'tpcowork-feedback-switches' },
+        h('div', { className: 'tpcowork-feedback-logs', 'data-testid': 'feedback-include-logs' },
+          h('span', null, h('strong', null, t('feedbackIncludeLogs')), h('small', null, t('feedbackLogsHint'))),
+          h(Switch, { checked: draft.includeLogs, disabled: busy || loadingImages, label: t('feedbackIncludeLogs'),
+            onChange: checked => { change('includeLogs', checked); setError(''); } })),
+        hasSession ? h('div', { className: 'tpcowork-feedback-logs', 'data-testid': 'feedback-include-session' },
+          h('span', null,
+            h('strong', null, t('feedbackIncludeSession')),
+            h('small', { 'data-testid': 'feedback-session-meta' }, sessionMetaText),
+            h('small', null, t('feedbackSessionHint'))),
+          h(Switch, { checked: draft.includeSession, disabled: busy || loadingImages, label: t('feedbackIncludeSession'),
+            onChange: checked => { change('includeSession', checked); setError(''); } })) : null) : null,
       busy ? h('p', { className: 'tpcowork-feedback-progress', role: 'status' }, t('feedbackConnecting')) : null,
       formError ? h('p', { role: 'alert', className: 'tpcowork-feedback-error' }, t(formError)) : null)) : null;
 
@@ -346,8 +471,8 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
     const jobDialog = selectedJob && selectedJob.status !== 'success' ? h(Modal, { open: true, title: t('feedbackIssue'),
       closeLabel: t('feedbackCancel'), className: 'tpcowork-feedback-dialog', onClose: () => setJobKey(null),
       footer: h('div', { className: 'tpcowork-feedback-actions' }, h('div', null,
-        selectedJob.error === 'feedbackLogsFailed' ? h(Button, { type: 'button', variant: 'outline',
-          onClick: () => { void uploadIssueAttachments({ ...selectedJob, snapshot: { ...selectedJob.snapshot, includeLogs: false } }); } },
+        selectedJob.status === 'error' && (selectedJob.snapshot.includeLogs || selectedJob.snapshot.includeSession) ? h(Button, { type: 'button', variant: 'outline',
+          onClick: () => { void uploadIssueAttachments({ ...selectedJob, snapshot: { ...selectedJob.snapshot, includeLogs: false, includeSession: false } }); } },
         t('feedbackRetryWithoutLogs')) : null,
         selectedJob.status === 'sending' ? h(Button, { type: 'button', variant: 'outline', onClick: () => pauseUpload(selectedJob) }, t('feedbackPauseUpload'))
           : h(Button, { type: 'button', variant: 'primary', onClick: () => { void uploadIssueAttachments(selectedJob); } },
@@ -359,7 +484,8 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
       selectedJob.snapshot.contact ? h('p', null, selectedJob.snapshot.contact) : null,
       h('small', null, t('feedbackImages') + ' · ' + selectedJob.snapshot.images.length),
       selectedJob.snapshot.images.length ? h(ImageThumbnails, { t, images: selectedJob.snapshot.images, preview: setPreview }) : null,
-      selectedJob.snapshot.includeLogs ? h('small', null, t('feedbackIncludeLogs')) : null)) : null;
+      selectedJob.snapshot.includeLogs ? h('small', null, t('feedbackIncludeLogs')) : null,
+      selectedJob.snapshot.includeSession && selectedJob.snapshot.sessionId ? h('small', null, t('feedbackIncludeSession') + ' · ' + selectedJob.snapshot.sessionId) : null)) : null;
 
     const menu = h('div', {
       className: workspace ? 'tpcowork-help tpcowork-help-workspace' + (corner ? '' : ' tpcowork-help-floating') : 'tpcowork-help',
@@ -378,7 +504,7 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
           { id: 'issue', label: t('feedbackIssue') },
           { id: 'feature', label: t('feedbackFeature') },
           { type: 'separator', id: 'desktop' },
-          ...(nativeAvailable ? [{ id: 'logs', label: t('feedbackExportLogs') }] : []),
+          ...(exportAvailable ? [{ id: 'logs', label: t('feedbackExportLogs') }] : []),
           { id: 'about', label: t('feedbackAbout') },
         ],
       }),

@@ -30,6 +30,8 @@ export const feedbackSchema = z.discriminatedUnion('type', [
   feedbackAttachments.extend({
     type: z.literal('issue'), requestId: z.string().uuid(), content: z.string().trim().min(1).max(4000),
     contact: z.string().trim().max(250).optional(),
+    includeLogs: z.boolean().optional(),
+    includeSession: z.boolean().optional(),
   }),
   z.object({
     type: z.literal('feature'), requestId: z.string().uuid(), content: z.string().trim().min(1).max(2000),
@@ -37,8 +39,12 @@ export const feedbackSchema = z.discriminatedUnion('type', [
   }).strict(),
 ]).refine(request => request.type !== 'issue' || attachmentsFit(request), attachmentLimit)
 export const feedbackReceiptSchema = z.string().uuid()
-export const feedbackIssueAttachments = feedbackAttachments.extend({ id: feedbackReceiptSchema })
-  .refine(attachmentsFit, attachmentLimit)
+export const feedbackIssueAttachments = feedbackAttachments.extend({
+  id: feedbackReceiptSchema,
+  includeLogs: z.boolean().optional(),
+  includeSession: z.boolean().optional(),
+  sessionId: z.string().min(1).max(200).optional(),
+}).strict().refine(attachmentsFit, attachmentLimit)
 export const feedbackIssueQuery = z.object({ page: z.number().int().min(1).max(10000) }).strict()
 export const feedbackIssuePage = z.object({
   items: z.array(z.object({

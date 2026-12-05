@@ -19,6 +19,7 @@ import type {} from '../../../../tpcowork-experts/src/host.ts'
 import { teamItem } from '../../../../tpcowork-experts/src/teams.ts'
 import { nameTeamSession } from '../../../../tpcowork-experts/src/native-presentation.ts'
 import { teamInputRecord, teamInputSchema } from '../../../../tpcowork-experts/src/team-input.ts'
+import { emitDiagnosticLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 
 export const name = 'toolbox-teams'
 export const inject = ['typert', 'experts', 'agents', 'sessions', 'sessionController', 'workingDirectory', 'systemPrompt', 'toolboxSkills', 'toolboxMcp', 'toolboxMcpRuntime']
@@ -107,10 +108,24 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
     })
     ctx.on('agent/status', ({ agent, status }) => {
       if (status !== 'idle' || !this.runningChoices.has(agent)) return
+      const choice = this.runningChoices.get(agent)
       const work = this.release(agent).then(() => ctx.experts.reconcile(agent))
       this.cleanup.set(agent, work)
       void work.then(() => { if (this.cleanup.get(agent) === work) this.cleanup.delete(agent) })
-        .catch(() => { ctx.logger.warn('experts: 任务清理或交付核对失败。') })
+        .catch(error => {
+          emitDiagnosticLog(ctx, {
+            level: 'warn',
+            module: 'experts',
+            event: 'experts.cleanup.failed',
+            msg: 'Expert task cleanup or delivery reconciliation failed.',
+            sessionId: agent.id,
+            data: {
+              ...(choice?.taskId ? { taskId: choice.taskId } : {}),
+              ...(choice?.team?.id ? { teamId: choice.team.id } : {}),
+            },
+            error,
+          })
+        })
     })
     ctx.on('agent/disposed', async ({ agent }) => {
       try { await this.cleanup.get(agent); await this.release(agent) }

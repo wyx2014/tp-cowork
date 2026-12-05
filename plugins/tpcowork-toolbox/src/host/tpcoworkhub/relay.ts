@@ -44,6 +44,14 @@ const DROPPED = new Set(['host', 'connection', 'keep-alive', 'proxy-authorizatio
 /** fetch decodes compressed bodies, so the API's encoding and length no longer describe what the relay sends. */
 const DROPPED_RESPONSE = new Set([...DROPPED, 'content-encoding', 'set-cookie'])
 
+export type RelayLogCallback = (
+  level: 'debug' | 'info' | 'warn' | 'error',
+  event: string,
+  msg: string,
+  data?: Record<string, unknown>,
+  error?: unknown,
+) => void
+
 export interface RelayOptions {
   /** API name → base URL; `hub` is added by the caller from the Hub endpoint. */
   apis(): ReadonlyMap<string, string>
@@ -53,6 +61,8 @@ export interface RelayOptions {
   unauthorized(api: string, token: string): Promise<void> | void
   timeoutMs: number
   maxBytes: number
+  /** Optional structured diagnostic log callback. */
+  log?: RelayLogCallback
 }
 
 /** Validate configured API base URLs: plain HTTP(S) with no credentials, query or fragment. */
@@ -103,21 +113,32 @@ export async function startRelay(options: RelayOptions): Promise<{ url: string; 
   const expected = Buffer.from(key)
   const server: Server = createServer((request, response) => { void handle(request, response) })
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const startedAt = Date.now()
+    const method = request.method ?? 'GET'
+    const safePath = (request.url ?? '/').split('?')[0] ?? '/'
+    const failAndLog = (code: RelayErrorCode, extra: { api?: string; upstreamStatus?: number; error?: unknown } = {}): void => {
+      options.log?.('warn', 'skillhub.relay.failed', `Skill API relay failed: ${code}.`, {
+        code, method, path: safePath, durationMs: Date.now() - startedAt,
+        ...(extra.api ? { api: extra.api } : {}),
+        ...(extra.upstreamStatus !== undefined ? { upstreamStatus: extra.upstreamStatus } : {}),
+      }, extra.error)
+      fail(response, code)
+    }
     try {
       const given = Buffer.from(String(request.headers[RELAY_KEY_HEADER] ?? ''))
-      if (given.length !== expected.length || !timingSafeEqual(given, expected)) { fail(response, 'bad-key'); return }
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) { failAndLog('bad-key'); return }
       let target = relayTarget(request.url ?? '/', options.apis())
-      if (typeof target === 'string') { fail(response, target); return }
+      if (typeof target === 'string') { failAndLog(target); return }
       let token: string
       try { token = await options.token() }
-      catch (error) { fail(response, error instanceof RelayAuthError ? error.code : 'login-required'); return }
+      catch (error) { failAndLog(error instanceof RelayAuthError ? error.code : 'login-required', { api: target.api, error }); return }
       if (target.api === HUB_API) {
         const refreshed = relayTarget(request.url ?? '/', options.apis())
-        if (typeof refreshed === 'string') { fail(response, refreshed); return }
+        if (typeof refreshed === 'string') { failAndLog(refreshed, { api: target.api }); return }
         target = refreshed
       }
-      const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await readBody(request, options.maxBytes)
-      if (body === 'too-large') { fail(response, 'too-large'); return }
+      const body = method === 'GET' || method === 'HEAD' ? undefined : await readBody(request, options.maxBytes)
+      if (body === 'too-large') { failAndLog('too-large', { api: target.api }); return }
       const headers = new Headers()
       for (const [name, value] of Object.entries(request.headers)) {
         if (value === undefined || DROPPED.has(name)) continue
@@ -127,17 +148,22 @@ export async function startRelay(options: RelayOptions): Promise<{ url: string; 
       let upstream: Response
       try {
         // Redirects are returned to the script, never followed with the user's login attached.
-        upstream = await fetch(target.url, { method: request.method ?? 'GET', headers, ...(body?.length ? { body: new Uint8Array(body) } : {}), redirect: 'manual', signal: AbortSignal.timeout(options.timeoutMs) })
-      } catch { fail(response, 'upstream-unreachable'); return }
+        upstream = await fetch(target.url, { method, headers, ...(body?.length ? { body: new Uint8Array(body) } : {}), redirect: 'manual', signal: AbortSignal.timeout(options.timeoutMs) })
+      } catch (error) { failAndLog('upstream-unreachable', { api: target.api, error }); return }
       if (upstream.status === 401 && target.api === HUB_API) await options.unauthorized(target.api, token)
       const payload = Buffer.from(await upstream.arrayBuffer())
-      if (payload.length > options.maxBytes) { fail(response, 'too-large'); return }
+      if (payload.length > options.maxBytes) { failAndLog('too-large', { api: target.api, upstreamStatus: upstream.status }); return }
+      if (upstream.status >= 400) {
+        options.log?.('warn', 'skillhub.relay.upstream_error', `Skill API relay upstream returned HTTP ${String(upstream.status)}.`, {
+          api: target.api, method, path: safePath, upstreamStatus: upstream.status, durationMs: Date.now() - startedAt,
+        })
+      }
       const out: Record<string, string> = {}
       upstream.headers.forEach((value, name) => { if (!DROPPED_RESPONSE.has(name)) out[name] = value })
       response.writeHead(upstream.status, out)
       response.end(payload)
-    } catch {
-      fail(response, 'upstream-unreachable')
+    } catch (error) {
+      failAndLog('upstream-unreachable', { error })
     }
   }
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => resolve()) })

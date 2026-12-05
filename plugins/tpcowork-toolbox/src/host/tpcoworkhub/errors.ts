@@ -25,6 +25,9 @@ const messages: Record<string, string> = {
   'publish-rejected': '商店拒绝上传，请检查名称、版本和权限后重试。',
   'publish-uncertain': '上传请求已发送，结果未确认。请先检查商店，避免重复发布。',
   'request-conflict': '该请求标识已用于其他上传，请重新操作。',
+  'payload-too-large': '附件体积超出服务器限制，请减少截图数量或取消勾选日志后重试。',
+  'unsupported': '服务端接口不可用或版本不兼容，请联系管理员或升级服务后重试。',
+  'server-error': 'TP Cowork Hub 服务暂时异常，请稍后重试。',
 }
 /** Never retain a remote body, URL, credential value or original exception as the cause. */
 export class TpcoworkHubError extends RemoteError<TpcoworkHubCode> {

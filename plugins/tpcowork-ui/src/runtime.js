@@ -116,7 +116,28 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
           h('div', { className: 'tpcowork-setting-description' }, t('guideReopenDescription'))),
         // The guide is a full-window page, so Settings closes first rather than covering it.
         h(primitives.Button, { variant: 'outline', onClick: () => { primitives.closeTopModal(document); guide.show(); } }, t('guideReopen')))));
-      installDiagnosticsSettings(ctx, React, primitives, generalLayout().rows['tpcowork-diagnostics']);
+      const currentSession = () => {
+        try {
+          const panel = ctx.get('layout')?.panelInfo?.getSnapshot?.()?.activePanelId;
+          if (panel != null) return null;
+          const byId = ctx.get('sessions')?.list?.getSnapshot?.()?.byId;
+          if (!byId || typeof byId !== 'object') return null;
+          const row = Object.values(byId).find(item => (item?.retainedBy?.mainView ?? 0) > 0);
+          if (!row?.id) return null;
+          const title = typeof row.displayTitle === 'string' ? row.displayTitle.trim() : '';
+          return { id: row.id, ...(title ? { title } : {}) };
+        } catch {
+          return null;
+        }
+      };
+      installRendererDiagnostics(ctx, window.dshDesktop?.browserAutomation, window);
+      installDiagnosticsSettings(
+        ctx,
+        React,
+        primitives,
+        generalLayout().rows['tpcowork-diagnostics'],
+        window.dshDesktop?.browserAutomation,
+      );
       installAppearanceSettings(ctx, React, primitives);
       // 界面字号: the text size setting moves all interface text, as in the reference product, not only chat content.
       ctx.effect(() => scaleInterfaceText(), 'tpcowork: interface font size');
@@ -180,8 +201,51 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
       const desktop = window.dshDesktop;
       if (desktop?.tpcoworkHub) {
         const feedbackRequest = method => async (request, signal) => {
-          const result = await ctx.get('remote.toolboxTpcoworkHub')?.[method]?.(request, signal);
-          if (!result?.ok) throw new Error('SkillHub feedback request failed');
+          const rpc = ctx.get('remote.toolboxTpcoworkHub');
+          if (typeof rpc?.[method] !== 'function') {
+            const missing = new Error('Feedback service is not available');
+            missing.code = 'tpcoworkhub/not-configured';
+            try {
+              void Promise.resolve(desktop?.browserAutomation?.request?.('diagnostics', {
+                action: 'logRendererEvent',
+                entry: {
+                  level: 'error',
+                  module: 'ui',
+                  event: 'ui.feedback.service_unavailable',
+                  msg: `Feedback RPC service method '${method}' is unavailable`,
+                  data: { method },
+                },
+              })).catch(() => undefined);
+            } catch { /* best-effort renderer diagnostic log */ }
+            throw missing;
+          }
+          const result = await rpc[method](request, signal);
+          if (!result?.ok) {
+            const errCode = typeof result?.error?.code === 'string' ? result.error.code : 'tpcoworkhub/operation-failed';
+            const errMsg = typeof result?.error?.message === 'string' && result.error.message
+              ? result.error.message
+              : `SkillHub feedback request '${method}' failed (${errCode})`;
+            const failure = new Error(errMsg);
+            failure.code = errCode;
+            if (result?.error?.details !== undefined) failure.details = result.error.details;
+            if (!signal?.aborted) {
+              try {
+                void Promise.resolve(desktop?.browserAutomation?.request?.('diagnostics', {
+                  action: 'logRendererEvent',
+                  entry: {
+                    level: 'warn',
+                    module: 'ui',
+                    event: 'ui.feedback.rpc_failed',
+                    msg: errMsg,
+                    ...(typeof request?.sessionId === 'string' ? { sessionId: request.sessionId } : {}),
+                    data: { method, code: errCode },
+                    error: { name: 'RemoteError', message: errMsg },
+                  },
+                })).catch(() => undefined);
+              } catch { /* best-effort renderer diagnostic log */ }
+            }
+            throw failure;
+          }
           return result.value;
         };
         const submitFeedback = feedbackRequest('submitFeedback');
@@ -190,7 +254,10 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
         for (const [name, workspace] of [['shell.overlay', true], ['settings.action', false]]) {
           ctx.slots.inject(name, () => ctx.slots.register({
             name, id: 'tpcowork-help', locale: 'tpcowork', order: 100,
-            inject: () => ({ submitFeedback, attachFeedbackIssue, listFeedbackIssues, account: account.source, desktop, workspace }),
+            inject: () => ({
+              submitFeedback, attachFeedbackIssue, listFeedbackIssues, account: account.source, desktop, workspace,
+              ...(workspace ? { currentSession } : {}),
+            }),
           }, HelpMenu));
         }
       }

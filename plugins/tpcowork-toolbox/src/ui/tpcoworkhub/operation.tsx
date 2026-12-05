@@ -9,6 +9,8 @@ export function failureKey(error: unknown): UiKey {
   if (/not-configured/.test(code)) return 'hubUnconfigured'
   if (/tpcoworkhub\/protocol$|skills\/tpcoworkhub-protocol$/.test(code)) return 'hubProtocol'
   if (/tpcoworkhub\/network$|skills\/tpcoworkhub-network$/.test(code)) return 'hubNetwork'
+  if (/tpcoworkhub\/unsupported$|tpcoworkhub\/not-found$|skills\/tpcoworkhub-unsupported$|skills\/tpcoworkhub-not-found$/.test(code)) return 'hubUnsupported'
+  if (/tpcoworkhub\/server-error$|skills\/tpcoworkhub-server-error$/.test(code)) return 'hubServerError'
   if (/tpcoworkhub\/timeout$|skills\/tpcoworkhub-timeout$/.test(code)) return 'hubTimeout'
   if (/tpcoworkhub\/remote-rejected$|skills\/tpcoworkhub-remote-rejected$/.test(code)) return 'hubRemoteRejected'
   if (/tpcoworkhub\/credentials-unavailable$|skills\/tpcoworkhub-credentials-unavailable$/.test(code)) return 'hubCredentialsUnavailable'

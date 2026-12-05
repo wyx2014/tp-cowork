@@ -36,7 +36,7 @@ try {
 }
 ```
 
-`agentCtx` 必须是该 session 的真实 DSH Agent scope，不能传 profile root。Host-only admission 不通过 Remote 开放。选择在该 Agent 首次打开后固定，重复并发打开、跨 session scope、重复 id、禁用及旧 configRevision 均拒绝。tools/resources/server instructions 通过原生 scope 注册；probe 使用独立、不被任何 Agent 继承的 scope。不把默认服务器放入 profile 根作用域的 `mcp-client` 配置，避免与 tpcowork-browser 全局重复注入。
+`agentCtx` 必须是该 session 的真实 DSH Agent scope，不能传 profile root。Host-only admission 不通过 Remote 开放。选择在该 Agent 首次打开后固定，重复并发打开、跨 session scope、重复 id、禁用及旧 configRevision 均拒绝。tools/resources/server instructions 通过原生 scope 注册；对超过 40 个工具的聚源 MCP（如 `juyuan-ds-mcp`），`openTask` 在任务作用域的 `system-prompt/assemble` 与 `tools.guard` 中按 `src/host/mcp/tool-filter.ts` 共享白名单裁剪为 32 个高频核心工具（覆盖公司、行情、指数、财报、估值、分红、公告、舆情与宏观），其余连接器（如 `ifind-ds-*`）与独立 `probe` 保持全量暴露；probe 使用独立、不被任何 Agent 继承的 scope。不把默认服务器放入 profile 根作用域的 `mcp-client` 配置，避免与 tpcowork-browser 全局重复注入。
 
 运行结束、取消、异常断开、Agent scope 销毁、配置/凭证变化及模块卸载都会关闭连接并撤销能力；`close()` 幂等且等待清理。运行器必须观察 `lease.signal`，不能在 MCP 异常撤销后继续把任务记为成功。TaskContext 的持久化、重启 interrupted 状态和首次提交事务由 T6 负责；重启不自动重新建立旧任务连接。
 

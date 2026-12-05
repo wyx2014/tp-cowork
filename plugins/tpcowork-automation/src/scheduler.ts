@@ -1,5 +1,6 @@
 /** One Host-owned timer and due queue. Persistence remains exclusively in AutomationService. */
 import { AutomationError, AutomationEvidencePendingError, MISSED_SCHEDULE_REASON } from './errors.ts'
+import { emitAutomationLog } from './diagnostic-log.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { nextRunAt } from './recurrence.ts'
 import type { AutomationService } from './host.ts'
@@ -156,9 +157,14 @@ export class AutomationScheduler implements AutomationRuntime {
           throw error
         }
       }
-    })().catch(() => {
+    })().catch(error => {
       // Never retry a failed execution. Storage/recovery faults leave durable evidence for a later wake.
-      this.ctx.logger.warn('自动化调度未完成；已保留持久化记录。')
+      emitAutomationLog(this.ctx, {
+        level: 'warn',
+        event: 'automation.scheduler.wake_failed',
+        msg: '自动化调度未完成；已保留持久化记录。',
+        error,
+      })
       if (this.isReady()) this.timer = this.clock.setTimeout(() => { this.timer = undefined; void this.wake() }, this.maxSleepMs)
     }).finally(() => {
       this.dispatch = undefined
@@ -201,25 +207,59 @@ export class AutomationScheduler implements AutomationRuntime {
       const controller = new AbortController()
       if (!this.isReady() || this.executor !== executor) controller.abort()
       // Schedule work after durable start; admission never awaits the Agent's terminal state.
+      let boundSessionId: string | undefined = run.sessionId
+      const startedAt = this.clock.now()
       const done = Promise.resolve().then(async () => {
         let outcome: AutomationRunOutcome
         try {
           if (controller.signal.aborted) throw new Error('stopped')
           outcome = await executor.execute({ task, run, signal: controller.signal,
-            bind: binding => this.service.bindRun({ ...binding, taskId: id, runId: run.id }) })
+            bind: async binding => {
+              boundSessionId = binding.sessionId
+              await this.service.bindRun({ ...binding, taskId: id, runId: run.id })
+            } })
         } catch (error) {
           if (error instanceof AutomationEvidencePendingError) {
-            this.ctx.logger.warn('自动化终态尚未确认持久化；保留 running 记录等待恢复。')
+            emitAutomationLog(this.ctx, {
+              level: 'warn',
+              event: 'automation.run.evidence_pending',
+              msg: '自动化终态尚未确认持久化；保留 running 记录等待恢复。',
+              taskId: id,
+              runId: run.id,
+              ...(boundSessionId !== undefined ? { sessionId: boundSessionId } : {}),
+              durationMs: Math.max(0, this.clock.now() - startedAt),
+              error,
+            })
             return
           }
+          emitAutomationLog(this.ctx, {
+            level: 'warn',
+            event: 'automation.run.execution_failed',
+            msg: controller.signal.aborted ? '自动化运行被中断。' : `自动化执行异常：${failureMessage(error)}`,
+            taskId: id,
+            runId: run.id,
+            ...(boundSessionId !== undefined ? { sessionId: boundSessionId } : {}),
+            durationMs: Math.max(0, this.clock.now() - startedAt),
+            data: { aborted: controller.signal.aborted, executionMode: task.executionMode },
+            error,
+          })
           outcome = { status: 'error', resultType: 'none', conversationAvailable: false,
             errorCode: controller.signal.aborted ? 'run_interrupted' : 'execution_failed',
             error: controller.signal.aborted ? '运行已中断。' : failureMessage(error) }
         }
         await this.service.finishRun({ ...outcome, taskId: id, runId: run.id })
-      }).catch(() => {
+      }).catch(error => {
         // A failed terminal write remains running for Session/Turn recovery, never replay.
-        this.ctx.logger.warn('自动化运行结算失败；保留 running 记录等待恢复。')
+        emitAutomationLog(this.ctx, {
+          level: 'warn',
+          event: 'automation.run.settlement_failed',
+          msg: '自动化运行结算失败；保留 running 记录等待恢复。',
+          taskId: id,
+          runId: run.id,
+          ...(boundSessionId !== undefined ? { sessionId: boundSessionId } : {}),
+          durationMs: Math.max(0, this.clock.now() - startedAt),
+          error,
+        })
       }).finally(() => {
         releaseSlot()
         if (this.executions.get(id)?.controller === controller) this.executions.delete(id)
@@ -254,13 +294,30 @@ export class AutomationScheduler implements AutomationRuntime {
             if (connection.signal.aborted) return
             if (outcome) await this.service.finishRun({ ...outcome, taskId: task.id, runId: run.id })
             else if (this.clock.now() - run.startedAt > staleMs) await this.interrupt(task, run)
-          } catch {
-            if (!connection.signal.aborted) this.ctx.logger.warn('自动化运行恢复暂未完成，将稍后重试。')
+          } catch (error) {
+            if (!connection.signal.aborted) {
+              emitAutomationLog(this.ctx, {
+                level: 'warn',
+                event: 'automation.recovery.run_failed',
+                msg: '自动化运行恢复暂未完成，将稍后重试。',
+                taskId: task.id,
+                runId: run.id,
+                ...(run.sessionId !== undefined ? { sessionId: run.sessionId } : {}),
+                error,
+              })
+            }
           }
         }
       }
-    })().catch(() => {
-      if (!connection.signal.aborted) this.ctx.logger.warn('自动化恢复暂未完成，将稍后重试。')
+    })().catch(error => {
+      if (!connection.signal.aborted) {
+        emitAutomationLog(this.ctx, {
+          level: 'warn',
+          event: 'automation.recovery.scan_failed',
+          msg: '自动化恢复暂未完成，将稍后重试。',
+          error,
+        })
+      }
     }).finally(() => { if (this.recovery === pending) this.recovery = undefined })
     this.recovery = pending
   }

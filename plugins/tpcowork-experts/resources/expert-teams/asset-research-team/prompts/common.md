@@ -34,7 +34,12 @@
 ## 四、数据源优先级、双源交叉核验与复权规则
 
 ### 1. 数据源优先级（结合 TP Cowork 生态）
-- **第一优先级（已挂载机构金融 MCP）**：若本次任务已挂载聚源（`juyuan-ds-mcp` / `juyuan_api` / `juyuan`，系统已自动筛选为公司/行情/财报/主营/估值/股本分红/治理公告等 25 个核心高频工具）、同花顺 iFinD（`ifind-ds-stock-mcp` / `ifind-ds-global-stock-mcp` / `ifind-ds-mcp` / `ifind-ds-news-mcp`）、财汇（`caihui_mcp`）或其他授权金融 MCP，优先以其作为第一主数据源查询行情、财报、股本、估值与公告；若同时挂载了两类独立金融 MCP（如聚源与同花顺 iFinD），可直接互为双独立数据源交叉核验，无需强依赖外部搜索。
+- **第一优先级（已挂载机构金融 MCP）**：若本次任务已挂载聚源（`juyuan-ds-mcp` / `juyuan_api` / `juyuan`，系统已自动筛选为公司/行情/指数/财报/主营/估值/股本分红/治理公告/舆情/宏观等 32 个核心高频工具）、同花顺 iFinD（`ifind-ds-mcp` / `ifind-ds-stock-mcp` / `ifind-ds-global-stock-mcp` / `ifind-ds-news-mcp`）、财汇（`caihui_mcp`）或其他授权金融 MCP，优先以其作为第一主数据源查询行情、财报、股本、估值与公告；若同时挂载了两类独立金融 MCP（如聚源与同花顺 iFinD），可直接互为双独立数据源交叉核验，无需强依赖外部搜索。
+- **同花顺 iFinD 工具前缀归属（严禁张冠李戴）**：
+  - **综合数据 `ifind-ds-mcp`**：`get_security_indicators`（多市场综合指标，必须调用 `mcp__ifind-ds-mcp__get_security_indicators`，**归属于 `ifind-ds-mcp`，不属于 `ifind-ds-stock-mcp`**）、`get_security_sections`、`security_highfreq_quotes`、`market_statistics`、`search_edb`、`fetch_edb`、`search_securities`、`security_market_judge`、`get_stock_summary`、`get_help_info`；
+  - **A 股股票 `ifind-ds-stock-mcp`**：`get_stock_info`、`get_stock_financials`、`get_stock_performance`、`get_stock_shareholders`、`get_stock_sections`、`get_stock_events`、`get_stock_summary`、`stock_highfreq_quotes`、`search_stocks`、`get_risk_indicators`、`get_esg_data`（不含 `get_security_indicators` / `get_security_sections`）；
+  - **港美股 `ifind-ds-global-stock-mcp`**：`global_stock_profile`、`global_stock_financial`、`global_stock_quotes`、`global_stock_events`、`search_global_stocks`；
+  - **资讯公告 `ifind-ds-news-mcp`（及 `ifind-ds-mcp`）**：`search_news`、`search_notice`、`search_trending_news`。
 - **高效并行取数与工具纪律**：仅调用当前会话工具列表中真实存在的工具名称，**严禁猜测或拼凑未声明的工具名**；同一环节内相互独立的金融 MCP 查询或文件 `read` 必须**在同一回合内并发发起**，避免单工具逐轮串行往返。
 - **分市场公开双独立数据源**（不能把同一转载体当作两个独立来源）：
   - **A股**：主源 已挂载聚源 / 同花顺 iFinD / 财汇 MCP 或 东方财富（`eastmoney.com`）；副源 另一独立金融 MCP 或 巨潮资讯（`cninfo.com.cn` 原始年报/季报/公告）。

@@ -8,9 +8,15 @@ export interface TpcoworkHubSkill {
 export interface TpcoworkHubFile { path: string; size: number; sha256: string; contentType: string }
 export interface TpcoworkHubUser { id: string; username: string; name?: string }
 export type TpcoworkHubLoginChannel = 'internal' | 'outsource'
-export interface TpcoworkHubIssueAttachments { images: string[]; logArchive?: string }
+export interface TpcoworkHubIssueAttachments {
+  images: string[]
+  logArchive?: string
+  includeLogs?: boolean
+  includeSession?: boolean
+  sessionId?: string
+}
 export type TpcoworkHubFeedback =
-  | ({ type: 'issue'; requestId: string; content: string; contact?: string } & TpcoworkHubIssueAttachments)
+  | ({ type: 'issue'; requestId: string; content: string; contact?: string; includeLogs?: boolean; includeSession?: boolean } & Pick<TpcoworkHubIssueAttachments, 'images' | 'logArchive'>)
   | { type: 'feature'; requestId: string; content: string; solution: string; contact?: string }
 export interface TpcoworkHubIssuePage {
   items: { id: string; content: string; status: 'new' | 'in_progress' | 'closed'; createdAt: number }[]

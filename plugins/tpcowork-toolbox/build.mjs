@@ -77,6 +77,7 @@ const toolboxPackage = JSON.parse(await readFile(resolve(root, 'package.json'), 
 const common = {
   bundle: true, format: 'esm', platform: 'node', target: 'node22',
   define: {
+    __TPCOWORK_HUB_ENV__: JSON.stringify(hub.environment),
     __TPCOWORK_HUB_ENDPOINT__: JSON.stringify(hub.endpoint),
     __TPCOWORK_HUB_OUTSOURCE_ENDPOINT__: JSON.stringify(hub.outsourceEndpoint ?? hub.endpoint),
     __TPCOWORK_BUILD_VERSION__: JSON.stringify(process.env.TPCOWORK_APP_VERSION?.trim() || process.env.DSH_DESKTOP_BUILD_VERSION?.trim() || ''),

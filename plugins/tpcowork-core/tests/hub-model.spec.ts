@@ -110,3 +110,33 @@ it('keeps the gateway adapter owned by the model plugin when a configuration cal
   await gateway.dispose()
   expect(ctx.llm.listProviders().map(provider => provider.id)).not.toContain(HubModel.providerId)
 })
+
+it('emits structured model-config diagnostics on configure, quotaStatus change, fallbackRevision switch, clear and stream refusal', async () => {
+  const { ctx } = await fixture()
+  const logs: Array<Record<string, unknown>> = []
+  ctx.provide('tpcoworkDiagnostics' as never, {
+    log: (entry: Record<string, unknown>) => { logs.push(entry) },
+  })
+
+  await ctx.tpcoworkGateway.configure(configuration)
+  await ctx.tpcoworkGateway.configure({ ...configuration, fallbackRevision: 'rev-1' })
+  expect(ctx.tpcoworkGateway.diagnosticSnapshot?.()).toMatchObject({
+    provider: HubModel.providerId,
+    quotaStatus: 'active',
+    fallbackActive: true,
+    fallbackRevision: 'rev-1',
+  })
+  await ctx.tpcoworkGateway.configure({ ...configuration, quotaStatus: 'exhausted' })
+  expect(ctx.tpcoworkGateway.diagnosticSnapshot?.()).toMatchObject({
+    provider: HubModel.providerId,
+    quotaStatus: 'exhausted',
+    fallbackActive: false,
+    fallbackRevision: null,
+  })
+  ctx.tpcoworkGateway.clear('expired')
+
+  expect(logs.some(entry => entry.module === 'model-config' && entry.event === 'model_config.quota_status.changed')).toBe(true)
+  expect(logs.some(entry => entry.module === 'model-config' && entry.event === 'model_config.fallback.switched')).toBe(true)
+  expect(logs.some(entry => entry.module === 'model-config' && entry.event === 'model_config.cleared')).toBe(true)
+  expect(JSON.stringify(logs)).not.toContain(configuration.apiKey)
+})

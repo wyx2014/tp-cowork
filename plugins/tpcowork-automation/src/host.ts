@@ -7,6 +7,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import { AutomationStore } from './storage.ts'
 import { AutomationError, MISSED_SCHEDULE_REASON, parseInput } from './errors.ts'
+import { emitAutomationLog } from './diagnostic-log.ts'
 import { hostContribution } from './remote.ts'
 import { AutomationScheduler, systemClock } from './scheduler.ts'
 import { beginRunSchema, bindRunSchema, createSchema, deleteTaskSchema, finishRunSchema, runRequestSchema, skipScheduledRunSchema, taskRequestSchema, updateSchema } from './schemas.ts'
@@ -127,7 +128,17 @@ export class AutomationService extends TypertRemoteService implements Automation
     const change: AutomationChanged = { revision: ++this.revision, taskId, reason, ...(runId === undefined ? {} : { runId }) }
     // Listener failures must not make a durable mutation appear to have failed.
     if (this.stopping) return
-    const pending = this.ctx.parallel('automation/changed', change).catch(() => { this.ctx.logger.warn('自动化变更监听失败；数据已保存。') })
+    const pending = this.ctx.parallel('automation/changed', change).catch(error => {
+      emitAutomationLog(this.ctx, {
+        level: 'warn',
+        event: 'automation.changed.listener_failed',
+        msg: '自动化变更监听失败；数据已保存。',
+        taskId,
+        ...(runId !== undefined ? { runId } : {}),
+        data: { reason, revision: change.revision },
+        error,
+      })
+    })
     this.notifications.add(pending)
     void pending.finally(() => this.notifications.delete(pending))
   }
@@ -409,13 +420,30 @@ export class AutomationService extends TypertRemoteService implements Automation
         try {
           await cleanup.deleteRunSession(owner, run, { preserveUserWork: true })
           await this.serialize(() => this.store.completeCleanup(owner.id, run.id), true)
-        } catch {
+        } catch (error) {
           // The persisted intent also survives Host shutdown and an interrupted Session delete.
-          if (!this.stopping) this.ctx.logger.warn('自动化运行会话清理暂未完成，将稍后重试。')
+          if (!this.stopping) {
+            emitAutomationLog(this.ctx, {
+              level: 'warn',
+              event: 'automation.cleanup.session_failed',
+              msg: '自动化运行会话清理暂未完成，将稍后重试。',
+              taskId: owner.id,
+              runId: run.id,
+              sessionId,
+              error,
+            })
+          }
         } finally { this.cleaningSessions.delete(sessionId) }
       }
-    })().catch(() => {
-      if (!this.stopping) this.ctx.logger.warn('自动化会话清理队列暂未完成，将稍后重试。')
+    })().catch(error => {
+      if (!this.stopping) {
+        emitAutomationLog(this.ctx, {
+          level: 'warn',
+          event: 'automation.cleanup.queue_failed',
+          msg: '自动化会话清理队列暂未完成，将稍后重试。',
+          error,
+        })
+      }
     }).finally(() => {
       this.cleanupWork = undefined
       if (this.cleanup === cleanup && !this.stopping && this.store.cleanupJobs().length > 0) {

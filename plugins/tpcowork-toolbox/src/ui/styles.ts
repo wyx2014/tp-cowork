@@ -56,6 +56,7 @@ ${suggestionStyles}
 .tp-toolbox-card > .tp-toolbox-actions { max-width:42%; justify-content:flex-end; }
 .tp-toolbox-card > .tp-toolbox-actions button,.tp-toolbox-section-toolbar > .tp-toolbox-actions button { min-height:28px; height:28px; padding:0 8px; font-size:12px; line-height:20px; color:var(--dsw-alias-label-secondary); }
 .tp-toolbox-badge { display:inline-block; flex-shrink:0; padding:1px 7px; border:0; border-radius:var(--dsw-radius-sm); background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-secondary); font-size:11px; line-height:18px; white-space:nowrap; }
+.tp-toolbox-badge[data-state=disabled] { color:var(--dsw-alias-label-tertiary); background:var(--dsw-alias-interactive-bg-hover); }
 .tp-toolbox [role=status],.tp-toolbox [role=alert],.tp-toolbox-dialog [role=alert] { margin:0 0 20px; padding:12px 14px; border-radius:var(--dsw-radius-md); background:var(--dsw-specific-sidebar-fill); color:var(--dsw-alias-label-secondary); font-size:12px; line-height:20px; }
 .tp-toolbox [role=alert],.tp-toolbox-dialog [role=alert] { color:var(--dsw-alias-state-error-primary); }
 .tp-toolbox .tp-toolbox-empty { padding:48px 20px; text-align:center; color:var(--dsw-alias-label-tertiary); }

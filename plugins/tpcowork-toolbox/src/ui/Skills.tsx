@@ -118,7 +118,7 @@ export function Skills({ load, available, t, query, actions }: SectionProps & { 
     {!removingBusy && load.value && !load.value.complete && <p role="alert">{t('incomplete')}</p>}{operation.feedback}{imported && <p role="status">{t('imported')}</p>}
     {!!items.length && !rows.length && <p className="tp-toolbox-empty">{t('noMatches')}</p>}
     <div ref={gridRef} className="tp-toolbox-grid">{rows.map(item => <article className="tp-toolbox-card" key={item.id}>
-      <div className="tp-toolbox-card-body"><header><h3 className="tp-skill-heading">{skillPresentation(item.name, t).iconSrc && <img src={skillPresentation(item.name, t).iconSrc} alt="" />}<span>{skillPresentation(item.name, t).label}</span></h3><ReadinessBadge value={item.readiness} t={t} /></header><p className="tp-toolbox-card-description">{skillPresentation(item.name, t).description ?? item.description}</p>
+      <div className="tp-toolbox-card-body"><header><h3 className="tp-skill-heading">{skillPresentation(item.name, t).iconSrc && <img src={skillPresentation(item.name, t).iconSrc} alt="" />}<span>{skillPresentation(item.name, t).label}</span></h3><ReadinessBadge value={item.readiness} enabled={item.enabled} t={t} /></header><p className="tp-toolbox-card-description">{skillPresentation(item.name, t).description ?? item.description}</p>
       <p className="tp-toolbox-meta">{t(item.installed ? 'installed' : 'notInstalled')}{!item.enabled ? ` · ${t('disabled')}` : ''} · {t(item.origin === 'bundled' ? 'bundledSkills' : item.origin === 'tpcoworkhub' ? 'tpcoworkhub' : item.origin === 'project' ? 'projectSkills' : 'mySkills')} · {item.version}</p>
       <Reasons value={item.readiness} /></div>
       <div className="tp-toolbox-actions"><Button id={`${editorId}-detail-${item.id}`} onClick={event => { removeToast.clear(); setDetail({ item, scrollTop: event.currentTarget.closest('.tp-toolbox')?.scrollTop ?? 0 }) }}>{t('detail')}</Button>
@@ -144,7 +144,7 @@ function SkillDetail({ item, read, openDirectory, t, onClose, returnFocusId, ret
   return <ToolboxDetail title={skillPresentation(skill.name, t).label} subtitle={skillPresentation(skill.name, t).description ?? skill.description} section="skills" t={t} onClose={onClose} returnFocusId={returnFocusId} returnScrollTop={returnScrollTop}
     actions={skill.origin !== 'bundled' && skill.path && <Button icon={<ToolboxIcon name="folder" />} disabled={operation.busy} onClick={() => { void operation.run(() => openDirectory(skill.path!.slice(0, Math.max(skill.path!.lastIndexOf('/'), skill.path!.lastIndexOf('\\')) + 1)), null) }}>{t('openSkillDirectory')}</Button>}>
     {operation.feedback}
-    <section className="tp-toolbox-detail-section"><ReadinessBadge value={skill.readiness} t={t} /><Reasons value={skill.readiness} />
+    <section className="tp-toolbox-detail-section"><ReadinessBadge value={skill.readiness} enabled={skill.enabled} t={t} /><Reasons value={skill.readiness} />
       <dl className="tp-toolbox-detail-facts"><div><dt>{t('version')}</dt><dd>{skill.version}</dd></div><div><dt>{t('invocation')}</dt><dd>/{skill.name}</dd></div>
         {skill.path && <div className="tp-toolbox-detail-wide"><dt>{t('skillLocation')}</dt><dd><code>{skill.path}</code></dd></div>}</dl>
       {skill.managed === false && <p className="tp-toolbox-meta">{t('manageSkillOnDisk')}</p>}

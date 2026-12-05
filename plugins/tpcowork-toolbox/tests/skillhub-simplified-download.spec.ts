@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
 import { FileExporter } from '../../tpcowork-diagnostics/src/file-exporter.ts'
-import { LogFileSink } from '../../tpcowork-diagnostics/src/log-files.ts'
+import { JsonlLogSink } from '../../tpcowork-diagnostics/src/log-files.ts'
 import { extractZipEntries } from '../src/host/installer/archive.ts'
 import { sha256, safeResource } from '../src/host/installer/files.ts'
 import { deferred, hubFixture, secret } from './tpcoworkhub-fixture.ts'
@@ -447,12 +447,12 @@ describe('simplified SkillHub download architecture (Issue #16)', () => {
     } finally { sustainedSpy.mockRestore() }
   })
 
-  it('writes structured diagnostics logs through real tpcowork-diagnostics FileExporter + LogFileSink without ever leaking secrets or remote bodies', async () => {
+  it('writes structured diagnostics logs through real tpcowork-diagnostics FileExporter + JsonlLogSink without ever leaking secrets or remote bodies', async () => {
     const { login, service, ctx, state, home } = await hubFixture()
     await login()
 
     const logsDir = join(home, 'diagnostics-logs')
-    const sink = new LogFileSink(logsDir, { maxFileBytes: 1024 * 1024, maxDirectoryBytes: 4 * 1024 * 1024 })
+    const sink = new JsonlLogSink(logsDir, 'host', { maxFileBytes: 1024 * 1024, maxDirectoryBytes: 4 * 1024 * 1024 })
     const exporter = new FileExporter(sink, 'info')
     const disposeExporter = ctx.logger.exporter(exporter)
 
@@ -486,30 +486,26 @@ describe('simplified SkillHub download architecture (Issue #16)', () => {
       expect(rejected.error?.code).toBe('skills/tpcoworkhub-remote-rejected')
 
       const files = (await readdir(logsDir)).sort()
-      const mainLogName = files.find(name => /^dsh-\d{4}-\d{2}-\d{2}\.log$/.test(name))
-      const errLogName = files.find(name => /^dsh-\d{4}-\d{2}-\d{2}\.error\.log$/.test(name))
-      expect(mainLogName).toBeDefined()
-      expect(errLogName).toBeDefined()
+      const hostLogName = files.find(name => /^host-\d{4}-\d{2}-\d{2}\.jsonl$/.test(name))
+      expect(hostLogName).toBeDefined()
 
-      const mainLog = await readFile(join(logsDir, mainLogName!), 'utf8')
-      const errLog = await readFile(join(logsDir, errLogName!), 'utf8')
+      const hostLog = await readFile(join(logsDir, hostLogName!), 'utf8')
+      const records = hostLog.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { level: string; msg: string })
 
-      // Verify structured lifecycle & failure diagnostics actually landed on disk.
-      expect(mainLog).toContain('[hub-download] start')
-      expect(mainLog).toContain('[hub-download] fallback')
-      expect(mainLog).toContain('[skill-installer] normalized')
-      expect(mainLog).toContain('[skill-installer] install-ok')
-      expect(mainLog).toContain('[hub-download] http-failed')
-      expect(mainLog).toContain('envelopeCode=403')
-      expect(errLog).toContain('[skill-installer] install-failed')
-      expect(errLog).toContain('errCode=skills/tpcoworkhub-remote-rejected')
-      expect(mainLog).toContain('errCode=tpcoworkhub/remote-rejected')
+      // Verify structured lifecycle & failure diagnostics actually landed on disk as valid JSONL.
+      expect(hostLog).toContain('[hub-download] start')
+      expect(hostLog).toContain('[hub-download] fallback')
+      expect(hostLog).toContain('[skill-installer] normalized')
+      expect(hostLog).toContain('[skill-installer] install-ok')
+      expect(hostLog).toContain('[hub-download] http-failed')
+      expect(hostLog).toContain('envelopeCode=403')
+      expect(records.some(r => (r.level === 'warn' || r.level === 'error') && r.msg.includes('[skill-installer] install-failed') && r.msg.includes('errCode=skills/tpcoworkhub-remote-rejected'))).toBe(true)
+      expect(hostLog).toContain('errCode=tpcoworkhub/remote-rejected')
 
       // Verify strict secret hygiene: zero bearer token, Authorization header, or remote response body in any log file.
-      const combined = mainLog + '\n' + errLog
-      expect(combined).not.toContain(secret)
-      expect(combined).not.toContain(remoteBodySecret)
-      expect(combined).not.toMatch(/Authorization:/i)
+      expect(hostLog).not.toContain(secret)
+      expect(hostLog).not.toContain(remoteBodySecret)
+      expect(hostLog).not.toMatch(/Authorization:/i)
     } finally {
       disposeExporter()
       sink.close()

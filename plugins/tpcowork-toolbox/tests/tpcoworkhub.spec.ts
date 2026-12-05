@@ -25,8 +25,26 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     const receipt = '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043'
     const requestId = '30c3d4c1-127f-4403-b2a2-d34885f81ef6'
     const feedbackList = { items: [{ id: receipt, content: 'The task stopped', status: 'new', createdAt: 10 }], total: 1 }
-    state.override = (request, response) => {
+    let uploadedFields: { logStatus?: string; includeLogs?: string; includeSession?: string; archiveBytes?: number } | undefined
+    state.override = async (request, response, bytes) => {
       if (!request.url?.startsWith('/tpcoworkapi/feedback/')) return false
+      if (request.url.endsWith('/attachments/upload')) {
+        const form = await new Request('http://fixture', {
+          method: 'POST',
+          headers: { 'content-type': request.headers['content-type']! },
+          body: new Uint8Array(bytes),
+        }).formData()
+        const archive = form.get('logArchive')
+        uploadedFields = {
+          logStatus: String(form.get('logStatus') ?? ''),
+          includeLogs: String(form.get('includeLogs') ?? ''),
+          includeSession: String(form.get('includeSession') ?? ''),
+          archiveBytes: archive instanceof File ? (await archive.arrayBuffer()).byteLength : 0,
+        }
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({ code: 200, data: { id: receipt, logStatus: 'uploaded', logSizeBytes: uploadedFields.archiveBytes } }))
+        return true
+      }
       response.setHeader('Content-Type', 'application/json')
       response.end(JSON.stringify({ code: 200, data: request.method === 'GET' ? feedbackList : receipt }))
       return true
@@ -35,7 +53,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
       peer: ownerPeer(ctx), namespace: 'toolboxTpcoworkHub', method: 'submitFeedback', args: { request },
     })
     await service.acceptBrowserSession({ token: secret })
-    expect(await submit({ type: 'issue', requestId, content: 'The task stopped', images: [] })).toBe(receipt)
+    expect(await submit({ type: 'issue', requestId, content: 'The task stopped', images: [], includeLogs: true, includeSession: false })).toBe(receipt)
     expect(await submit({ type: 'feature', requestId, content: 'Add a shortcut', solution: 'Assign a key' })).toBe(receipt)
     expect(await ctx.typertGateway.invoke({
       peer: ownerPeer(ctx), namespace: 'toolboxTpcoworkHub', method: 'attachFeedbackIssue', args: {
@@ -45,12 +63,40 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     expect(await ctx.typertGateway.invoke({
       peer: ownerPeer(ctx), namespace: 'toolboxTpcoworkHub', method: 'listFeedbackIssues', args: { request: { page: 1 } },
     })).toEqual(feedbackList)
-    expect(requests.filter(request => request.path.startsWith('/tpcoworkapi/feedback/'))).toEqual([
-      { path: '/tpcoworkapi/feedback/issues', authorization: `Bearer ${secret}`, body: { requestId, content: 'The task stopped', images: [] } },
-      { path: '/tpcoworkapi/feedback/feature-requests', authorization: `Bearer ${secret}`, body: { requestId, content: 'Add a shortcut', solution: 'Assign a key' } },
-      { path: '/tpcoworkapi/feedback/issues/' + receipt + '/attachments', authorization: `Bearer ${secret}`, body: { images: [], logArchive: 'UEsDBBQAAAA=' } },
-      { path: '/tpcoworkapi/feedback/issues?page=1', authorization: `Bearer ${secret}`, body: undefined },
-    ])
+    const feedbackReqs = requests.filter(request => request.path.startsWith('/tpcoworkapi/feedback/'))
+    expect(feedbackReqs).toHaveLength(4)
+    expect(feedbackReqs[0]).toMatchObject({
+      path: '/tpcoworkapi/feedback/issues',
+      authorization: `Bearer ${secret}`,
+      body: {
+        requestId,
+        content: 'The task stopped',
+        images: [],
+        includeLogs: true,
+        includeSession: false,
+        arch: expect.any(String),
+        osVersion: expect.any(String),
+        deviceId: expect.any(String),
+      },
+    })
+    expect(feedbackReqs[1]).toEqual({
+      path: '/tpcoworkapi/feedback/feature-requests',
+      authorization: `Bearer ${secret}`,
+      body: { requestId, content: 'Add a shortcut', solution: 'Assign a key' },
+    })
+    expect(feedbackReqs[2]?.path).toBe('/tpcoworkapi/feedback/issues/' + receipt + '/attachments/upload')
+    expect(feedbackReqs[2]?.authorization).toBe(`Bearer ${secret}`)
+    expect(uploadedFields).toEqual({
+      logStatus: 'uploaded',
+      includeLogs: 'true',
+      includeSession: 'false',
+      archiveBytes: Buffer.from('UEsDBBQAAAA=', 'base64').byteLength,
+    })
+    expect(feedbackReqs[3]).toEqual({
+      path: '/tpcoworkapi/feedback/issues?page=1',
+      authorization: `Bearer ${secret}`,
+      body: undefined,
+    })
   })
 
   it.each([
@@ -1045,7 +1091,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     state.override = (req, res) => { if (req.url !== '/tpcoworkapi/convex/query') return false; res.statusCode = 302; res.setHeader('Location', 'http://127.0.0.1:1/' + secret); res.end(); return true }
     await expect(service.list({})).rejects.toMatchObject({ code: 'tpcoworkhub/network' })
     state.override = (_req, res) => { res.statusCode = 503; res.end(secret); return true }
-    try { await service.list({}); throw new Error('expected failure') } catch (error) { expect(String(error)).not.toContain(secret); expect(error).toMatchObject({ code: 'tpcoworkhub/network' }) }
+    try { await service.list({}); throw new Error('expected failure') } catch (error) { expect(String(error)).not.toContain(secret); expect(error).toMatchObject({ code: 'tpcoworkhub/server-error' }) }
   })
   it('uploads the complete snapshot only on publish, excludes private files, and replays request IDs without duplicate publication', async () => {
     const { login, service, ctx, dir, installRequest, requests, state } = await hubFixture()
