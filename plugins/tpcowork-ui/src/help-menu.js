@@ -49,6 +49,9 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
   const classifySubmitError = err => {
     const code = typeof err?.code === 'string' ? err.code : '';
     if (code === 'tpcoworkhub/session-expired' || code === 'tpcoworkhub/login-required') return 'feedbackErrorAuth';
+    if (code === 'tpcoworkhub/payload-too-large') return 'feedbackErrorTooLarge';
+    if (code === 'tpcoworkhub/unsupported' || code === 'tpcoworkhub/not-found') return 'feedbackErrorUnsupported';
+    if (code === 'tpcoworkhub/server-error') return 'feedbackErrorServer';
     if (code === 'tpcoworkhub/timeout' || err?.name === 'TimeoutError') return 'feedbackErrorTimeout';
     if (code === 'tpcoworkhub/network') return 'feedbackErrorNetwork';
     return 'feedbackFailed';
@@ -56,6 +59,8 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
   const classifyAttachError = err => {
     const code = typeof err?.code === 'string' ? err.code : '';
     if (code === 'tpcoworkhub/payload-too-large') return 'feedbackUploadTooLarge';
+    if (code === 'tpcoworkhub/unsupported' || code === 'tpcoworkhub/not-found') return 'feedbackUploadUnsupported';
+    if (code === 'tpcoworkhub/server-error') return 'feedbackUploadServer';
     if (code === 'tpcoworkhub/timeout' || err?.name === 'TimeoutError') return 'feedbackUploadTimeout';
     if (code === 'tpcoworkhub/session-expired' || code === 'tpcoworkhub/login-required') return 'feedbackUploadAuth';
     if (code === 'tpcoworkhub/network') return 'feedbackUploadNetwork';

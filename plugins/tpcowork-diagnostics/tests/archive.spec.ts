@@ -320,6 +320,107 @@ it('bundles crash reports, crash dumps and recent logs, and keeps only three loc
   expect((await readdir(out)).filter(name => name.endsWith('.zip'))).toHaveLength(3)
 })
 
+it('filters plain-text logs by inline 24h timestamps, preserves real log levels, and drops stale legacy startup headers', async () => {
+  const root = await temporary()
+  const main = join(root, 'main')
+  const host = join(root, 'host')
+  const petDir = join(root, 'dsh-pet')
+  await mkdir(main, { recursive: true })
+  await mkdir(host, { recursive: true })
+  await mkdir(petDir, { recursive: true })
+
+  const now = Date.parse('2026-12-05T12:00:00.000+08:00')
+  const oneHourAgoIso = '2026-12-05T11:00:00.000+08:00'
+  const recentLegacyTs = (() => {
+    const d = new Date(now - 30 * 60_000)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.123`
+  })()
+
+  // dsh-pet/logs.txt has a fresh mtime (just written) but mixes 10-day-old lines (and stack trace) with 1h-old lines.
+  const petLogPath = join(petDir, 'logs.txt')
+  await writeFile(petLogPath, [
+    '2026-11-25T06:09:42.309+01:00 [warn] stale pet warning from 10 days ago',
+    '2026-11-25T06:09:43.000+01:00 [error] stale pet error from 10 days ago',
+    '    at staleStackFrame (pet.js:42:5)',
+    `${oneHourAgoIso} [warn] recent pet warning`,
+    '2026-12-05T11:01:00.000+08:00 [error] recent pet error',
+    '2026-12-05T11:02:00.000+08:00 [info] recent pet info',
+    '2026-12-05T11:03:00.000+08:00 [debug] recent pet debug',
+    '2026-12-05T11:04:00.000+08:00 [W] short-tag pet warn',
+    '2026-12-05T11:05:00.000+08:00 [E] short-tag pet error',
+  ].join('\n') + '\n')
+
+  // Current v2 main JSONL is newest; older legacy dsh-*.log has residual rc.73/rc.74 headers with no in-window entries.
+  const mainJsonlPath = join(main, 'main-2026-12-05.jsonl')
+  await writeFile(mainJsonlPath, `${JSON.stringify({
+    ts: '2026-12-05T11:55:00.000+08:00',
+    level: 'info',
+    process: 'main',
+    module: 'desktop',
+    msg: 'current v2 main log',
+  })}\n`)
+
+  const staleLegacyPath = join(main, 'dsh-2026-12-04.log')
+  await writeFile(staleLegacyPath, [
+    '--- TP Cowork 0.1.0-rc.73 desktop darwin-arm64 ---',
+    '--- TP Cowork 0.1.0-rc.74 desktop darwin-arm64 ---',
+    '--- TP Cowork 0.1.0-rc.73 desktop darwin-arm64 electron 43.0.0 pid 100 2026-11-25T06:09:42.309+01:00 ---',
+    '2026-11-25 06:10:00.000 [W] [desktop] expired legacy warning',
+  ].join('\n') + '\n')
+
+  // A legacy file with an untimestamped header followed by a real in-window entry keeps its active section and real level.
+  const activeLegacyPath = join(main, 'dsh-2026-12-05.log')
+  await writeFile(activeLegacyPath, [
+    '--- TP Cowork 0.1.0-rc.73 desktop expired-section ---',
+    '2026-11-25 06:12:00.000 [I] [desktop] expired section entry',
+    '--- TP Cowork 0.1.0-rc.75 desktop active-section ---',
+    `${recentLegacyTs} [W] [desktop] active legacy warning`,
+  ].join('\n') + '\n')
+
+  const twoHoursAgo = new Date(now - 2 * 3600_000)
+  const thirtyMinAgo = new Date(now - 30 * 60_000)
+  const fiveMinAgo = new Date(now - 5 * 60_000)
+  await utimes(staleLegacyPath, twoHoursAgo, twoHoursAgo)
+  await utimes(activeLegacyPath, thirtyMinAgo, thirtyMinAgo)
+  await utimes(mainJsonlPath, fiveMinAgo, fiveMinAgo)
+  await utimes(petLogPath, fiveMinAgo, fiveMinAgo)
+
+  const bundle = await collectDiagnosticsBundle({
+    mainLogsDir: main,
+    hostLogsDir: host,
+    logSources: new Map([['dsh-pet', { file: petLogPath, archiveDir: 'logs', process: 'host', maxFiles: 1 }]]),
+    windowHours: 24,
+    now,
+  })
+  try {
+    const hostRecords = read(bundle.zipPath, 'logs/host.jsonl')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { level: string; module: string; msg: string })
+    expect(hostRecords.map(r => [r.level, r.module, r.msg])).toEqual([
+      ['warn', 'dsh-pet', 'recent pet warning'],
+      ['error', 'dsh-pet', 'recent pet error'],
+      ['info', 'dsh-pet', 'recent pet info'],
+      ['debug', 'dsh-pet', 'recent pet debug'],
+      ['warn', 'dsh-pet', 'short-tag pet warn'],
+      ['error', 'dsh-pet', 'short-tag pet error'],
+    ])
+
+    const mainRecords = read(bundle.zipPath, 'logs/main.jsonl')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { level: string; module: string; msg: string })
+    const mainMsgs = mainRecords.map(r => r.msg)
+    expect(mainMsgs).toContain('current v2 main log')
+    expect(mainMsgs).toContain('--- TP Cowork 0.1.0-rc.75 desktop active-section ---')
+    expect(mainRecords.find(r => r.msg === 'active legacy warning')?.level).toBe('warn')
+    expect(mainMsgs.some(m => m.includes('rc.73') || m.includes('rc.74') || m.includes('expired'))).toBe(false)
+  } finally {
+    await bundle.dispose()
+  }
+})
+
 it('works when nothing has been logged yet, and refuses a linked log directory', async () => {
   const root = await temporary()
   const zip = await createDiagnosticsArchive({ outDir: join(root, 'out'), mainLogsDir: join(root, 'missing'), hostLogsDir: join(root, 'missing-too'), appName: 'TP Cowork', appVersion: '1' })

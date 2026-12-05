@@ -226,6 +226,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private readonly publications = new Map<string, { key: string; promise: Promise<PublishResult> }>()
   private readonly pages = new Map<string, { query: string; items: TpcoworkHubSkill[]; expires: number }>()
   private readonly rejected = new Set<string>()
+  private readonly expiring = new Map<string, Promise<void>>()
   /** Tokens the Hub accepted recently (hash → check time), and checks in flight, so account reads stay cheap. */
   private readonly verified = new Map<string, number>()
   private readonly verifying = new Map<string, Promise<void>>()
@@ -714,7 +715,12 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         return record
       }
       this.activeSessionEndpoint = record.endpoint
-      if (record.token && this.rejected.has(sha256(record.endpoint + '\0' + record.token))) return { endpoint: record.endpoint, expired: true }
+      if (record.token) {
+        const tokenHash = sha256(record.endpoint + '\0' + record.token)
+        const pendingExpire = this.expiring.get(tokenHash)
+        if (pendingExpire) await pendingExpire
+        if (this.rejected.has(tokenHash)) return { endpoint: record.endpoint, expired: true }
+      }
       if (!record.token || record.expired || record.expiresAt !== undefined && Date.now() < record.expiresAt) return record
       // Legacy grants have no deadline: require one fresh sign-in instead of extending their lifetime on restart.
       await this.expire(record.token, record, record.endpoint)
@@ -1674,7 +1680,15 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         await response.body?.cancel()
         const code = publishing
           ? (response.status >= 500 ? 'publish-uncertain' : 'publish-rejected')
-          : response.status === 413 ? 'payload-too-large' : 'network'
+          : response.status === 413
+            ? 'payload-too-large'
+            : response.status === 404 || response.status === 405
+              ? 'unsupported'
+              : response.status >= 500
+                ? 'server-error'
+                : response.status === 408
+                  ? 'timeout'
+                  : 'remote-rejected'
         logHttpFailure(`tpcoworkhub/${code}`, { status: response.status })
         const error = withHttpStatus(new TpcoworkHubError(code), response.status)
         if (!publishing && (response.status >= 500 || response.status === 408 || response.status === 429)) {
@@ -1741,45 +1755,61 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   }
   private async expire(token: string, expected?: Session, targetEndpoint?: string): Promise<void> {
     const endpoint = targetEndpoint ?? expected?.endpoint ?? this.endpoint()
-    this.lastLoggedIn = false
-    emitDiagnosticLog(this.ctx, {
-      level: 'warn',
-      module: 'auth',
-      event: 'auth.session.expired',
-      msg: `Hub session marked expired (${expected ? 'deadline' : 'upstream-401'})`,
-      data: { origin: safeOrigin(endpoint), reason: expected ? 'deadline' : 'upstream-401' },
-    })
-    const revision = this.revision
-    const active = this.presence.activeSession()
-    if (active && active.endpoint === endpoint && active.token === token) {
-      this.presence.stop()
-    }
-    if (!expected) {
-      this.rejected.add(sha256(endpoint + '\0' + token))
-      this.verified.delete(sha256(endpoint + '\0' + token))
-    }
-    try {
-      await this.ctx.credentials.modifyRecord(sessionKey, async current => {
-        const value = session(current)
-        if (value?.endpoint !== endpoint || value.token !== token || expected && value.expiresAt !== expected.expiresAt) return
-        this.rejected.add(sha256(endpoint + '\0' + token))
-        this.verified.delete(sha256(endpoint + '\0' + token))
-        this.resetGatewaySession?.()
-        this.ctx.get('tpcoworkGateway')?.clear('expired')
-        this.setGatewayMcps([])
-        return { kind: 'grant', payload: { endpoint, expired: true } }
-      })
-    } catch {
-      // A read-only credential store must not keep a past-day grant usable or trigger repeated expiry events.
-      if (this.revision === revision) {
-        this.rejected.add(sha256(endpoint + '\0' + token))
-        this.verified.delete(sha256(endpoint + '\0' + token))
-        this.resetGatewaySession?.()
-        this.ctx.get('tpcoworkGateway')?.clear('expired')
-        this.setGatewayMcps([])
+    const tokenHash = sha256(endpoint + '\0' + token)
+    const inflight = this.expiring.get(tokenHash)
+    if (inflight) return inflight
+    if (this.rejected.has(tokenHash)) return
+
+    const task = (async () => {
+      const revision = this.revision
+      const active = this.presence.activeSession()
+      if (active && active.endpoint === endpoint && active.token === token) {
+        this.presence.stop()
       }
-    }
-    this.changed()
+      if (!expected) {
+        this.rejected.add(tokenHash)
+        this.verified.delete(tokenHash)
+      }
+      let transitioned = false
+      try {
+        await this.ctx.credentials.modifyRecord(sessionKey, async current => {
+          const value = session(current)
+          if (value?.endpoint !== endpoint || value.token !== token || value.expired || (expected && value.expiresAt !== expected.expiresAt)) return
+          transitioned = true
+          this.rejected.add(tokenHash)
+          this.verified.delete(tokenHash)
+          this.resetGatewaySession?.()
+          this.ctx.get('tpcoworkGateway')?.clear('expired')
+          this.setGatewayMcps([])
+          return { kind: 'grant', payload: { endpoint, expired: true } }
+        })
+      } catch {
+        // A read-only credential store must not keep a past-day grant usable or trigger repeated expiry events.
+        if (this.revision === revision && !transitioned) {
+          transitioned = true
+          this.rejected.add(tokenHash)
+          this.verified.delete(tokenHash)
+          this.resetGatewaySession?.()
+          this.ctx.get('tpcoworkGateway')?.clear('expired')
+          this.setGatewayMcps([])
+        }
+      }
+      if (transitioned) {
+        this.lastLoggedIn = false
+        emitDiagnosticLog(this.ctx, {
+          level: 'warn',
+          module: 'auth',
+          event: 'auth.session.expired',
+          msg: `Hub session marked expired (${expected ? 'deadline' : 'upstream-401'})`,
+          data: { origin: safeOrigin(endpoint), reason: expected ? 'deadline' : 'upstream-401' },
+        })
+        this.changed()
+      }
+    })().finally(() => {
+      if (this.expiring.get(tokenHash) === task) this.expiring.delete(tokenHash)
+    })
+    this.expiring.set(tokenHash, task)
+    return task
   }
 }
 export function applyTpcoworkHubModule(ctx: Context, config: Config): void {

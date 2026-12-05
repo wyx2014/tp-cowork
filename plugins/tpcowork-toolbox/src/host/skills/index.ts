@@ -10,10 +10,11 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import type {} from '../../host.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import type { SkillCandidate, SkillViewOptions } from '@deepseek-ai/dsh-skill'
+import type { SkillCandidate, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { FileSystemSkillProvider } from '@deepseek-ai/dsh-skill-filesystem'
 import { basename, join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { realpathSync, statSync } from 'node:fs'
 import { lstat, readFile, rename, rm, mkdtemp } from 'node:fs/promises'
 import type { Catalog, InstallRequest, SkillItem, SkillScope, SkillsApi } from '../../contracts/index.ts'
 import { SkillInstaller, skillId } from '../installer/index.ts'
@@ -258,6 +259,95 @@ export class ToolboxSkills extends TypertRemoteService implements SkillsApi {
     await this.ctx.settings.mutate(this.config.settingsEntry, [{ op: 'set', path: [...this.config.settingsPath, field], value }], descriptor.revision)
   }
 }
+const SKILL_FILE_IGNORED = /^skill file (.+) ignored: /u
+
+function tryRealpath(path: string): string | undefined {
+  try { return realpathSync(path) } catch { return undefined }
+}
+
+function createDedupedSkillWarnProvider(
+  ctx: Context,
+  create: (providerCtx: Context) => FileSystemSkillProvider,
+): { provider: FileSystemSkillProvider; wrapped: SkillProvider; clearCache: () => void } {
+  // Deduplicate repeated discovery warnings per (filePath, mtimeMs) while preserving strict validation.
+  const warned = new Map<string, number>()
+  const wrapLogger = (logger: Context['logger']): Context['logger'] => new Proxy(logger, {
+    get(target, prop, receiver) {
+      if (prop === 'warn') {
+        return (...args: unknown[]) => {
+          const first = args[0]
+          if (typeof first === 'string') {
+            const match = SKILL_FILE_IGNORED.exec(first)
+            if (match) {
+              const filePath = resolve(match[1]!)
+              try {
+                const mtimeMs = statSync(filePath).mtimeMs
+                if (warned.get(filePath) === mtimeMs) return
+                warned.set(filePath, mtimeMs)
+              } catch {
+                warned.delete(filePath)
+              }
+            }
+          }
+          return (target.warn as (...params: unknown[]) => unknown).apply(target, args)
+        }
+      }
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  const providerCtx = new Proxy(ctx, {
+    get(target, prop) {
+      if (prop === 'logger') return wrapLogger(target.logger)
+      const value = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  const provider = create(providerCtx)
+  const pruneCache = (result: readonly SkillCandidate[] | { readonly candidates: readonly SkillCandidate[] }): void => {
+    if (warned.size === 0) return
+    const candidates: readonly SkillCandidate[] = 'candidates' in result ? result.candidates : result
+    const validPaths = new Set<string>()
+    for (const candidate of candidates) {
+      if (candidate.path) {
+        validPaths.add(resolve(candidate.path))
+        const real = tryRealpath(candidate.path)
+        if (real) validPaths.add(real)
+      }
+      if (candidate.resourceBase?.kind === 'directory') {
+        const entryPath = resolve(join(candidate.resourceBase.path, 'SKILL.md'))
+        validPaths.add(entryPath)
+        const real = tryRealpath(entryPath)
+        if (real) validPaths.add(real)
+      }
+    }
+    for (const [cachedPath, cachedMtime] of [...warned.entries()]) {
+      const real = tryRealpath(cachedPath)
+      if (validPaths.has(cachedPath) || (real !== undefined && validPaths.has(real))) {
+        warned.delete(cachedPath)
+        continue
+      }
+      try {
+        if (statSync(cachedPath).mtimeMs !== cachedMtime) warned.delete(cachedPath)
+      } catch {
+        warned.delete(cachedPath)
+      }
+    }
+  }
+  const wrapped: SkillProvider = {
+    name: provider.name,
+    async list(options) {
+      const result = await provider.list(options)
+      pruneCache(result)
+      return result
+    },
+    get(candidate, options) {
+      return provider.get(candidate, options)
+    },
+  }
+  return { provider, wrapped, clearCache: () => warned.clear() }
+}
+
 /** Mount as an internal module under one toolbox package. T7 owns the final composition entry. */
 export function applySkillsModule(ctx: Context, config: Config): void {
   ctx.typert.register(hostContribution)
@@ -273,14 +363,18 @@ export function applySkillsModule(ctx: Context, config: Config): void {
     return { allows: name => !config.disabledNames.get().includes(name) }
   })
   let provider: FileSystemSkillProvider
+  let clearWarnCache = () => {}
   ctx.skills.registerProvider(control => {
     invalidate = control.invalidate
     // A dropped personal skill wins a same-name profile copy; both remain visible in inventory.
-    provider = new FileSystemSkillProvider(ctx, control, { providerName: 'toolbox-profile', includeDefaultRoots: false,
-      customSkillDirs: [...new Set([userRoot, installer.options.root])], watch: true })
-    return provider
+    const created = createDedupedSkillWarnProvider(ctx, providerCtx =>
+      new FileSystemSkillProvider(providerCtx, control, { providerName: 'toolbox-profile', includeDefaultRoots: false,
+        customSkillDirs: [...new Set([userRoot, installer.options.root])], watch: true }))
+    provider = created.provider
+    clearWarnCache = created.clearCache
+    return created.wrapped
   })
-  ctx.effect(() => async () => { await provider.dispose() })
+  ctx.effect(() => async () => { clearWarnCache(); await provider.dispose() })
   const policy = () => JSON.stringify([config.disabledNames.get(), config.removedBundled.get()])
   let previousPolicy = policy()
   ctx.on('settings/document-updated', ns => {

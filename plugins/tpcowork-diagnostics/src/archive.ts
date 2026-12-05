@@ -46,7 +46,12 @@ export const MAX_DIAGNOSTIC_EVIDENCE_BYTES = MAX_DIAGNOSTIC_BUNDLE_BYTES
 const DIAGNOSTIC_ARCHIVE = /^diagnostics-\d+(?:-[0-9a-f-]+)?\.zip$/u
 const MAX_DIAGNOSTIC_ARCHIVES = 3
 const CRASH_REPORT = /^(?:crash-[\dTZ-]+(?:-(?:host|web-boot|renderer|main))?|startup-[\w.-]+|pnpm-failed-[\w.-]+)\.log$/u
-const LEGACY_LINE = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}\.\d{3}) \[([DIWE])\] \[([^\]]+)\] (.*)$/u
+const LEGACY_LINE = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?) \[([DIWE]|debug|info|warn|warning|error)\] \[([^\]]+)\] (.*)$/iu
+const TIMESTAMPED_PLAIN_LINE = /^\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})?)\]?\s+(.*)$/u
+const LEVEL_TAG_PREFIX = /^\[(error|warn|warning|info|debug|[DIWE])\]\s*(.*)$/iu
+const LEVEL_TAG_AFTER_MODULE = /^\[[^\]]+\]\s+\[(error|warn|warning|info|debug|[DIWE])\]\s+/iu
+const STARTUP_HEADER_LINE = /^--- .+ ---$/u
+const EMBEDDED_TS = /\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})?)\b/u
 const SKIPPABLE = new Set(['EACCES', 'EBUSY', 'ELOOP', 'ENOENT', 'ENOTDIR', 'EPERM'])
 const MAX_SINGLE_READ_BYTES = 16 * 1024 * 1024
 const MAX_TOTAL_RAW_LOG_BYTES = 48 * 1024 * 1024
@@ -251,6 +256,26 @@ function inferProcess(name: string, fallback: DiagnosticProcess): DiagnosticProc
   return name.startsWith('host-') ? 'host' : fallback
 }
 
+function parseTimestampMs(raw: string): number {
+  const normalized = (raw.includes('T') ? raw : raw.replace(' ', 'T')).replace(/([+-]\d{2})(\d{2})$/u, '$1:$2')
+  return Date.parse(normalized)
+}
+
+function parsePlainLevel(text: string): { level: DiagnosticLogLevel; body: string } {
+  const direct = LEVEL_TAG_PREFIX.exec(text)
+  if (direct) return { level: normalizeLevel(direct[1]), body: direct[2]! }
+  const afterTag = LEVEL_TAG_AFTER_MODULE.exec(text)
+  if (afterTag) return { level: normalizeLevel(afterTag[1]), body: text }
+  return { level: 'info', body: text }
+}
+
+interface RawParsedItem {
+  readonly record: DiagnosticLogRecord
+  readonly tsMs: number | undefined
+  readonly hasTimestamp: boolean
+  readonly isHeader: boolean
+}
+
 function parseLogContent(
   text: string,
   stream: string,
@@ -260,40 +285,152 @@ function parseLogContent(
   skipPartial: boolean,
   maskFn: (s: string) => string,
   defaultModule?: string,
+  isNewestInStream = true,
 ): ParsedLogLine[] {
   const content = skipPartial ? text.slice(text.indexOf('\n') + 1 || text.length) : text
-  const results: ParsedLogLine[] = []
+  const fallbackMod = defaultModule ?? (defaultProcess === 'main' ? 'boot' : 'host')
+  const items: RawParsedItem[] = []
   for (const rawLine of content.split(/\r?\n/u)) {
     const trimmed = rawLine.trim()
     if (!trimmed) continue
-    let record: DiagnosticLogRecord | undefined
-    let tsMs = fallbackMtimeMs
+    let item: RawParsedItem | undefined
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       try {
         const parsed = JSON.parse(trimmed) as Record<string, unknown>
         if (typeof parsed.msg === 'string' && typeof parsed.module === 'string') {
           const parsedTs = typeof parsed.ts === 'string' ? Date.parse(parsed.ts) : NaN
-          tsMs = Number.isFinite(parsedTs) ? parsedTs : fallbackMtimeMs
+          const hasTimestamp = Number.isFinite(parsedTs)
+          const tsMs = hasTimestamp ? parsedTs : undefined
           const clean = redactStructuredValue(parsed, maskFn) as Record<string, unknown>
           const proc = parsed.process === 'main' || parsed.process === 'host' || parsed.process === 'renderer' || parsed.process === 'mcp' ? parsed.process : defaultProcess
-          record = { ...clean, ts: typeof clean.ts === 'string' ? clean.ts : formatLocalIso(new Date(tsMs)), level: normalizeLevel(parsed.level), process: proc, module: String(clean.module), msg: String(clean.msg) }
+          const record: DiagnosticLogRecord = {
+            ...clean,
+            ts: typeof clean.ts === 'string' ? clean.ts : formatLocalIso(new Date(tsMs ?? fallbackMtimeMs)),
+            level: normalizeLevel(parsed.level),
+            process: proc,
+            module: String(clean.module),
+            msg: String(clean.msg),
+          }
+          item = { record, tsMs, hasTimestamp, isHeader: false }
         }
       } catch { /* fall through to legacy/plain parsing */ }
     }
-    if (!record) {
+    if (!item) {
       const legacy = LEGACY_LINE.exec(trimmed)
       if (legacy) {
-        const parsedTs = Date.parse(`${legacy[1]!}T${legacy[2]!}`)
-        tsMs = Number.isFinite(parsedTs) ? parsedTs : fallbackMtimeMs
-        record = { ts: formatLocalIso(new Date(tsMs)), level: normalizeLevel(legacy[3]), process: defaultProcess, module: legacy[4]!.toLowerCase().replace(/[^a-z0-9_-]+/gu, '-') || (defaultModule ?? 'host'), msg: maskFn(legacy[5]!) }
-      } else {
-        record = { ts: formatLocalIso(new Date(fallbackMtimeMs)), level: 'info', process: defaultProcess, module: defaultModule ?? (defaultProcess === 'main' ? 'boot' : 'host'), msg: maskFn(trimmed) }
+        const parsedTs = parseTimestampMs(`${legacy[1]!} ${legacy[2]!}`)
+        const hasTimestamp = Number.isFinite(parsedTs)
+        const tsMs = hasTimestamp ? parsedTs : undefined
+        const mod = legacy[4]!.toLowerCase().replace(/[^a-z0-9_-]+/gu, '-') || (defaultModule ?? 'host')
+        item = {
+          record: { ts: formatLocalIso(new Date(tsMs ?? fallbackMtimeMs)), level: normalizeLevel(legacy[3]), process: defaultProcess, module: mod, msg: maskFn(legacy[5]!) },
+          tsMs,
+          hasTimestamp,
+          isHeader: false,
+        }
       }
     }
-    if (cutoffMs > 0 && tsMs < cutoffMs) continue
+    if (!item) {
+      const tsLine = TIMESTAMPED_PLAIN_LINE.exec(trimmed)
+      if (tsLine) {
+        const parsedTs = parseTimestampMs(tsLine[1]!)
+        if (Number.isFinite(parsedTs)) {
+          const { level, body } = parsePlainLevel(tsLine[2]!)
+          item = {
+            record: { ts: formatLocalIso(new Date(parsedTs)), level, process: defaultProcess, module: fallbackMod, msg: maskFn(body || tsLine[2]!) },
+            tsMs: parsedTs,
+            hasTimestamp: true,
+            isHeader: false,
+          }
+        }
+      }
+    }
+    if (!item) {
+      if (STARTUP_HEADER_LINE.test(trimmed)) {
+        const embedded = EMBEDDED_TS.exec(trimmed)
+        const parsedTs = embedded ? parseTimestampMs(embedded[1]!) : NaN
+        const hasTimestamp = Number.isFinite(parsedTs)
+        const tsMs = hasTimestamp ? parsedTs : undefined
+        item = {
+          record: { ts: formatLocalIso(new Date(tsMs ?? fallbackMtimeMs)), level: 'info', process: defaultProcess, module: fallbackMod, msg: maskFn(trimmed) },
+          tsMs,
+          hasTimestamp,
+          isHeader: true,
+        }
+      } else {
+        const { level, body } = parsePlainLevel(trimmed)
+        item = {
+          record: { ts: formatLocalIso(new Date(fallbackMtimeMs)), level, process: defaultProcess, module: fallbackMod, msg: maskFn(body || trimmed) },
+          tsMs: undefined,
+          hasTimestamp: false,
+          isHeader: false,
+        }
+      }
+    }
+    items.push(item)
+  }
+
+  let hasAnyTimestamp = false
+  let hasInWindowTimestamp = false
+  for (const item of items) {
+    if (!item.hasTimestamp) continue
+    hasAnyTimestamp = true
+    if (cutoffMs <= 0 || item.tsMs! >= cutoffMs) hasInWindowTimestamp = true
+  }
+
+  const nextSectionTs = new Array<number | undefined>(items.length)
+  const nextAnyTs = new Array<number | undefined>(items.length)
+  let sectionCursor: number | undefined
+  let anyCursor: number | undefined
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!
+    if (item.hasTimestamp) {
+      sectionCursor = item.tsMs
+      anyCursor = item.tsMs
+      nextSectionTs[i] = sectionCursor
+      nextAnyTs[i] = anyCursor
+    } else if (item.isHeader) {
+      nextSectionTs[i] = sectionCursor
+      nextAnyTs[i] = anyCursor
+      sectionCursor = undefined
+    } else {
+      nextSectionTs[i] = sectionCursor
+      nextAnyTs[i] = anyCursor
+    }
+  }
+
+  const results: ParsedLogLine[] = []
+  let lastTsMs: number | undefined
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!
+    let effectiveTs: number
+    if (item.hasTimestamp) {
+      effectiveTs = item.tsMs!
+      lastTsMs = effectiveTs
+    } else if (item.isHeader) {
+      lastTsMs = undefined
+      const sectionTs = nextSectionTs[i]
+      if (sectionTs !== undefined) {
+        effectiveTs = sectionTs
+        lastTsMs = sectionTs
+      } else {
+        if (!isNewestInStream || (hasAnyTimestamp && !hasInWindowTimestamp) || (cutoffMs > 0 && fallbackMtimeMs < cutoffMs)) {
+          continue
+        }
+        effectiveTs = fallbackMtimeMs
+      }
+    } else if (lastTsMs !== undefined) {
+      effectiveTs = lastTsMs
+    } else if (nextAnyTs[i] !== undefined) {
+      effectiveTs = nextAnyTs[i]!
+    } else {
+      effectiveTs = fallbackMtimeMs
+    }
+    if (cutoffMs > 0 && effectiveTs < cutoffMs) continue
+    const record = item.hasTimestamp ? item.record : { ...item.record, ts: formatLocalIso(new Date(effectiveTs)) }
     const serialized = JSON.stringify(record)
     results.push({
-      stream, process: record.process, level: record.level, tsMs, record, serialized,
+      stream, process: record.process, level: record.level, tsMs: effectiveTs, record, serialized,
       rawBytes: Buffer.byteLength(serialized, 'utf8') + 1,
       dedupKey: `${record.ts}|${record.level}|${record.process}|${record.module}|${record.event ?? ''}|${record.msg}`,
     })
@@ -728,6 +865,7 @@ async function prepareBundleEntries(options: CollectDiagnosticsBundleOptions): P
     }
   }
 
+  const seenStreams = new Set<string>()
   const ingestLogDir = async (directory: string | undefined, what: string, defaultProcess: DiagnosticProcess) => {
     if (!await ownedDirectory(directory, what)) return
     const files = await regularFiles(directory!, name => isJsonlLogFileName(name) || isDesktopLogFileName(name), '')
@@ -737,7 +875,10 @@ async function prepareBundleEntries(options: CollectDiagnosticsBundleOptions): P
       if (!read || read.bytes.byteLength === 0) continue
       totalReadRaw += read.bytes.byteLength
       const proc = inferProcess(file.name, defaultProcess)
-      addParsedLines(parseLogContent(read.bytes.toString('utf8'), `logs/${proc}.jsonl`, proc, read.mtimeMs, cutoffMs, read.truncated, maskFn))
+      const stream = `logs/${proc}.jsonl`
+      const isNewestInStream = !seenStreams.has(stream)
+      seenStreams.add(stream)
+      addParsedLines(parseLogContent(read.bytes.toString('utf8'), stream, proc, read.mtimeMs, cutoffMs, read.truncated, maskFn, undefined, isNewestInStream))
     }
   }
 
@@ -768,7 +909,10 @@ async function prepareBundleEntries(options: CollectDiagnosticsBundleOptions): P
         if (intoLogs) {
           totalReadRaw += read.bytes.byteLength
           const proc = source.process!
-          addParsedLines(parseLogContent(read.bytes.toString('utf8'), `logs/${proc}.jsonl`, proc, read.mtimeMs, cutoffMs, read.truncated, maskFn, id))
+          const stream = `logs/${proc}.jsonl`
+          const isNewestInStream = !seenStreams.has(stream)
+          seenStreams.add(stream)
+          addParsedLines(parseLogContent(read.bytes.toString('utf8'), stream, proc, read.mtimeMs, cutoffMs, read.truncated, maskFn, id, isNewestInStream))
         } else {
           const redacted = maskFn(read.bytes.toString('utf8'))
           const data = Buffer.from(redacted, 'utf8')

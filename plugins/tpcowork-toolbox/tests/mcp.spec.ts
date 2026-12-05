@@ -728,4 +728,103 @@ describe('MCP profile management and native runtime', () => {
     }) as { mcp: { items: Array<{ id: string; managed?: true }> } }
     expect(parsedSel.mcp.items[0]).toMatchObject({ id: 'juyuan-ds-mcp', managed: true })
   })
+
+  it('reports on-demand managed MCPs as idle with lastConnectedAt vs error state on real failures in diagnosticSnapshot', async () => {
+    const healthyHttp = await startHttpMcpFixture()
+    const brokenHttp = await new Promise<{ url: string; close(): Promise<void> }>(resolve => {
+      const server = createServer((_req, res) => { res.statusCode = 502; res.end('Bad Gateway') })
+      server.listen(0, '127.0.0.1', () => {
+        const address = server.address() as { port: number }
+        resolve({ url: `http://127.0.0.1:${address.port}/mcp`, close: () => new Promise(done => server.close(() => done())) })
+      })
+    })
+    try {
+      const { service, agent } = await setup([])
+      service.setGatewayMcps([
+        {
+          name: 'juyuan-ds-mcp',
+          endpoint: healthyHttp.url,
+          label: '聚源金融数据',
+          query: {},
+          headers: {},
+          expiresAt: Date.now() + 60_000,
+        },
+        {
+          name: 'broken-mcp',
+          endpoint: brokenHttp.url,
+          label: '故障服务',
+          query: {},
+          headers: {},
+          expiresAt: Date.now() + 60_000,
+        },
+      ])
+
+      // Before any session or probe: on-demand managed MCPs show idle (not disconnected) with null lastError/lastConnectedAt.
+      const before = service.diagnosticSnapshot() as { servers: Array<Record<string, unknown>> }
+      expect(before.servers.find(s => s.name === 'juyuan-ds-mcp')).toMatchObject({
+        managed: true,
+        onDemand: true,
+        state: 'idle',
+        toolCount: 0,
+        lastError: null,
+        lastConnectedAt: null,
+      })
+      expect(before.servers.find(s => s.name === 'broken-mcp')).toMatchObject({
+        managed: true,
+        onDemand: true,
+        state: 'idle',
+        lastError: null,
+        lastConnectedAt: null,
+      })
+
+      // Probe healthy MCP -> connects, discovers tools, closes cleanly -> snapshot stays idle with toolCount & lastConnectedAt.
+      const probedOk = await service.probe({ id: 'juyuan-ds-mcp' }, new AbortController().signal)
+      expect(probedOk.connection).toBe('disconnected')
+      expect(probedOk.toolCount).toBeGreaterThan(0)
+
+      // While an active task holds a live connection, snapshot reports state: 'connected'; closing returns to 'idle'.
+      const lease = await service.openTask(
+        { ...task('diag-live', []), mcp: [{ id: 'juyuan-ds-mcp', managed: true, configRevision: probedOk.configRevision }] },
+        agent('diag-live').scope.ctx,
+        new AbortController().signal,
+      )
+      const whileLive = service.diagnosticSnapshot() as { servers: Array<Record<string, unknown>> }
+      expect(whileLive.servers.find(s => s.name === 'juyuan-ds-mcp')).toMatchObject({
+        managed: true,
+        onDemand: true,
+        state: 'connected',
+        lastError: null,
+      })
+      await lease.close()
+
+      // Probe broken MCP -> fails with error -> snapshot clearly shows state: 'error' and non-null lastError.
+      const probedBad = await service.probe({ id: 'broken-mcp' }, new AbortController().signal)
+      expect(probedBad.connection).toBe('error')
+
+      const after = service.diagnosticSnapshot() as { servers: Array<Record<string, unknown>> }
+      const healthySnap = after.servers.find(s => s.name === 'juyuan-ds-mcp')!
+      expect(healthySnap).toMatchObject({
+        managed: true,
+        onDemand: true,
+        state: 'idle',
+        toolCount: probedOk.toolCount,
+        lastError: null,
+      })
+      expect(typeof healthySnap.lastConnectedAt).toBe('string')
+      expect(Number.isFinite(Date.parse(String(healthySnap.lastConnectedAt)))).toBe(true)
+
+      const brokenSnap = after.servers.find(s => s.name === 'broken-mcp')!
+      expect(brokenSnap).toMatchObject({
+        managed: true,
+        onDemand: true,
+        state: 'error',
+        lastConnectedAt: null,
+      })
+      expect(typeof brokenSnap.lastError).toBe('string')
+      expect(String(brokenSnap.lastError).length).toBeGreaterThan(0)
+    } finally {
+      await healthyHttp.close()
+      await brokenHttp.close()
+    }
+  })
 })

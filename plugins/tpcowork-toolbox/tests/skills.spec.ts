@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { readFile, readdir } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -93,5 +93,67 @@ describe('skills profile lifecycle through real Loader and Gateway', () => {
       },
     })
     await vi.waitFor(() => expect(notices.some(event => event.domain === 'skills' && event.revision > before)).toBe(true))
+  })
+
+  it('deduplicates invalid SKILL.md YAML frontmatter warnings per (filePath, mtimeMs) and resets on modify or repair', async () => {
+    const { ctx, home, userRoot } = await skillsFixture()
+    const badDir = join(userRoot, 'a-stock-analysis-1-0-0')
+    const badFile = join(badDir, 'SKILL.md')
+    const brokenContent = '---\nname: a-stock-analysis\ndescription: A股研究: 含未加引号冒号\n---\nBody\n'
+    const fixedContent = '---\nname: a-stock-analysis\ndescription: "A股研究: 已加引号"\n---\nBody\n'
+    await mkdir(badDir, { recursive: true })
+    await writeFile(badFile, brokenContent)
+    const t1 = new Date('2026-12-05T10:00:00.000Z')
+    await utimes(badFile, t1, t1)
+
+    const yamlWarnings: string[] = []
+    const disposeExporter = ctx.logger.exporter({
+      colors: false,
+      formatters: {},
+      maxLength: 4096,
+      levels: { default: 2 },
+      export(message) {
+        if (message.type === 'warn') {
+          const text = String(message.args?.[0] ?? '')
+          if (text.includes('invalid YAML frontmatter')) yamlWarnings.push(text)
+        }
+      },
+    })
+    try {
+      // Trigger multiple independent scans with different cwds while mtimeMs stays unchanged.
+      await ctx.skills.inventory({ cwd: join(home, 'scan-1') })
+      await ctx.skills.inventory({ cwd: join(home, 'scan-2') })
+      await ctx.skills.inventory({ cwd: join(home, 'scan-3') })
+      expect(yamlWarnings).toHaveLength(1)
+
+      // Update mtimeMs of the broken file -> warns once more, then stays quiet on subsequent scans.
+      const t2 = new Date('2026-12-05T10:05:00.000Z')
+      await utimes(badFile, t2, t2)
+      expect((await stat(badFile)).mtimeMs).not.toBe(t1.getTime())
+      await ctx.skills.inventory({ cwd: join(home, 'scan-4') })
+      await ctx.skills.inventory({ cwd: join(home, 'scan-5') })
+      expect(yamlWarnings).toHaveLength(2)
+
+      // Repair file -> clears cached entry; breaking it again even at an old mtimeMs emits a fresh warning.
+      await writeFile(badFile, fixedContent)
+      const repaired = await ctx.skills.inventory({ cwd: join(home, 'scan-6') })
+      expect(repaired.entries.some(entry => entry.skill.name === 'a-stock-analysis')).toBe(true)
+      expect(yamlWarnings).toHaveLength(2)
+
+      await writeFile(badFile, brokenContent)
+      await utimes(badFile, t2, t2)
+      await ctx.skills.inventory({ cwd: join(home, 'scan-7') })
+      expect(yamlWarnings).toHaveLength(3)
+
+      // Deleting the broken file also clears the cache.
+      await rm(badFile)
+      await ctx.skills.inventory({ cwd: join(home, 'scan-8') })
+      await writeFile(badFile, brokenContent)
+      await utimes(badFile, t2, t2)
+      await ctx.skills.inventory({ cwd: join(home, 'scan-9') })
+      expect(yamlWarnings).toHaveLength(4)
+    } finally {
+      disposeExporter()
+    }
   })
 })

@@ -1091,7 +1091,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     state.override = (req, res) => { if (req.url !== '/tpcoworkapi/convex/query') return false; res.statusCode = 302; res.setHeader('Location', 'http://127.0.0.1:1/' + secret); res.end(); return true }
     await expect(service.list({})).rejects.toMatchObject({ code: 'tpcoworkhub/network' })
     state.override = (_req, res) => { res.statusCode = 503; res.end(secret); return true }
-    try { await service.list({}); throw new Error('expected failure') } catch (error) { expect(String(error)).not.toContain(secret); expect(error).toMatchObject({ code: 'tpcoworkhub/network' }) }
+    try { await service.list({}); throw new Error('expected failure') } catch (error) { expect(String(error)).not.toContain(secret); expect(error).toMatchObject({ code: 'tpcoworkhub/server-error' }) }
   })
   it('uploads the complete snapshot only on publish, excludes private files, and replays request IDs without duplicate publication', async () => {
     const { login, service, ctx, dir, installRequest, requests, state } = await hubFixture()

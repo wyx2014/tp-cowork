@@ -274,3 +274,61 @@ it('hides session switch and omits sessionId from settings/non-session entries a
     }),
   })
 })
+
+it('renders distinct UI error copy for 404/unsupported, 413/payload-too-large, 502/server-error, and true network errors', async () => {
+  const snapshot = { status: 'signed_in', phase: 'idle', user: { id: 'u-err-copy' } }
+  const account = { subscribe: () => () => {}, getSnapshot: () => snapshot }
+  const nativeRequest = vi.fn(async () => ({ accepted: true }))
+
+  const cases = [
+    { code: 'tpcoworkhub/unsupported', expectedKey: 'feedbackUploadUnsupported', expectedText: '不支持附件上传接口', mustNotContain: '检查网络' },
+    { code: 'tpcoworkhub/payload-too-large', expectedKey: 'feedbackUploadTooLarge', expectedText: '超出服务器限制', mustNotContain: '检查网络' },
+    { code: 'tpcoworkhub/server-error', expectedKey: 'feedbackUploadServer', expectedText: '反馈服务暂时异常', mustNotContain: '检查网络' },
+    { code: 'tpcoworkhub/network', expectedKey: 'feedbackUploadNetwork', expectedText: '请检查网络后重试', mustNotContain: '不支持附件上传接口' },
+  ] as const
+
+  for (const testCase of cases) {
+    cleanup()
+    const toasts: Array<{ message: string; state: string }> = []
+    const HelpMenu = createHelpMenu(React, createPortal, primitives, 'data:image/png;base64,AA==', 'frame', {
+      FloatingToastStack: ({ entries }: { entries: Array<{ toast: { message: string; state: string } }> }) => {
+        toasts.splice(0, toasts.length, ...entries.map(e => e.toast))
+        return React.createElement('div', { 'data-testid': 'toast-stack' }, entries.map((e, i) =>
+          React.createElement('p', { key: i, role: 'status' }, e.toast.message)))
+      },
+      successDuration: 3500,
+    }, productVersion)
+    nativeRequest.mockClear()
+    const submitFeedback = vi.fn(async () => '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043')
+    const attachFeedbackIssue = vi.fn(async () => {
+      throw Object.assign(new Error(`failed ${testCase.code}`), { code: testCase.code })
+    })
+    render(React.createElement(HelpMenu, {
+      t: translator(zh.ui),
+      submitFeedback,
+      attachFeedbackIssue,
+      listFeedbackIssues: vi.fn(),
+      account,
+      desktop: { browserAutomation: { request: nativeRequest } },
+      currentSession: () => null,
+      workspace: true,
+    }))
+
+    fireEvent.click(screen.getByRole('button', { name: '帮助' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '问题上报' }))
+    const dialog = await screen.findByRole('dialog', { name: '问题上报' })
+    fireEvent.change(within(dialog).getByLabelText('问题描述'), { target: { value: `触发 ${testCase.code}` } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '提交问题' }))
+
+    await waitFor(() => expect(toasts.some(t => t.state === 'failure' && t.message.includes(testCase.expectedText))).toBe(true))
+    const latestToast = toasts.find(t => t.state === 'failure')!
+    expect(latestToast.message).not.toContain(testCase.mustNotContain)
+    expect(nativeRequest).toHaveBeenCalledWith('diagnostics', {
+      action: 'logRendererEvent',
+      entry: expect.objectContaining({
+        event: 'ui.feedback.attach_failed',
+        data: expect.objectContaining({ code: testCase.code, errorKey: testCase.expectedKey }),
+      }),
+    })
+  }
+})

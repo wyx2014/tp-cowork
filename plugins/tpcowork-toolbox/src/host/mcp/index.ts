@@ -86,6 +86,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   private readonly lastFailure = new Map<string, McpFailureReason>()
   private readonly live = new Map<object, McpConnectionStatus>()
   private readonly discovered = new Map<string, number>()
+  private readonly lastConnectedAt = new Map<string, number>()
   private readonly probes = new Map<string, Activity>()
   private readonly pinned = new WeakMap<object, Map<string, string>>()
   private readonly sessions = new WeakSet<object>()
@@ -154,6 +155,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     this.observations.delete(id)
     this.lastFailure.delete(id)
     this.discovered.delete(id)
+    this.lastConnectedAt.delete(id)
     for (const [token, snapshot] of this.live) if (snapshot.serverName === id) this.live.delete(token)
   }
   setGatewayMcps(connections: readonly GatewayMcpConnection[] = []): void {
@@ -225,15 +227,26 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       const def = row.definition
       const obs = this.observations.get(def.id)
       const failure = this.lastFailure.get(def.id)
+      const managed = Boolean(row.managed)
+      const rawState = obs?.state ?? 'disconnected'
+      const lastError = failure ? failure.code : null
+      const state = lastError !== null || rawState === 'error'
+        ? 'error'
+        : managed && rawState === 'disconnected'
+          ? 'idle'
+          : rawState
+      const lastConnectedMs = this.lastConnectedAt.get(def.id)
       return {
         name: def.id,
         label: def.label,
-        managed: Boolean(row.managed),
+        managed,
+        ...(managed ? { onDemand: true } : {}),
         enabled: def.enabled,
         transport: def.transport === 'streamable-http' ? 'http' : 'stdio',
-        state: obs?.state ?? 'disconnected',
+        state,
         toolCount: obs?.toolCount ?? this.discovered.get(def.id) ?? 0,
-        lastError: failure ? failure.code : null,
+        lastError,
+        lastConnectedAt: lastConnectedMs !== undefined ? new Date(lastConnectedMs).toISOString() : null,
       }
     })
     return { gatewayLoading: this.gatewayLoading, servers }
@@ -397,11 +410,15 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       const current = this.find(request.id)
       const removed = current.definition.origin === 'bundled' ? [...new Set([...this.config.removedBundled.get(), request.id])] : undefined
       await this.write(this.localRecords().filter(row => row.definition.id !== request.id), removed)
-      await this.stopId(request.id); this.observations.delete(request.id); this.lastFailure.delete(request.id); this.discovered.delete(request.id); this.changed(request.id)
+      await this.stopId(request.id); this.observations.delete(request.id); this.lastFailure.delete(request.id); this.discovered.delete(request.id); this.lastConnectedAt.delete(request.id); this.changed(request.id)
     })
   }
   private observe(token: object, id: string, snapshot: McpConnectionStatus): void {
-    if (snapshot.state === 'connected') { this.discovered.set(id, snapshot.toolCount); this.lastFailure.delete(id) }
+    if (snapshot.state === 'connected') {
+      this.discovered.set(id, snapshot.toolCount)
+      this.lastConnectedAt.set(id, snapshot.observedAt || Date.now())
+      this.lastFailure.delete(id)
+    }
     if (snapshot.state === 'disconnected' || snapshot.state === 'error') this.live.delete(token)
     else this.live.set(token, snapshot)
     // An independent probe or a second task cannot overwrite another task's live connection.
@@ -561,7 +578,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   }
   async reconfigure(): Promise<void> {
     await Promise.all([...this.active].map(activity => activity.close()))
-    this.observations.clear(); this.lastFailure.clear(); this.discovered.clear(); this.changed()
+    this.observations.clear(); this.lastFailure.clear(); this.discovered.clear(); this.lastConnectedAt.clear(); this.changed()
   }
   async dispose(): Promise<void> {
     this.closed = true

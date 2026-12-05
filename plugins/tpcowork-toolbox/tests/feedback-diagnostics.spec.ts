@@ -8,6 +8,7 @@ import { maskSecrets } from '../../tpcowork-diagnostics/src/mask-secrets.ts'
 import { createZip } from '../../tpcowork-diagnostics/src/zip.ts'
 import { ownerPeer } from '../../../../deepseek-harness/packages/api/gateway/tests/peer.ts'
 import { hubFixture, secret } from './tpcoworkhub-fixture.ts'
+import { sessionKey } from '../src/host/tpcoworkhub/index.ts'
 
 const TINY_PNG_DATA_URL = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]).toString('base64')
 const ISSUE_ID = '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043'
@@ -196,12 +197,13 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
     expect(loggedError?.stack).toBeTruthy()
   })
 
-  it('fails explicitly on HTTP 404 without falling back to legacy PUT /attachments', async () => {
+  it('fails explicitly on HTTP 404 with tpcoworkhub/unsupported without falling back to legacy PUT /attachments', async () => {
     const { ctx, state, service } = await hubFixture()
+    const logs: DiagnosticLogInput[] = []
     const created = await makeTempBundle()
     onTestFinished(async () => { await created.bundle.dispose() })
     ctx.provide('tpcoworkDiagnostics' as never, {
-      log: () => {},
+      log: (entry: DiagnosticLogInput) => { logs.push(entry) },
       maskSecrets,
       redactValue: (val: unknown) => val,
       registerEnvironmentContributor: () => () => {},
@@ -231,10 +233,14 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
       namespace: 'toolboxTpcoworkHub',
       method: 'attachFeedbackIssue',
       args: { request: { id: ISSUE_ID, images: [TINY_PNG_DATA_URL], includeLogs: true } },
-    })).rejects.toThrow()
+    })).rejects.toMatchObject({ code: 'tpcoworkhub/unsupported' })
 
     expect(legacyPutCalled).toBe(false)
     expect(created.disposed()).toBe(true)
+    const httpFail = logs.find(entry => entry.event === 'feedback.http.failed')
+    expect(httpFail?.data).toMatchObject({ httpStatus: 404, errCode: 'tpcoworkhub/unsupported' })
+    const attachFail = logs.find(entry => entry.event === 'feedback.attachments.failed')
+    expect(attachFail?.data).toMatchObject({ httpStatus: 404, errCode: 'tpcoworkhub/unsupported' })
   })
 
   it('rejects a collected bundle exceeding 10 MiB before uploading and logs feedback.bundle.too_large', async () => {
@@ -372,9 +378,98 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
     expect(httpFailure?.data?.httpStatus).toBe(502)
 
     const submitFail = logs.find(entry => entry.event === 'feedback.submit_failed')
-    const submitErr = submitFail?.error as { message?: string; stack?: string } | undefined
+    const submitErr = submitFail?.error as { code?: string; message?: string; stack?: string } | undefined
+    expect(submitErr?.code).toBe('tpcoworkhub/server-error')
     expect(submitErr?.message).toBeTruthy()
     expect(submitErr?.message).not.toBe('[object Object]')
     expect(submitErr?.stack).toBeTruthy()
+  })
+
+  it('distinguishes HTTP 404, 413, 502 from true fetch network failures on attachment upload', async () => {
+    const { ctx, state, service } = await hubFixture()
+    const logs: DiagnosticLogInput[] = []
+    ctx.provide('tpcoworkDiagnostics' as never, {
+      log: (entry: DiagnosticLogInput) => { logs.push(entry) },
+      maskSecrets,
+      redactValue: (val: unknown) => val,
+      registerEnvironmentContributor: () => () => {},
+      registerLogSource: () => () => {},
+      collectBundle: async () => (await makeTempBundle()).bundle,
+    })
+    await service.acceptBrowserSession({ token: secret })
+
+    const invokeAttach = () => ctx.typertGateway.invoke({
+      peer: ownerPeer(ctx),
+      namespace: 'toolboxTpcoworkHub',
+      method: 'attachFeedbackIssue',
+      args: { request: { id: ISSUE_ID, images: [], includeLogs: true } },
+    })
+
+    for (const [status, expectedCode] of [
+      [404, 'tpcoworkhub/unsupported'],
+      [413, 'tpcoworkhub/payload-too-large'],
+      [502, 'tpcoworkhub/server-error'],
+    ] as const) {
+      state.override = (req, res) => {
+        if (req.url !== `/tpcoworkapi/feedback/issues/${ISSUE_ID}/attachments/upload`) return false
+        res.statusCode = status
+        res.end(`HTTP ${status}`)
+        return true
+      }
+      await expect(invokeAttach()).rejects.toMatchObject({ code: expectedCode })
+    }
+
+    // True transport-layer fetch error maps to tpcoworkhub/network.
+    state.override = undefined
+    const realFetch = globalThis.fetch
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('/attachments/upload')) {
+        return Promise.reject(new TypeError('fetch failed'))
+      }
+      return realFetch(input, init)
+    })
+    try {
+      await expect(invokeAttach()).rejects.toMatchObject({ code: 'tpcoworkhub/network' })
+    } finally {
+      fetchSpy.mockRestore()
+    }
+    const networkFail = logs.filter(entry => entry.event === 'feedback.attachments.failed').at(-1)
+    expect(networkFail?.data?.errCode).toBe('tpcoworkhub/network')
+    expect(networkFail?.data?.httpStatus).toBeUndefined()
+  })
+
+  it('deduplicates concurrent startup auth.session.expired logs for the same expired session', async () => {
+    const { ctx, endpoint, service } = await hubFixture()
+    const logs: DiagnosticLogInput[] = []
+    ctx.provide('tpcoworkDiagnostics' as never, {
+      log: (entry: DiagnosticLogInput) => { logs.push(entry) },
+      maskSecrets,
+      redactValue: (val: unknown) => val,
+      registerEnvironmentContributor: () => () => {},
+      registerLogSource: () => () => {},
+      collectBundle: async () => (await makeTempBundle()).bundle,
+    })
+
+    // Seed an already-past-deadline session grant and race multiple concurrent startup reads.
+    await ctx.credentials.modifyRecord(sessionKey, async () => ({
+      kind: 'grant' as const,
+      payload: { endpoint, token: secret, expiresAt: Date.now() - 60_000 },
+    }))
+
+    const results = await Promise.all([
+      service.account(),
+      service.account(),
+      service.account(),
+      service.list({}).catch(error => error),
+    ])
+    expect(results[0]).toMatchObject({ configured: false, state: 'expired' })
+    expect(results[1]).toMatchObject({ configured: false, state: 'expired' })
+    expect(results[2]).toMatchObject({ configured: false, state: 'expired' })
+    expect(results[3]).toMatchObject({ code: 'tpcoworkhub/session-expired' })
+
+    const expiredLogs = logs.filter(entry => entry.event === 'auth.session.expired')
+    expect(expiredLogs).toHaveLength(1)
+    expect(expiredLogs[0]?.data?.reason).toBe('deadline')
   })
 })
