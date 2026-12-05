@@ -19,7 +19,7 @@ export type StoreSkillStatus =
   | { kind: 'not-installed' }
 
 type PendingConfirm =
-  | { item: TpcoworkHubSkill; conflict: 'replace-owned'; local?: SkillItem; modified: false; snapshot?: Snapshot }
+  | { item: TpcoworkHubSkill; conflict: 'replace-owned'; reinstall: boolean; local?: SkillItem; modified: false; snapshot?: Snapshot }
   | { item: TpcoworkHubSkill; conflict: 'replace-user'; reason: ReplaceableConflictReason | 'modified'; local?: SkillItem; modified: boolean; snapshot?: Snapshot }
 
 function isProtectedConflict(status: StoreSkillStatus): boolean {
@@ -35,6 +35,83 @@ function formatVersion(version?: string): string {
   const trimmed = version?.trim()
   if (!trimmed) return ''
   return /^v/i.test(trimmed) ? trimmed : `v${trimmed}`
+}
+
+/** Format raw byte counts into human-readable units (B / KB / MB). */
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B'
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function collapseWhitespace(text: string): string {
+  return text.trim().replace(/\s+/gu, ' ')
+}
+
+function unquoteYamlScalar(raw: string): string {
+  if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (typeof parsed === 'string') return parsed
+    } catch { /* fall through */ }
+    return raw.slice(1, -1).replace(/\\(["\\])/gu, '$1')
+  }
+  if (raw.length >= 2 && raw.startsWith('\'') && raw.endsWith('\'')) {
+    return raw.slice(1, -1).replace(/''/gu, '\'')
+  }
+  return raw
+}
+
+/** Extract `description` from SKILL.md YAML frontmatter to recover full text when Hub DB summary is truncated. */
+export function extractFrontmatterDescription(markdown?: string): string | undefined {
+  if (!markdown) return undefined
+  const lines = markdown.replace(/^\uFEFF/u, '').split(/\r?\n/u)
+  if (lines[0]?.trim() !== '---') return undefined
+  let end = -1
+  for (let i = 1; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim()
+    if (trimmed === '---' || trimmed === '...') { end = i; break }
+  }
+  if (end < 0) return undefined
+  for (let i = 1; i < end; i++) {
+    const match = /^description\s*:\s*(.*)$/u.exec(lines[i]!)
+    if (!match) continue
+    const rest = match[1]!.trim()
+    if (/^[|>][+-]?\d*$/u.test(rest)) {
+      const parts: string[] = []
+      for (let j = i + 1; j < end; j++) {
+        const next = lines[j]!
+        if (next.trim() === '') continue
+        if (!/^[ \t]/u.test(next)) break
+        parts.push(next.trim())
+      }
+      const joined = collapseWhitespace(parts.join(' '))
+      return joined || undefined
+    }
+    const parts: string[] = rest ? [rest] : []
+    for (let j = i + 1; j < end; j++) {
+      const next = lines[j]!
+      if (!/^[ \t]+/u.test(next)) break
+      const trimmed = next.trim()
+      if (trimmed) parts.push(trimmed)
+    }
+    const raw = collapseWhitespace(parts.join(' '))
+    const cleaned = collapseWhitespace(unquoteYamlScalar(raw))
+    return cleaned || undefined
+  }
+  return undefined
+}
+
+/** Prefer the full SKILL.md frontmatter description whenever the Hub summary was hard-truncated without ellipsis. */
+export function resolveStoreDetailDescription(summary: string, markdown?: string): string {
+  const collapsedSummary = collapseWhitespace(summary)
+  const fmDesc = extractFrontmatterDescription(markdown)
+  if (fmDesc) {
+    if (!collapsedSummary) return fmDesc
+    if (fmDesc.length > collapsedSummary.length && fmDesc.startsWith(collapsedSummary)) return fmDesc
+  }
+  return collapsedSummary
 }
 
 function skillDirectoryOf(path: string): string {
@@ -93,6 +170,7 @@ export function resolveStoreSkillStatus(
 function actionLabelKey(status: StoreSkillStatus): UiKey {
   if (status.kind === 'not-installed') return 'storeDownload'
   if (status.kind === 'conflict-other-source' || status.modified) return 'storeReplaceLocal'
+  if (status.kind === 'installed-current') return 'storeReinstall'
   return 'update'
 }
 
@@ -109,7 +187,7 @@ function Badges({ item, status, t }: { item: TpcoworkHubSkill; status: StoreSkil
 
 function confirmDescription(confirm: PendingConfirm, t: SectionProps['t']): string {
   if (confirm.conflict === 'replace-owned') {
-    return `${t('storeUpdateConfirm', { name: confirm.item.name })}\n${t('storeUpdateSafeHint')}`
+    return `${t(confirm.reinstall ? 'storeReinstallConfirm' : 'storeUpdateConfirm', { name: confirm.item.name })}\n${t('storeUpdateSafeHint')}`
   }
   const localName = confirm.local?.name ?? confirm.item.skillName ?? confirm.item.name
   const params = { localName, name: confirm.item.name }
@@ -175,15 +253,15 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
   const statusOf = (item: TpcoworkHubSkill) => resolveStoreSkillStatus(item, skills, installedVersions)
   const canInstall = !!account?.configured && !installing && !operation.busy
   const cancelInstall = () => { installController.current?.abort() }
-  const install = (item: TpcoworkHubSkill, conflict: InstallRequest['conflict'] = 'reject', snapshot?: Snapshot) => {
+  const install = (item: TpcoworkHubSkill, conflict: InstallRequest['conflict'] = 'reject', snapshot?: Snapshot, reinstall = false) => {
     if (!canInstall || !downloadable(item) || installController.current) return
     const current = new AbortController()
     installController.current = current
     setInstalling(true)
     setActing(item.id)
-    const pendingKey: UiKey = conflict === 'replace-user' ? 'storeReplacing' : conflict === 'replace-owned' ? 'storeUpdating' : 'storeDownloading'
-    const succeededKey: UiKey = conflict === 'replace-user' ? 'storeReplaceSucceeded' : conflict === 'replace-owned' ? 'storeUpdateSucceeded' : 'storeDownloadSucceeded'
-    const failedKey: UiKey = conflict === 'replace-user' ? 'storeReplaceFailedReason' : conflict === 'replace-owned' ? 'storeUpdateFailedReason' : 'storeDownloadFailedReason'
+    const pendingKey: UiKey = conflict === 'replace-user' ? 'storeReplacing' : conflict === 'replace-owned' ? (reinstall ? 'storeReinstalling' : 'storeUpdating') : 'storeDownloading'
+    const succeededKey: UiKey = conflict === 'replace-user' ? 'storeReplaceSucceeded' : conflict === 'replace-owned' ? (reinstall ? 'storeReinstallSucceeded' : 'storeUpdateSucceeded') : 'storeDownloadSucceeded'
+    const failedKey: UiKey = conflict === 'replace-user' ? 'storeReplaceFailedReason' : conflict === 'replace-owned' ? (reinstall ? 'storeReinstallFailedReason' : 'storeUpdateFailedReason') : 'storeDownloadFailedReason'
     installToast.show('pending', t(pendingKey, { name: item.name }))
     void (async () => {
       try {
@@ -254,17 +332,18 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
       setConfirm({ item, conflict: 'replace-user', reason: 'modified', ...(status.local ? { local: status.local } : {}), modified: true, ...(snapshot ? { snapshot } : {}) })
       return
     }
-    setConfirm({ item, conflict: 'replace-owned', ...(status.local ? { local: status.local } : {}), modified: false, ...(snapshot ? { snapshot } : {}) })
+    setConfirm({ item, conflict: 'replace-owned', reinstall: status.kind === 'installed-current', ...(status.local ? { local: status.local } : {}), modified: false, ...(snapshot ? { snapshot } : {}) })
   }
   const failure = visibleFailure(failed)
   const toastNode = <FloatingToast toast={installToast.toast} anchor={anchorRef} closeLabel={t('storeToastClose')} cancelLabel={t('storeCancelDownload')} onCancel={cancelInstall} onClose={installToast.clear} />
   const showOpenFolder = Boolean(confirm && confirm.conflict === 'replace-user' && confirm.local?.path)
   const showHighRiskWarning = Boolean(confirm && confirm.conflict === 'replace-user' && (confirm.modified || confirm.reason === 'unmanaged'))
+  const confirmActionKey: UiKey = confirm?.conflict === 'replace-user' ? 'storeReplaceLocal' : confirm?.conflict === 'replace-owned' && confirm.reinstall ? 'storeReinstall' : 'update'
   const confirmDialog = confirm && <Modal
     open
     className="tp-toolbox-dialog tp-confirm-dialog"
     contentClassName="tp-toolbox-dialog-content"
-    title={t(confirm.conflict === 'replace-user' ? 'storeReplaceTitle' : 'update')}
+    title={t(confirm.conflict === 'replace-user' ? 'storeReplaceTitle' : confirmActionKey)}
     description={confirmDescription(confirm, t)}
     closeLabel={t('close')}
     showCloseButton={false}
@@ -272,7 +351,7 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
     footer={<>
       {showOpenFolder && <Button variant="outline" disabled={installing} onClick={() => { void actions.openSkillDirectory(skillDirectoryOf(confirm.local!.path!)) }}><ToolboxIcon name="folder" size={14} />{t('openSkillDirectory')}</Button>}
       <Button variant="outline" data-modal-autofocus disabled={installing} onClick={() => setConfirm(null)}>{t('cancel')}</Button>
-      <Button variant="primary" className={confirm.conflict === 'replace-user' && confirm.modified ? 'tp-dialog-danger' : undefined} disabled={!canInstall} onClick={() => install(confirm.item, confirm.conflict, confirm.snapshot)}>{t(confirm.conflict === 'replace-user' ? 'storeReplaceLocal' : 'update')}</Button>
+      <Button variant="primary" className={confirm.conflict === 'replace-user' && confirm.modified ? 'tp-dialog-danger' : undefined} disabled={!canInstall} onClick={() => install(confirm.item, confirm.conflict, confirm.snapshot, confirm.conflict === 'replace-owned' && confirm.reinstall)}>{t(confirmActionKey)}</Button>
     </>}>
     {showHighRiskWarning && <p className="tp-store-replace-warning" role="alert">{t('storeReplaceModifiedWarning')}</p>}
   </Modal>
@@ -288,19 +367,30 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
     <div ref={anchorRef} className="tp-store-list" aria-busy={loading}>{rows.map((item, index) => {
       const status = statusOf(item), busy = acting === item.id
       const actionLabel = t(actionLabelKey(status))
+      const isReinstall = status.kind === 'installed-current' && !status.modified
       const metaLine = [item.ownerHandle ? `@${item.ownerHandle}` : '', formatVersion(item.version)].filter(Boolean).join(' · ')
+      const openDetail = (target: HTMLElement) => {
+        if (installing || operation.busy) return
+        setDetail({ item, focusId: `${listId}-${index}`, scrollTop: target.closest('.tp-toolbox')?.scrollTop ?? 0 })
+      }
       return <article className="tp-store-card" key={item.id} data-skill-store-card>
-        <button id={`${listId}-${index}`} type="button" className="tp-store-open" aria-label={`${t('detail')}: /${item.name}`} disabled={installing || operation.busy} onClick={event => setDetail({ item, focusId: event.currentTarget.id, scrollTop: event.currentTarget.closest('.tp-toolbox')?.scrollTop ?? 0 })}>
+        <div className="tp-store-card-main" onClick={event => {
+          if (typeof window !== 'undefined' && window.getSelection()?.toString()) return
+          openDetail(event.currentTarget)
+        }}>
           <span className="tp-store-icon"><ToolboxIcon name="report" size={18} /></span>
           <span className="tp-store-card-body"><span className="tp-store-card-title"><span className="tp-store-name">/{item.name}</span><Badges item={item} status={status} t={t} /></span>
             <span className="tp-store-description">{item.description || t('storeNoDescription')}</span>
             {metaLine && <span className="tp-store-meta">{metaLine}</span>}
             {!!item.tags?.length && <span className="tp-store-tags">{item.tags.join(' · ')}</span>}
           </span>
-        </button>
-        {downloadable(item) && !isProtectedConflict(status) && <button type="button" className="tp-store-download" aria-label={`${actionLabel}: /${item.name}`} title={actionLabel} disabled={!canInstall} onClick={() => download(item)}>
-          <ToolboxIcon name={busy ? 'spinner' : status.kind === 'not-installed' ? 'download' : 'refresh'} size={17} />
-        </button>}
+        </div>
+        <div className="tp-toolbox-actions tp-store-card-actions">
+          <Button id={`${listId}-${index}`} aria-label={`${t('detail')}: /${item.name}`} disabled={installing || operation.busy} onClick={event => openDetail(event.currentTarget)}>{t('detail')}</Button>
+          {downloadable(item) && !isProtectedConflict(status) && <Button className={`tp-store-download${isReinstall ? ' tp-store-reinstall' : ''}`} aria-label={`${actionLabel}: /${item.name}`} title={actionLabel} disabled={!canInstall} onClick={() => download(item)}>
+            <ToolboxIcon name={busy ? 'spinner' : status.kind === 'not-installed' ? 'download' : 'refresh'} size={14} />{actionLabel}
+          </Button>}
+        </div>
       </article>
     })}</div>
     {cursor && <div className="tp-store-more"><Button disabled={loading || installing || operation.busy} onClick={() => { void operation.run(async signal => {
@@ -322,9 +412,11 @@ function HubDetail({ item, refreshRevision, statusOf, actions, t, onClose, onDow
   const current = { ...item, ...detail?.skill }
   const status = statusOf(current)
   const actionLabel = t(actionLabelKey(status))
+  const isReinstall = status.kind === 'installed-current' && !status.modified
+  const subtitle = resolveStoreDetailDescription(current.description, detail?.content) || t('storeNoDescription')
   const failure = visibleFailure(failed)
-  return <ToolboxDetail title={`/${current.name}`} subtitle={current.description || t('storeNoDescription')} section="tpcoworkhub" t={t} pending={busy} onClose={onClose} returnFocusId={returnFocusId} returnScrollTop={returnScrollTop} className="tp-store-detail"
-    actions={downloadable(current) && !isProtectedConflict(status) && <Button className="tp-toolbox-primary" disabled={!detail?.skill.versionId || !canInstall} onClick={() => { if (detail) onDownload(detail) }}><ToolboxIcon name={busy ? 'spinner' : status.kind === 'not-installed' ? 'download' : 'refresh'} />{actionLabel}</Button>}>
+  return <ToolboxDetail title={`/${current.name}`} subtitle={subtitle} section="tpcoworkhub" t={t} pending={busy} onClose={onClose} returnFocusId={returnFocusId} returnScrollTop={returnScrollTop} className="tp-store-detail"
+    actions={downloadable(current) && !isProtectedConflict(status) && <Button {...(isReinstall ? { variant: 'outline' as const } : {})} className={isReinstall ? 'tp-store-reinstall' : 'tp-toolbox-primary'} disabled={!detail?.skill.versionId || !canInstall} onClick={() => { if (detail) onDownload(detail) }}><ToolboxIcon name={busy ? 'spinner' : status.kind === 'not-installed' ? 'download' : 'refresh'} />{actionLabel}</Button>}>
     <div ref={anchorRef} className="tp-store-detail-meta">
       <Badges item={current} status={status} t={t} />
       {current.ownerHandle && <span>{t('storeAuthor', { author: current.ownerHandle })}</span>}
@@ -335,7 +427,7 @@ function HubDetail({ item, refreshRevision, statusOf, actions, t, onClose, onDow
     {!!current.tags?.length && <div className="tp-store-detail-tags">{current.tags.map(tag => <span key={tag}>{tag}</span>)}</div>}
     {failure ? <div><p role="alert">{t(failure)}</p><Button onClick={() => setRetry(value => value + 1)}>{t('refresh')}</Button></div> : !detail && !failed ? <div className="tp-store-loading" role="status"><ToolboxIcon name="spinner" size={20} />{t('loading')}</div> : detail && <>
       <section className="tp-toolbox-detail-section"><h2>{t('skillContent')}</h2><pre className="tp-toolbox-content">{detail.content || t('storeNoContent')}</pre></section>
-      <section className="tp-toolbox-detail-section"><h2>{t('resources')} · {detail.files.length}</h2><ul className="tp-toolbox-detail-list">{detail.files.map(file => <li key={file.path}>{file.path} ({file.size})</li>)}</ul></section>
+      <section className="tp-toolbox-detail-section"><h2>{t('resources')} · {detail.files.length}</h2><ul className="tp-toolbox-detail-list">{detail.files.map(file => <li key={file.path}><code>{file.path}</code><span className="tp-toolbox-meta">{formatFileSize(file.size)}</span></li>)}</ul></section>
     </>}
   </ToolboxDetail>
 }

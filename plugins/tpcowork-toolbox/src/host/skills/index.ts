@@ -12,6 +12,7 @@ import type {} from '../../host.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SkillCandidate, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { FileSystemSkillProvider } from '@deepseek-ai/dsh-skill-filesystem'
+import { randomUUID } from 'node:crypto'
 import { basename, join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { realpathSync, statSync } from 'node:fs'
@@ -189,42 +190,66 @@ export class ToolboxSkills extends TypertRemoteService implements SkillsApi {
     })
   }
   async remove(request: SkillScope & { id: string; expectedRevision: number }): Promise<void> {
+    const startedAt = Date.now()
+    const opId = randomUUID().slice(0, 8)
+    let skillName: string | undefined
+    let origin: SkillItem['origin'] | undefined
+    let filesCount = 0
     return this.installer.serialize(async () => {
-      const catalog = await this.inventory(request)
-      this.assertRevision(request.expectedRevision, catalog)
-      const item = catalog.items.find(entry => entry.id === request.id)
-      const candidate = this.entries.get(request.id)
-      if (!item || !candidate) throw new SkillError('skills/not-found')
-      if (item.origin === 'bundled' || candidate.source === 'bundled') throw new SkillError('skills/bundled-protected')
-      if (item.origin === 'project' || candidate.source.startsWith('project')) throw new SkillError('skills/not-owned')
-      const roots = [this.installer.options.userRoot, this.installer.options.root].filter((root): root is string => root !== undefined)
-      const directoryEntry = candidate.path !== undefined && basename(candidate.path) === 'SKILL.md'
-      if (candidate.resourceBase?.kind === 'directory' && directoryEntry) {
-        const target = candidate.resourceBase.path
-        const matchingRoot = roots.find(root => contained(root, target))
-        if (!matchingRoot || (await lstat(target)).isSymbolicLink()) throw new SkillError('skills/not-owned')
-        try {
-          const marker = JSON.parse(await readFile(join(target, markerName), 'utf8')) as { source?: unknown }
-          if (typeof marker.source === 'string' && marker.source.startsWith('bundled:')) {
-            throw new SkillError('skills/bundled-protected')
+      try {
+        const catalog = await this.inventory(request)
+        this.assertRevision(request.expectedRevision, catalog)
+        const item = catalog.items.find(entry => entry.id === request.id)
+        const candidate = this.entries.get(request.id)
+        if (!item || !candidate) throw new SkillError('skills/not-found')
+        skillName = item.name
+        origin = item.origin
+        filesCount = item.resources.length
+        if (item.origin === 'bundled' || candidate.source === 'bundled') throw new SkillError('skills/bundled-protected')
+        if (item.origin === 'project' || candidate.source.startsWith('project')) throw new SkillError('skills/not-owned')
+        const roots = [this.installer.options.userRoot, this.installer.options.root].filter((root): root is string => root !== undefined)
+        const directoryEntry = candidate.path !== undefined && basename(candidate.path) === 'SKILL.md'
+        if (candidate.resourceBase?.kind === 'directory' && directoryEntry) {
+          const target = candidate.resourceBase.path
+          const matchingRoot = roots.find(root => contained(root, target))
+          if (!matchingRoot || (await lstat(target)).isSymbolicLink()) throw new SkillError('skills/not-owned')
+          try {
+            const marker = JSON.parse(await readFile(join(target, markerName), 'utf8')) as { source?: unknown }
+            if (typeof marker.source === 'string' && marker.source.startsWith('bundled:')) {
+              throw new SkillError('skills/bundled-protected')
+            }
+          } catch (error) {
+            if (error instanceof SkillError) throw error
           }
-        } catch (error) {
-          if (error instanceof SkillError) throw error
+          await this.removeDirectory(target, matchingRoot)
+          this.ctx.logger.info(
+            `[skill-installer] uninstall-ok op=${opId} skill=${skillName} origin=${origin} files=${filesCount} durationMs=${Date.now() - startedAt}`,
+          )
+          return
         }
-        await this.removeDirectory(target, matchingRoot)
-        return
+        if (candidate.path && !directoryEntry) {
+          const matchingRoot = roots.find(root => contained(root, candidate.path!))
+          if (!matchingRoot) throw new SkillError('skills/not-owned')
+          const stat = await lstat(candidate.path)
+          if (stat.isSymbolicLink() || !stat.isFile()) throw new SkillError('skills/not-owned')
+          await rm(candidate.path)
+          this.invalidateProvider()
+          this.changed()
+          this.ctx.logger.info(
+            `[skill-installer] uninstall-ok op=${opId} skill=${skillName} origin=${origin} files=${filesCount || 1} durationMs=${Date.now() - startedAt}`,
+          )
+          return
+        }
+        throw new SkillError('skills/not-owned')
+      } catch (error) {
+        const osCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && /^[A-Z0-9_]+$/u.test(error.code)
+          ? error.code : undefined
+        const errCode = error instanceof SkillError ? error.code : osCode ? `skills/filesystem-${osCode}` : 'skills/uninstall-failed'
+        this.ctx.logger.error(
+          `[skill-installer] uninstall-failed op=${opId}${skillName ? ` skill=${skillName}` : ''}${origin ? ` origin=${origin}` : ''} errCode=${errCode}${osCode ? ` osCode=${osCode}` : ''} durationMs=${Date.now() - startedAt}`,
+        )
+        throw error
       }
-      if (candidate.path && !directoryEntry) {
-        const matchingRoot = roots.find(root => contained(root, candidate.path!))
-        if (!matchingRoot) throw new SkillError('skills/not-owned')
-        const stat = await lstat(candidate.path)
-        if (stat.isSymbolicLink() || !stat.isFile()) throw new SkillError('skills/not-owned')
-        await rm(candidate.path)
-        this.invalidateProvider()
-        this.changed()
-        return
-      }
-      throw new SkillError('skills/not-owned')
     })
   }
   /** Internal Host-only cleanup for retiring deprecated bundled skills during product upgrades. */

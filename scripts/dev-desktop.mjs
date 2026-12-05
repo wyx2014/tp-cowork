@@ -127,7 +127,7 @@ export function desktopPlan({ product = productRoot, harness = harnessRoot, envi
   }
   if (buildHarness) {
     node('应用 TP Cowork 品牌', 'scripts/desktop-branding.mjs')
-    add('构建底座', 'pnpm', ['run', 'build', '--artifacts-only'], harness)
+    add('构建底座', 'pnpm', ['run', 'build', '--scope', 'artifacts'], harness)
     add('构建桌面程序', 'pnpm', ['run', 'build:desktop'], harness)
   }
   if (buildPlugins) {

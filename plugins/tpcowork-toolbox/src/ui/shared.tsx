@@ -28,8 +28,9 @@ export function useOperation(t: T) {
   return { busy, run, feedback: notice ? <p role={failed ? 'alert' : 'status'}>{t(notice)}</p> : null,
     cancel: () => { controller.current?.abort(); controller.current = null; setBusy(false); setFailed(false); setNotice('cancelled') } }
 }
-export function ReadinessBadge({ value, t }: { value: Readiness; t: T }) {
-  return <span className="tp-toolbox-badge" data-state={value.state}>{t(value.state)}</span>
+export function ReadinessBadge({ value, enabled = true, t }: { value: Readiness; enabled?: boolean; t: T }) {
+  const state = enabled ? value.state : 'disabled'
+  return <span className="tp-toolbox-badge" data-state={state}>{t(state)}</span>
 }
 export function Reasons({ value }: { value: Readiness }) { return value.reasons.length ? <ul className="tp-toolbox-reasons">{value.reasons.map((reason, i) => <li key={i}>{reason.message}</li>)}</ul> : null }
 export function LoadNotice<TValue extends { complete: boolean }>({ load, available, empty, t }: { load: Load<TValue>; available: boolean; empty: boolean; t: T }) {

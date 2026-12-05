@@ -199,6 +199,31 @@ describe('toolbox user paths', () => {
     expect(screen.getByRole('heading', { name: 'my-skill' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Skill store' })).toBeNull()
   })
+  it('shows a disabled badge instead of ready for disabled skills in both the list and detail page', async () => {
+    const api = actions(), current = catalog()
+    const activeSkill = { ...current.skills.items[0]!, id: 'active-1', name: 'active-skill', enabled: true, readiness: { state: 'ready' as const, reasons: [] } }
+    const disabledSkill = { ...current.skills.items[0]!, id: 'disabled-1', name: 'agent-browser', origin: 'user' as const, enabled: false, readiness: { state: 'ready' as const, reasons: [] } }
+    current.skills.items = [activeSkill, disabledSkill]
+    api.skillDetail = vi.fn(async () => ({ item: disabledSkill, content: '# Disabled skill' }))
+    render(React.createElement(Skills, { load: { value: current.skills, failed: false, loading: false }, available: true, query: '', t, actions: api }))
+
+    const cards = screen.getAllByRole('article')
+    const activeBadge = cards[0]!.querySelector('.tp-toolbox-badge')!
+    expect(activeBadge.getAttribute('data-state')).toBe('ready')
+    expect(activeBadge.textContent).toBe('Ready')
+
+    const disabledBadge = cards[1]!.querySelector('.tp-toolbox-badge')!
+    expect(disabledBadge.getAttribute('data-state')).toBe('disabled')
+    expect(disabledBadge.textContent).toBe('Disabled')
+    expect(within(cards[1]!).queryByText('Ready')).toBeNull()
+
+    fireEvent.click(within(cards[1]!).getByRole('button', { name: 'Details' }))
+    const detailPage = await screen.findByRole('article', { name: 'agent-browser' })
+    const detailBadge = detailPage.querySelector('.tp-toolbox-badge')!
+    expect(detailBadge.getAttribute('data-state')).toBe('disabled')
+    expect(detailBadge.textContent).toBe('Disabled')
+    expect(within(detailPage).queryByText('Ready')).toBeNull()
+  })
   it('opens a personal skill folder from the right of its detail without showing a directory banner', async () => {
     const api = actions(), current = catalog()
     const userDirectory = 'C:\\Users\\wangyb\\AppData\\Roaming\\tpcowork\\workspace\\skills'
@@ -574,7 +599,8 @@ describe('toolbox user paths', () => {
     expect(screen.queryByText(/Logged in|Logged out/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Upload skill' })).toBeNull()
     fireEvent.click(detailsButton)
-    await screen.findByText('SKILL.md (10)')
+    await screen.findByText('SKILL.md')
+    expect(screen.getByText('10 B')).toBeTruthy()
     expect(api.hubDetail).toHaveBeenCalledWith({ id: 'hub-1', preview: true }, expect.anything())
     fireEvent.click(screen.getByRole('button', { name: 'Download to My skills' }))
     await waitFor(() => expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'tpcoworkhub', skillId: 'hub-1', versionId: 'v1' } }), expect.objectContaining({ aborted: false })))

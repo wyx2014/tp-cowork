@@ -26,7 +26,7 @@ TP Cowork 自包含统一诊断日志与问题上报归档插件（方案 A，�
 
 本地「导出日志」（帮助菜单 / 通用设置）与非会话页上报默认不附带会话记录（`includeSession: false`）；仅当用户在某个会话右上角菜单选择「问题上报」时，默认勾选并仅附带当前这一个会话（及其 subagents）的脱敏记录（通过 `ctx.get('sessionPersistence')` 优先读取，单会话磁盘读取兜底，用户可取消勾选）。
 
-打包器先按 `mtime` 与最近 24 小时时间窗预过滤文件（纯文本日志源如 `dsh-pet/logs.txt` 与旧版 `dsh-*.log` 按行内时间戳严格过滤并保留真实日志级别，丢弃过期旧版启动头），单遍压缩严格控制在 **10 MiB（`10,485,760` 字节）** 以内，超预算时统一按时间从最旧日志开始裁剪，并在 `manifest.json` 内联环境摘要与 `truncated` / `omittedLines` / `omittedTimeRange`、`topErrors`（按 `count DESC, ts DESC` 排序）元数据，流式原子写入 `0o600` 权限 ZIP 并加 single-flight 并发保护。
+打包器先按 `mtime` 与最近 24 小时时间窗预过滤文件（纯文本日志源如 `dsh-pet/logs.txt` 与旧版 `dsh-*.log` 按行内时间戳严格过滤并保留真实日志级别，丢弃过期旧版启动头，并对 `dsh-pet/logs.txt` 等附属日志源中与 `host-*.jsonl` Cordis 日志在 2 秒内镜像重复的记录去重），单遍压缩严格控制在 **10 MiB（`10,485,760` 字节）** 以内，超预算时统一按时间从最旧日志开始裁剪，并在 `manifest.json` 内联环境摘要与 `truncated` / `omittedLines` / `omittedTimeRange`、`topErrors`（聚合 key 对 `durationMs`/`delayMs`/`retry #`/`attempt`/`op`/`pid`/UUID 等动态值归一化并保留最新样本 `ts` 与 `msg`，按 `count DESC, ts DESC` 排序）元数据，流式原子写入 `0o600` 权限 ZIP 并加 single-flight 并发保护。
 
 ```text
 manifest.json           # 供 SkillHub 轻量解析的唯一文件（含内联 environment、counts、topErrors、裁剪范围）

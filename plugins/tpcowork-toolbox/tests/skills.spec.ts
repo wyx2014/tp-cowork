@@ -47,15 +47,37 @@ describe('skills profile lifecycle through real Loader and Gateway', () => {
     expect(restarted.get('toolboxSkills')).toBeUndefined()
     expect(restarted.get('toolboxInstaller')).toBeUndefined()
   })
-  it('invalidates user skill discovery immediately after removal without a policy change', async () => {
+  it('invalidates user skill discovery immediately after removal without a policy change and logs uninstall-ok/uninstall-failed', async () => {
     const { ctx, installer } = await skillsFixture()
-    const prepared = await installer.prepareSkill({ content: '---\nname: removal-check\ndescription: User removal fixture\n---\nCheck removal.\n' })
-    const installed = await installer.install({ requestId: 'user-removal', source: { kind: 'local', importId: prepared.importId }, scope: { kind: 'user' }, conflict: 'reject' })
-    const catalog = await ctx.toolboxSkills.inventory({})
-    expect(catalog.items.map(item => item.name)).toEqual(['removal-check'])
-    await ctx.toolboxSkills.remove({ id: installed.skillId!, expectedRevision: catalog.revision })
-    expect((await ctx.toolboxSkills.inventory({})).items).toEqual([])
-    expect(await ctx.skills.list()).toEqual([])
+    const logs: Array<{ type: string; text: string }> = []
+    const disposeExporter = ctx.logger.exporter({
+      colors: false,
+      formatters: {},
+      maxLength: 4096,
+      levels: { default: 2 },
+      export(message) {
+        logs.push({ type: message.type, text: String(message.args?.[0] ?? '') })
+      },
+    })
+    try {
+      const prepared = await installer.prepareSkill({ content: '---\nname: removal-check\ndescription: User removal fixture\n---\nCheck removal.\n' })
+      const installed = await installer.install({ requestId: 'user-removal', source: { kind: 'local', importId: prepared.importId }, scope: { kind: 'user' }, conflict: 'reject' })
+      const catalog = await ctx.toolboxSkills.inventory({})
+      expect(catalog.items.map(item => item.name)).toEqual(['removal-check'])
+      await ctx.toolboxSkills.remove({ id: installed.skillId!, expectedRevision: catalog.revision })
+      expect((await ctx.toolboxSkills.inventory({})).items).toEqual([])
+      expect(await ctx.skills.list()).toEqual([])
+      const okLog = logs.find(entry => entry.type === 'info' && entry.text.includes('[skill-installer] uninstall-ok'))
+      expect(okLog?.text).toMatch(/\[skill-installer\] uninstall-ok op=[0-9a-f]+ skill=removal-check origin=user files=1 durationMs=\d+/u)
+
+      const bundled = await installer.install({ requestId: 'bundled-protect', source: { kind: 'bundled', resourceId: 'brainstorming' }, scope: { kind: 'user' }, conflict: 'reject' })
+      const updatedCatalog = await ctx.toolboxSkills.inventory({})
+      await expect(ctx.toolboxSkills.remove({ id: bundled.skillId!, expectedRevision: updatedCatalog.revision })).rejects.toMatchObject({ code: 'skills/bundled-protected' })
+      const failLog = logs.find(entry => entry.type === 'error' && entry.text.includes('[skill-installer] uninstall-failed'))
+      expect(failLog?.text).toMatch(/\[skill-installer\] uninstall-failed op=[0-9a-f]+ skill=brainstorming origin=bundled errCode=skills\/bundled-protected durationMs=\d+/u)
+    } finally {
+      disposeExporter()
+    }
   })
 
   it('installs the current bundled skills without retired names', async () => {

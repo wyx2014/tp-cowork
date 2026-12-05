@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { collectDiagnosticsBundle, createDiagnosticsArchive, MAX_DIAGNOSTIC_BUNDLE_BYTES } from '../src/archive.ts'
+import { collectDiagnosticsBundle, createDiagnosticsArchive, MAX_DIAGNOSTIC_BUNDLE_BYTES, normalizeTopErrorMessage } from '../src/archive.ts'
 import { writeDesktopRuntimeInfo } from '../src/runtime-info.ts'
 import { createZip } from '../src/zip.ts'
 
@@ -416,6 +416,148 @@ it('filters plain-text logs by inline 24h timestamps, preserves real log levels,
     expect(mainMsgs).toContain('--- TP Cowork 0.1.0-rc.75 desktop active-section ---')
     expect(mainRecords.find(r => r.msg === 'active legacy warning')?.level).toBe('warn')
     expect(mainMsgs.some(m => m.includes('rc.73') || m.includes('rc.74') || m.includes('expired'))).toBe(false)
+  } finally {
+    await bundle.dispose()
+  }
+})
+
+it('normalizes dynamic fields when aggregating topErrors and preserves the latest sample ts and msg', async () => {
+  expect(normalizeTopErrorMessage(
+    '[model-config] http-failed op=9f8e7d6c route=/tpcoworkapi/model-fallback/status status=503 retry #3 attempt=2/5 pid=43210 durationMs=12 delayMs=300 id=550e8400-e29b-41d4-a716-446655440000',
+  )).toBe(
+    '[model-config] http-failed op=* route=/tpcoworkapi/model-fallback/status status=503 retry #* attempt=* pid=* durationMs=* delayMs=* id=*',
+  )
+
+  const root = await temporary()
+  const host = join(root, 'host')
+  await mkdir(host, { recursive: true })
+  const now = Date.parse('2026-12-05T12:00:00.000+08:00')
+  const rows: string[] = []
+  for (let i = 1; i <= 5; i++) {
+    rows.push(JSON.stringify({
+      ts: new Date(now - (10 - i) * 1000).toISOString(),
+      level: 'warn',
+      process: 'host',
+      module: 'skillhub',
+      event: 'http.failed',
+      msg: `[model-config] http-failed op=a1b2c3d${String(i)} route=/tpcoworkapi/model-fallback/status status=503 durationMs=${String(i)}`,
+    }))
+  }
+  for (let i = 1; i <= 6; i++) {
+    rows.push(JSON.stringify({
+      ts: new Date(now - (20 - i) * 1000).toISOString(),
+      level: 'warn',
+      process: 'host',
+      module: 'skillhub',
+      event: 'http.failed',
+      msg: `[presence] http-failed route=/tpcoworkapi/presence/heartbeat retry #${String(i)} durationMs=${String(i)}`,
+    }))
+  }
+  rows.push(JSON.stringify({
+    ts: new Date(now - 500).toISOString(),
+    level: 'error',
+    process: 'host',
+    module: 'mcp',
+    event: 'mcp.failed',
+    msg: 'distinct-mcp-error status=502 pid=1001 id=123e4567-e89b-12d3-a456-426614174000',
+  }))
+  rows.push(JSON.stringify({
+    ts: new Date(now - 200).toISOString(),
+    level: 'error',
+    process: 'host',
+    module: 'mcp',
+    event: 'mcp.failed',
+    msg: 'distinct-mcp-error status=502 pid=2002 id=999e4567-e89b-12d3-a456-426614174999',
+  }))
+  await writeFile(join(host, 'host-2026-12-05.jsonl'), `${rows.join('\n')}\n`)
+
+  const bundle = await collectDiagnosticsBundle({
+    mainLogsDir: join(root, 'missing-main'),
+    hostLogsDir: host,
+    windowHours: 24,
+    now,
+  })
+  try {
+    expect(bundle.manifest.topErrors).toHaveLength(3)
+    expect(bundle.manifest.topErrors[0]).toMatchObject({
+      count: 6,
+      level: 'warn',
+      ts: new Date(now - 14 * 1000).toISOString(),
+      msg: '[presence] http-failed route=/tpcoworkapi/presence/heartbeat retry #6 durationMs=6',
+    })
+    expect(bundle.manifest.topErrors[1]).toMatchObject({
+      count: 5,
+      level: 'warn',
+      ts: new Date(now - 5 * 1000).toISOString(),
+      msg: '[model-config] http-failed op=a1b2c3d5 route=/tpcoworkapi/model-fallback/status status=503 durationMs=5',
+    })
+    expect(bundle.manifest.topErrors[2]).toMatchObject({
+      count: 2,
+      level: 'error',
+      ts: new Date(now - 200).toISOString(),
+      msg: 'distinct-mcp-error status=502 pid=2002 id=999e4567-e89b-12d3-a456-426614174999',
+    })
+  } finally {
+    await bundle.dispose()
+  }
+})
+
+it('deduplicates auxiliary log source lines mirrored from Cordis host logs while keeping unique entries', async () => {
+  const root = await temporary()
+  const host = join(root, 'host')
+  const petDir = join(root, 'dsh-pet')
+  await mkdir(host, { recursive: true })
+  await mkdir(petDir, { recursive: true })
+
+  const now = Date.parse('2026-12-05T12:00:00.000+08:00')
+  await writeFile(join(host, 'host-2026-12-05.jsonl'), [
+    JSON.stringify({
+      ts: '2026-12-05T11:50:00.100+08:00',
+      level: 'info',
+      process: 'host',
+      module: 'pet',
+      event: 'cordis.logger',
+      msg: '[dsh-pet] 桌面判定：pets=1，桌面可见=1',
+    }),
+    JSON.stringify({
+      ts: '2026-12-05T11:50:00.250+08:00',
+      level: 'info',
+      process: 'host',
+      module: 'pet',
+      event: 'cordis.logger',
+      msg: '[dsh-pet] dsh-pet desktop pet started via desktop host bridge (windows=1)',
+    }),
+  ].join('\n') + '\n')
+
+  const petLogPath = join(petDir, 'logs.txt')
+  await writeFile(petLogPath, [
+    // Mirrored 8ms and 15ms later by dsh-pet FileLogger -> must be deduplicated.
+    '2026-12-05T11:50:00.108+08:00 [info] [dsh-pet] 桌面判定：pets=1，桌面可见=1',
+    '2026-12-05T11:50:00.265+08:00 [info] [dsh-pet] dsh-pet desktop pet started via desktop host bridge (windows=1)',
+    // Standalone / helper-only line absent from Cordis host-*.jsonl -> must be preserved.
+    '2026-12-05T11:51:00.000+08:00 [warn] [dsh-pet] helper-only warning outside cordis',
+    // Same text occurring much later (> 2s window) -> must be preserved as a separate occurrence.
+    '2026-12-05T11:55:00.000+08:00 [info] [dsh-pet] 桌面判定：pets=1，桌面可见=1',
+  ].join('\n') + '\n')
+
+  const bundle = await collectDiagnosticsBundle({
+    mainLogsDir: join(root, 'missing-main'),
+    hostLogsDir: host,
+    logSources: new Map([['dsh-pet', { file: petLogPath, archiveDir: 'logs', process: 'host', maxFiles: 1 }]]),
+    windowHours: 24,
+    now,
+  })
+  try {
+    const hostRecords = read(bundle.zipPath, 'logs/host.jsonl')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line) as { level: string; module: string; event?: string; msg: string; ts: string })
+    expect(hostRecords.map(r => [r.module, r.event ?? null, r.msg])).toEqual([
+      ['pet', 'cordis.logger', '[dsh-pet] 桌面判定：pets=1，桌面可见=1'],
+      ['pet', 'cordis.logger', '[dsh-pet] dsh-pet desktop pet started via desktop host bridge (windows=1)'],
+      ['dsh-pet', null, '[dsh-pet] helper-only warning outside cordis'],
+      ['dsh-pet', null, '[dsh-pet] 桌面判定：pets=1，桌面可见=1'],
+    ])
   } finally {
     await bundle.dispose()
   }

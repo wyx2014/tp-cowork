@@ -2,7 +2,8 @@
 import * as React from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '../../../../deepseek-harness/node_modules/@testing-library/react/dist/index.js'
-import { TpcoworkHub, resolveStoreSkillStatus } from '../src/ui/tpcoworkhub/index.tsx'
+import { TpcoworkHub, extractFrontmatterDescription, formatFileSize, resolveStoreDetailDescription, resolveStoreSkillStatus } from '../src/ui/tpcoworkhub/index.tsx'
+import { storeStyles } from '../src/ui/tpcoworkhub/styles.ts'
 import { failureKey } from '../src/ui/tpcoworkhub/operation.tsx'
 import { en, zh } from '../src/ui/locales.ts'
 import { actions, catalog, t } from './ui-fixture.ts'
@@ -55,7 +56,8 @@ it('waits for cancelled Host installation cleanup before allowing retry', async 
   const { container } = render(React.createElement('section', { className: 'tp-toolbox' },
     React.createElement(TpcoworkHub, { available: true, epoch: 1, skills: catalog().skills, t, query: '', actions: api })))
   fireEvent.click(await screen.findByRole('button', { name: /^Details:/ }))
-  await screen.findByText('SKILL.md (10)')
+  await screen.findByText('SKILL.md')
+  expect(screen.getByText('10 B')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Download to My skills' }))
   await waitFor(() => expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({ conflict: 'reject' }), expect.anything()))
   const pendingToast = await screen.findByRole('status')
@@ -77,7 +79,8 @@ it('shows safe installation conflicts in a floating top toast and does not turn 
   const { container } = render(React.createElement('section', { className: 'tp-toolbox' },
     React.createElement(TpcoworkHub, { available: true, epoch: 1, skills: catalog().skills, t, query: '', actions: api })))
   fireEvent.click(await screen.findByRole('button', { name: /^Details:/ }))
-  await screen.findByText('SKILL.md (10)')
+  await screen.findByText('SKILL.md')
+  expect(screen.getByText('10 B')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Download to My skills' }))
   const alert = await screen.findByRole('alert')
   expect(container.contains(alert)).toBe(false)
@@ -99,7 +102,7 @@ it('downloads directly from a store row with a floating top toast without wiping
   expect(api.hubDetail).not.toHaveBeenCalled()
   expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({ scope: { kind: 'user' }, conflict: 'reject', source: { kind: 'tpcoworkhub', skillId: 'hub-1' } }), expect.anything())
   expect(screen.getByText('Installed · Up to date')).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Update skill: /Research skill' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Reinstall: /Research skill' })).toBeTruthy()
   expect(screen.queryByRole('heading', { name: 'Skill instructions' })).toBeNull()
   expect(api.refreshSkills).toHaveBeenCalledOnce()
   expect(api.refresh).not.toHaveBeenCalled()
@@ -220,7 +223,7 @@ it('distinguishes same-source installed entries from different-source same-name 
   expect(screen.getByText('@admin · v1.0.2')).toBeTruthy()
   expect(screen.getByText('Installed · Up to date')).toBeTruthy()
   expect(screen.getByText('Same-name local skill')).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Update skill: /self-improving-agent' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Reinstall: /self-improving-agent' })).toBeTruthy()
 
   fireEvent.click(screen.getByRole('button', { name: 'Replace local version: /self-improvement' }))
   const dialog = screen.getByRole('dialog')
@@ -491,13 +494,86 @@ it('marks bundled and project same-name collisions as protected conflicts withou
     React.createElement(TpcoworkHub, { available: true, epoch: 1, skills, t, query: '', actions: api })))
 
   await screen.findByText(en.storeProtectedConflict)
-  expect(screen.queryByRole('button', { name: /Download to My skills|Replace local version|Update skill/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Download to My skills|Replace local version|Update skill|Reinstall/ })).toBeNull()
 
   fireEvent.click(screen.getByRole('button', { name: 'Details: /office-docx' }))
   await screen.findByText('# Store docx')
   expect(screen.getByText(en.storeProtectedConflict)).toBeTruthy()
   expect(screen.getByRole('note').textContent).toBe(en.hubNameConflict)
-  expect(screen.queryByRole('button', { name: /Download to My skills|Replace local version|Update skill/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /Download to My skills|Replace local version|Update skill|Reinstall/ })).toBeNull()
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(api.hubInstall).not.toHaveBeenCalled()
+})
+
+it('uses subdued Reinstall button when installed and up to date, recovers full frontmatter description, formats file sizes, and keeps store card actions visible', async () => {
+  expect(formatFileSize(0)).toBe('0 B')
+  expect(formatFileSize(135)).toBe('135 B')
+  expect(formatFileSize(13102)).toBe('12.8 KB')
+  expect(formatFileSize(1572864)).toBe('1.5 MB')
+
+  const part1 = '同花顺 iFinD 金融数据查询技能，支持 A'
+  const part2 = '股、港股、美股实时行情、财务报表、研报摘要以及多维度指标筛选与导出分析。'
+  const fullDescription = `${part1} ${part2}`
+  const truncatedSummary = fullDescription.slice(0, 32)
+  const markdown = `---\nname: ifind-finance-data\ndescription: >\n  ${part1}\n  ${part2}\n---\n\n# Usage\n`
+  expect(extractFrontmatterDescription(markdown)).toBe(fullDescription)
+  expect(resolveStoreDetailDescription(truncatedSummary, markdown)).toBe(fullDescription)
+  expect(resolveStoreDetailDescription('Custom override', markdown)).toBe('Custom override')
+
+  // Card action buttons must stay visible by default (never hidden behind opacity:0 hover).
+  expect(storeStyles).not.toMatch(/\.tp-store-download[^}]*opacity\s*:\s*0/u)
+
+  const api = actions(), skills = catalog().skills
+  api.hubList = vi.fn(async () => ({ items: [
+    { id: 'hub-ifind', name: 'ifind-finance-data', ownerHandle: 'admin', description: truncatedSummary, versionId: 'v1', version: '1.0.0' },
+  ] }))
+  api.hubDetail = vi.fn(async () => ({
+    skill: { id: 'hub-ifind', name: 'ifind-finance-data', ownerHandle: 'admin', description: truncatedSummary, versionId: 'v1', version: '1.0.0' },
+    fingerprint: 'sha256:1',
+    content: markdown,
+    files: [
+      { path: 'SKILL.md', size: 13102, sha256: '1', contentType: 'text/markdown' },
+      { path: 'scripts/query.py', size: 135, sha256: '2', contentType: 'text/x-python' },
+    ],
+  }))
+  skills.items = [{
+    ...skills.items[0]!,
+    origin: 'tpcoworkhub',
+    name: 'ifind-finance-data',
+    hubSkillId: 'hub-ifind',
+    version: 'v1',
+    managed: true,
+    installed: true,
+  }]
+
+  render(React.createElement('section', { className: 'tp-toolbox' },
+    React.createElement(TpcoworkHub, { available: true, epoch: 1, skills, t, query: '', actions: api })))
+
+  // List card exposes visible Details and Reinstall buttons.
+  const detailBtn = await screen.findByRole('button', { name: 'Details: /ifind-finance-data' })
+  expect(detailBtn.textContent).toBe('Details')
+  const cardReinstallBtn = screen.getByRole('button', { name: 'Reinstall: /ifind-finance-data' })
+  expect(cardReinstallBtn.textContent).toContain('Reinstall')
+
+  // Detail page shows full untruncated description, formatted file sizes, and subdued Reinstall button.
+  fireEvent.click(detailBtn)
+  await screen.findByText('12.8 KB')
+  expect(screen.getByText('135 B')).toBeTruthy()
+  expect(screen.queryByText(/\(13102\)|\(135\)/)).toBeNull()
+  expect(screen.getByText(fullDescription)).toBeTruthy()
+
+  const detailAction = screen.getByRole('button', { name: 'Reinstall' })
+  expect(detailAction.className).toContain('tp-store-reinstall')
+  expect(detailAction.className).not.toContain('tp-toolbox-primary')
+  expect(screen.queryByRole('button', { name: 'Update skill' })).toBeNull()
+
+  // Clicking Reinstall opens a Reinstall confirmation dialog rather than Update skill.
+  fireEvent.click(detailAction)
+  const dialog = screen.getByRole('dialog')
+  expect(dialog.textContent).toContain('already up to date')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Reinstall' }))
+  await waitFor(() => expect(api.hubInstall).toHaveBeenCalledWith(expect.objectContaining({
+    conflict: 'replace-owned',
+    source: { kind: 'tpcoworkhub', skillId: 'hub-ifind', versionId: 'v1' },
+  }), expect.anything()))
 })

@@ -774,16 +774,50 @@ async function buildEnvironment(
   }
 }
 
+const TOP_ERROR_UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/giu
+const TOP_ERROR_ISO_TS = /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})?\b/gu
+const TOP_ERROR_DYNAMIC_KV = /\b(durationMs|delayMs|elapsedMs|timeoutMs|pid)=\d+(?:\.\d+)?\b/giu
+const TOP_ERROR_OP_ID = /\b(op)=[0-9a-f]+(?:-[0-9a-f]+)*\b/giu
+const TOP_ERROR_REQ_ID = /\b(requestId|traceId|operationId)=[^\s,;)\]]+/giu
+const TOP_ERROR_RETRY = /\b(retry\s*#)\d+\b/giu
+const TOP_ERROR_ATTEMPT = /\b(attempt=)\d+(?:\/\d+)?\b/giu
+const CROSS_SOURCE_DEDUP_WINDOW_MS = 2_000
+
+/**
+ * Normalize dynamic per-occurrence tokens (durations, retry counters, op/pid/UUIDs) in a log message
+ * so repeated alerts collapse into one `topErrors` bucket while keeping the latest raw sample.
+ */
+export function normalizeTopErrorMessage(msg: string): string {
+  return msg
+    .replace(TOP_ERROR_UUID, '*')
+    .replace(TOP_ERROR_ISO_TS, '*')
+    .replace(TOP_ERROR_DYNAMIC_KV, '$1=*')
+    .replace(TOP_ERROR_OP_ID, '$1=*')
+    .replace(TOP_ERROR_REQ_ID, '$1=*')
+    .replace(TOP_ERROR_RETRY, '$1*')
+    .replace(TOP_ERROR_ATTEMPT, '$1*')
+}
+
 function buildTopErrors(records: readonly ParsedLogLine[]): DiagnosticsTopError[] {
   const buckets = new Map<string, { item: DiagnosticsTopError; tsMs: number }>()
   for (const row of records) {
     if (row.level !== 'error' && row.level !== 'warn') continue
     const msg = truncateText(row.record.msg, 240)
-    const key = `${row.level}|${row.process}|${row.record.module}|${row.record.event ?? ''}|${msg}`
+    const normalizedMsg = truncateText(normalizeTopErrorMessage(row.record.msg), 240)
+    const key = `${row.level}|${row.process}|${row.record.module}|${row.record.event ?? ''}|${normalizedMsg}`
     const hit = buckets.get(key)
     if (hit) {
-      hit.item = { ...hit.item, ...(row.tsMs >= hit.tsMs ? { ts: row.record.ts } : {}), count: hit.item.count + 1 }
-      if (row.tsMs >= hit.tsMs) hit.tsMs = row.tsMs
+      if (row.tsMs >= hit.tsMs) {
+        hit.tsMs = row.tsMs
+        hit.item = {
+          ts: row.record.ts, level: row.level, process: row.process, module: row.record.module, msg, count: hit.item.count + 1,
+          ...(row.record.event ? { event: row.record.event } : {}),
+          ...(row.record.sessionId ? { sessionId: row.record.sessionId } : {}),
+          ...(row.record.requestId ? { requestId: row.record.requestId } : {}),
+        }
+      } else {
+        hit.item = { ...hit.item, count: hit.item.count + 1 }
+      }
     } else {
       buckets.set(key, {
         tsMs: row.tsMs,
@@ -885,6 +919,31 @@ async function prepareBundleEntries(options: CollectDiagnosticsBundleOptions): P
   if (windowHours > 0) {
     await ingestLogDir(mainDir, 'log', 'main')
     await ingestLogDir(hostDir, 'Host log', 'host')
+    // Index primary log-dir lines by (process, level, msg) so mirrored auxiliary log sources
+    // (e.g. dsh-pet/logs.txt duplicating Cordis logger writes a few ms apart) are not double-emitted.
+    const primaryTimestampsBySignature = new Map<string, number[]>()
+    for (const line of allLines) {
+      const sig = `${line.process}|${line.level}|${line.record.msg}`
+      const list = primaryTimestampsBySignature.get(sig)
+      if (list) list.push(line.tsMs)
+      else primaryTimestampsBySignature.set(sig, [line.tsMs])
+    }
+    const consumePrimaryDuplicate = (line: ParsedLogLine): boolean => {
+      const timestamps = primaryTimestampsBySignature.get(`${line.process}|${line.level}|${line.record.msg}`)
+      if (!timestamps || timestamps.length === 0) return false
+      let bestIndex = -1
+      let bestDelta = CROSS_SOURCE_DEDUP_WINDOW_MS + 1
+      for (let i = 0; i < timestamps.length; i++) {
+        const delta = Math.abs(line.tsMs - timestamps[i]!)
+        if (delta <= CROSS_SOURCE_DEDUP_WINDOW_MS && delta < bestDelta) {
+          bestDelta = delta
+          bestIndex = i
+        }
+      }
+      if (bestIndex < 0) return false
+      timestamps.splice(bestIndex, 1)
+      return true
+    }
     for (const [id, source] of options.logSources ?? []) {
       const archiveDir = source.archiveDir.replaceAll(/^\/+|\/+$/gu, '') || 'extra'
       const intoLogs = source.process !== undefined && archiveDir === 'logs'
@@ -912,7 +971,8 @@ async function prepareBundleEntries(options: CollectDiagnosticsBundleOptions): P
           const stream = `logs/${proc}.jsonl`
           const isNewestInStream = !seenStreams.has(stream)
           seenStreams.add(stream)
-          addParsedLines(parseLogContent(read.bytes.toString('utf8'), stream, proc, read.mtimeMs, cutoffMs, read.truncated, maskFn, id, isNewestInStream))
+          const parsed = parseLogContent(read.bytes.toString('utf8'), stream, proc, read.mtimeMs, cutoffMs, read.truncated, maskFn, id, isNewestInStream)
+          addParsedLines(parsed.filter(line => !consumePrimaryDuplicate(line)))
         } else {
           const redacted = maskFn(read.bytes.toString('utf8'))
           const data = Buffer.from(redacted, 'utf8')

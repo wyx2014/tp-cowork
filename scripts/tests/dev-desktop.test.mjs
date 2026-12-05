@@ -83,7 +83,7 @@ test('one command builds, initializes, installs and launches in order, preservin
   await runDesktop(options, { run: async (command, args, context) => calls.push({ command, args, ...context }), log: () => {} })
   const find = (...args) => calls.findIndex(call => JSON.stringify(call.args) === JSON.stringify(args))
   const brand = find(join(options.product, 'scripts/desktop-branding.mjs'))
-  const build = find('run', 'build', '--artifacts-only')
+  const build = find('run', 'build', '--scope', 'artifacts')
   const init = find(join(options.product, 'scripts/initialize-desktop-profile.mjs'))
   const install = find(join(options.product, 'scripts/desktop-plugin.mjs'), 'install', 'all')
   const launch = find('run', 'start:desktop')
