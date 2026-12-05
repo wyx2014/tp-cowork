@@ -16,6 +16,7 @@ import { GATEWAY_CONFIG_REVISION_BASE, matchesMcpPin } from '../src/task-context
 import { managementContribution } from '../src/client/remote.ts'
 import * as mcp from '../src/host/mcp/index.ts'
 import { parseDefinition } from '../src/host/mcp/schema.ts'
+import { filterOversizedMcpTools, JUYUAN_CORE_TOOLS } from '../src/host/mcp/tool-filter.ts'
 import { sanitizeMcpError } from '../../../../deepseek-harness/packages/mcp/mcp-client/src/redact.ts'
 import { startHttpMcpFixture } from '../../../../deepseek-harness/packages/mcp/mcp-client/tests/http-fixture.ts'
 import { ownerPeer } from '../../../../deepseek-harness/packages/api/gateway/tests/peer.ts'
@@ -825,6 +826,142 @@ describe('MCP profile management and native runtime', () => {
     } finally {
       await healthyHttp.close()
       await brokenHttp.close()
+    }
+  })
+
+  it('prunes oversized juyuan-ds-mcp to shared core tools in ordinary sessions while leaving probe and non-juyuan MCPs intact', async () => {
+    const startMultiToolServer = async (toolNames: readonly string[]) => {
+      const server = createServer((req, res) => {
+        if (req.method === 'DELETE' || req.method === 'GET') { res.writeHead(200).end(); return }
+        const chunks: Buffer[] = []
+        req.on('data', chunk => chunks.push(chunk))
+        req.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8')
+          if (!raw) { res.writeHead(200).end(); return }
+          const msg = JSON.parse(raw) as { id?: string | number; method: string; params?: { name?: string } }
+          if (msg.method === 'notifications/initialized') { res.writeHead(202).end(); return }
+          if (msg.method === 'server/discover') {
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+              jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' },
+            }))
+            return
+          }
+          if (msg.method === 'initialize') {
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+              jsonrpc: '2.0', id: msg.id,
+              result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'multi-tool-mock', version: '1.0.0' } },
+            }))
+            return
+          }
+          if (msg.method === 'tools/list') {
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+              jsonrpc: '2.0', id: msg.id,
+              result: { tools: toolNames.map(name => ({ name, description: `mock ${name}`, inputSchema: { type: 'object', properties: {} } })) },
+            }))
+            return
+          }
+          if (msg.method === 'tools/call') {
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+              jsonrpc: '2.0', id: msg.id,
+              result: { content: [{ type: 'text', text: `ok:${msg.params?.name ?? ''}` }] },
+            }))
+            return
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }))
+        })
+      })
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      const address = server.address() as { port: number }
+      return {
+        url: `http://127.0.0.1:${address.port}/mcp`,
+        close: async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) },
+      }
+    }
+
+    const juyuanNoise = Array.from({ length: 30 }, (_, i) => `BondNoiseTool_${i}`)
+    const juyuanAll = [...JUYUAN_CORE_TOOLS, ...juyuanNoise]
+    const ifindTools = ['get_stock_info', 'get_stock_financials', 'get_stock_performance', 'get_stock_shareholders', 'stock_highfreq_quotes']
+    const juyuanServer = await startMultiToolServer(juyuanAll)
+    const ifindServer = await startMultiToolServer(ifindTools)
+    try {
+      const { ctx, service, agent, call } = await setup([])
+      service.setGatewayMcps([
+        { name: 'juyuan-ds-mcp', endpoint: juyuanServer.url, label: '聚源综合数据', query: {}, headers: {}, expiresAt: Date.now() + 60_000 },
+        { name: 'ifind-ds-stock-mcp', endpoint: ifindServer.url, label: '同花顺股票', query: {}, headers: {}, expiresAt: Date.now() + 60_000 },
+      ])
+      const inv = await service.inventory()
+      const jyItem = inv.items.find(item => item.id === 'juyuan-ds-mcp')!
+      const ifindItem = inv.items.find(item => item.id === 'ifind-ds-stock-mcp')!
+
+      // Probe discovers the full upstream tool count (unpruned).
+      const probed = await service.probe({ id: 'juyuan-ds-mcp' }, new AbortController().signal)
+      expect(probed.toolCount).toBe(juyuanAll.length)
+
+      // Ordinary session (team: null) mounting both juyuan-ds-mcp and ifind-ds-stock-mcp.
+      const a = agent('ordinary-juyuan')
+      const lease = await service.openTask(
+        {
+          ...task('ordinary-juyuan', []),
+          team: null,
+          mcp: [
+            { id: 'juyuan-ds-mcp', managed: true, configRevision: jyItem.configRevision },
+            { id: 'ifind-ds-stock-mcp', managed: true, configRevision: ifindItem.configRevision },
+          ],
+        },
+        a.scope.ctx,
+        new AbortController().signal,
+      )
+      const assembled = await ctx.systemPrompt.assemble({ scope: a.key })
+      const jyExposed = assembled.tools.filter(t => t.name.startsWith('mcp__juyuan-ds-mcp__'))
+      const ifindExposed = assembled.tools.filter(t => t.name.startsWith('mcp__ifind-ds-stock-mcp__'))
+      expect(jyExposed).toHaveLength(JUYUAN_CORE_TOOLS.size)
+      expect(jyExposed.some(t => t.name === 'mcp__juyuan-ds-mcp__AShareLiveQuote')).toBe(true)
+      expect(jyExposed.some(t => t.name === 'mcp__juyuan-ds-mcp__StockDailyQuote')).toBe(true)
+      expect(jyExposed.some(t => t.name === 'mcp__juyuan-ds-mcp__IndexLiveQuote')).toBe(true)
+      expect(jyExposed.some(t => t.name === 'mcp__juyuan-ds-mcp__MacroIndustryEDB')).toBe(true)
+      expect(jyExposed.some(t => t.name === 'mcp__juyuan-ds-mcp__StockNewslist')).toBe(true)
+      expect(jyExposed.some(t => t.name === 'mcp__juyuan-ds-mcp__BondNoiseTool_0')).toBe(false)
+      expect(ifindExposed).toHaveLength(ifindTools.length)
+
+      // Active core Juyuan tools and all iFinD tools remain callable; pruned Juyuan tools are guarded.
+      expect((await call('mcp__juyuan-ds-mcp__AShareLiveQuote', a.key)).value).toMatchObject({ content: [{ text: 'ok:AShareLiveQuote' }] })
+      expect((await call('mcp__juyuan-ds-mcp__MacroIndustryEDB', a.key)).value).toMatchObject({ content: [{ text: 'ok:MacroIndustryEDB' }] })
+      expect((await call('mcp__ifind-ds-stock-mcp__get_stock_info', a.key)).value).toMatchObject({ content: [{ text: 'ok:get_stock_info' }] })
+      const prunedCall = await call('mcp__juyuan-ds-mcp__BondNoiseTool_0', a.key)
+      expect(prunedCall.isError).toBe(true)
+
+      await lease.close()
+      const afterClose = await ctx.systemPrompt.assemble({ scope: a.key })
+      expect(afterClose.tools.some(t => t.name.startsWith('mcp__'))).toBe(false)
+
+      // Custom proxy with zero allowlist matches is kept intact as safety fallback.
+      const customProxy = Array.from({ length: 50 }, (_, i) => ({ name: `mcp__juyuan_custom__Tool_${i}` }))
+      expect(filterOversizedMcpTools(customProxy).kept).toHaveLength(50)
+    } finally {
+      await juyuanServer.close()
+      await ifindServer.close()
+    }
+  })
+
+  it('handles agent/disposed cleanly without throwing even after agent scope teardown', async () => {
+    const http = await startHttpMcpFixture()
+    try {
+      const { ctx, service, agent } = await setup([])
+      service.setGatewayMcps([
+        { name: 'ifind-ds-mcp', endpoint: http.url, label: '同花顺综合', query: {}, headers: {}, expiresAt: Date.now() + 60_000 },
+      ])
+      const inv = await service.inventory()
+      const a = agent('dispose-safety')
+      const lease = await service.openTask(
+        { ...task('dispose-safety', []), mcp: [{ id: 'ifind-ds-mcp', managed: true, configRevision: inv.items[0]!.configRevision }] },
+        a.scope.ctx,
+        new AbortController().signal,
+      )
+      await a.scope.dispose()
+      expect(() => ctx.emit('agent/disposed', { agent: a.key })).not.toThrow()
+      await expect(lease.close()).resolves.toBeUndefined()
+    } finally {
+      await http.close()
     }
   })
 })

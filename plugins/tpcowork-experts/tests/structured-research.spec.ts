@@ -33,6 +33,24 @@ describe('structured investment research team v3', () => {
     ])
     expect(stock.prompts.common).toContain('browser_tabs')
     expect(stock.prompts.common).toContain('WEB_BLOCKED_URL')
+    expect(stock.prompts.common).toContain('mcp__ifind-ds-mcp__get_security_indicators')
+    expect(stock.prompts.common).toContain('归属于 `ifind-ds-mcp`，不属于 `ifind-ds-stock-mcp`')
+    expect(stock.prompts.common).toContain('get_stock_financials')
+    expect(stock.prompts.common).toContain('global_stock_financial')
+    expect(stock.prompts.common).toContain('search_notice')
+    const allPrompts = [
+      stock.prompts.common,
+      stock.prompts.preflight ?? '',
+      stock.prompts.synthesis ?? '',
+      stock.prompts.review ?? '',
+      ...Object.values(stock.prompts.members),
+    ]
+    for (const body of allPrompts) {
+      expect(body).not.toContain('mcp__ifind-ds-stock-mcp__get_security_indicators')
+      expect(body).not.toContain('mcp__ifind-ds-stock-mcp__get_security_sections')
+      expect(body).not.toContain('mcp__ifind-ds-stock-mcp__fetch_edb')
+      expect(body).not.toContain('mcp__ifind-ds-mcp__get_stock_financials')
+    }
     expect(stock.prompts.preflight).toContain('WEB_MISSING_CREDENTIAL')
     expect(stock.prompts.preflight).toContain('WEB_BLOCKED_URL')
     expect(stock.prompts.common.length).toBeGreaterThan(200)
@@ -123,19 +141,28 @@ describe('structured investment research team v3', () => {
     }
   })
 
-  it('prunes oversized 605-tool juyuan-ds-mcp down to 25 core equity tools while keeping compact iFinD and custom MCPs intact', () => {
-    expect(JUYUAN_CORE_TOOLS.size).toBe(25)
+  it('prunes oversized 605-tool juyuan-ds-mcp down to 32 shared core tools while keeping compact iFinD and custom MCPs intact', () => {
+    expect(JUYUAN_CORE_TOOLS.size).toBe(32)
+    for (const expectedTool of [
+      'CompanyBasicInfo', 'HKCompanyBasicInfo', 'USCompanyBasicInfo',
+      'AShareLiveQuote', 'StockDailyQuote', 'IndexLiveQuote', 'IndexDailyQuote',
+      'FinancialStatement', 'StockValueAnalysis', 'BonusStock',
+      'AShareAnnouncement', 'StockNewslist', 'MacroIndustryEDB',
+    ]) {
+      expect(JUYUAN_CORE_TOOLS.has(expectedTool)).toBe(true)
+    }
     const builtins = Array.from({ length: 47 }, (_, i) => ({ name: `builtin_${i}` }))
     const ifind = Array.from({ length: 32 }, (_, i) => ({ name: `mcp__ifind-ds-stock-mcp__tool_${i}` }))
     const juyuanCore = [...JUYUAN_CORE_TOOLS].map(name => ({ name: `mcp__juyuan-ds-mcp__${name}` }))
-    const juyuanExtra = Array.from({ length: 580 }, (_, i) => ({ name: `mcp__juyuan-ds-mcp__BondNoiseTool_${i}` }))
+    const juyuanExtra = Array.from({ length: 573 }, (_, i) => ({ name: `mcp__juyuan-ds-mcp__BondNoiseTool_${i}` }))
     const all684 = [...builtins, ...ifind, ...juyuanCore, ...juyuanExtra]
     expect(all684).toHaveLength(684)
 
     const forResearch = filterTeamTools(all684, { allowMcp: true })
-    expect(forResearch.kept).toHaveLength(47 + 32 + 25)
-    expect(forResearch.deniedNames.size).toBe(580)
+    expect(forResearch.kept).toHaveLength(47 + 32 + 32)
+    expect(forResearch.deniedNames.size).toBe(573)
     expect(forResearch.kept.some(t => t.name === 'mcp__juyuan-ds-mcp__FinancialStatement')).toBe(true)
+    expect(forResearch.kept.some(t => t.name === 'mcp__juyuan-ds-mcp__MacroIndustryEDB')).toBe(true)
     expect(forResearch.kept.some(t => t.name === 'mcp__juyuan-ds-mcp__BondNoiseTool_0')).toBe(false)
     expect(forResearch.kept.filter(t => t.name.startsWith('mcp__ifind-ds-stock-mcp__'))).toHaveLength(32)
 

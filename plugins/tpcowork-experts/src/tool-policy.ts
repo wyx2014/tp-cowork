@@ -3,49 +3,13 @@
  * and gentle per-stage step convergence budgets for structured research runs.
  */
 import type { TeamDefinition } from './teams.ts'
+import {
+  JUYUAN_CORE_TOOLS,
+  JUYUAN_FILTER_THRESHOLD,
+  filterOversizedMcpTools,
+} from '../../tpcowork-toolbox/src/host/mcp/tool-filter.ts'
 
-/**
- * Curated 25 high-frequency equity-research tools verified against live `juyuan-ds-mcp` (605 tools).
- * Pruning oversized Juyuan schemas keeps A/HK/US fundamentals, quotes, valuation, consensus,
- * ownership/dividends, governance/risk, and announcements while cutting ~96% schema bloat.
- */
-export const JUYUAN_CORE_TOOLS: ReadonlySet<string> = new Set([
-  // 公司基础与行情（A/港/美）
-  'CompanyBasicInfo',
-  'AShareLiveQuote',
-  'HKStockDailyQuotes',
-  'USStockDailyQuotes',
-  // 核心财务报表与经营构成（A/港/美）
-  'FinancialStatement',
-  'FinancialAnalysis',
-  'MainOperIncData',
-  'OperationalData',
-  'CashandCashEquivalents',
-  'HKFinancialStatement',
-  'HKFinancialAnalysis',
-  'USFinancialStatement',
-  'USFinancialAnalysis',
-  // 估值、一致预期、行业与股本分红
-  'StockValueAnalysis',
-  'ConsensusExpectation',
-  'IndustryValuation',
-  'IndustryConstituentStocks',
-  'StockShareStructure',
-  'BonusStock',
-  // 治理、风险与公告
-  'Top10ShareHolders',
-  'AuditOpinion',
-  'StockPledge',
-  'RelatedTransaction',
-  'StockSuitArbitration',
-  'AShareAnnouncement',
-])
-
-/** Only apply the Juyuan allowlist when a Juyuan server exposes more than this many tools. */
-export const JUYUAN_FILTER_THRESHOLD = 40
-
-const MCP_TOOL_RE = /^mcp__([^_]+(?:[-_][^_]+)*)__(.+)$/
-const JUYUAN_SERVER_RE = /^juyuan(?:$|[-_])/i
+export { JUYUAN_CORE_TOOLS, JUYUAN_FILTER_THRESHOLD, filterOversizedMcpTools }
 
 /**
  * Whether a child subagent in the given workflow phase needs financial MCPs mounted.
@@ -60,15 +24,13 @@ export function shouldMountChildMcp(mode: TeamDefinition['mode'], phase: string 
 /**
  * Filter assembled tool schemas for a structured-research child agent.
  * - Drops all `mcp__*` tools when `allowMcp` is false.
- * - For oversized Juyuan MCP servers (> threshold tools), keeps only `JUYUAN_CORE_TOOLS`
- *   (falling back to keeping all tools if zero allowlisted names match, to protect custom proxies).
+ * - Delegates oversized Juyuan MCP pruning (> threshold tools) to shared `filterOversizedMcpTools`.
  * - Leaves all non-Juyuan MCPs (e.g. compact `ifind-ds-*`, `caihui*`, custom MCPs) and built-ins intact.
  */
 export function filterTeamTools<T extends { name: string }>(
   tools: readonly T[],
   options: { allowMcp: boolean; juyuanFilterThreshold?: number },
 ): { kept: T[]; deniedNames: Set<string> } {
-  const threshold = options.juyuanFilterThreshold ?? JUYUAN_FILTER_THRESHOLD
   if (!options.allowMcp) {
     const kept: T[] = []
     const deniedNames = new Set<string>()
@@ -79,37 +41,9 @@ export function filterTeamTools<T extends { name: string }>(
     return { kept, deniedNames }
   }
 
-  // Count tools per Juyuan server and check whether allowlisted tools exist on each server.
-  const juyuanCounts = new Map<string, { total: number; allowMatches: number }>()
-  for (const tool of tools) {
-    const match = MCP_TOOL_RE.exec(tool.name)
-    if (!match) continue
-    const [, server, rawName] = match
-    if (!JUYUAN_SERVER_RE.test(server!)) continue
-    const stats = juyuanCounts.get(server!) ?? { total: 0, allowMatches: 0 }
-    stats.total++
-    if (JUYUAN_CORE_TOOLS.has(rawName!)) stats.allowMatches++
-    juyuanCounts.set(server!, stats)
-  }
-
-  const prunedServers = new Set<string>()
-  for (const [server, stats] of juyuanCounts) {
-    if (stats.total > threshold && stats.allowMatches > 0) prunedServers.add(server)
-  }
-
-  if (!prunedServers.size) return { kept: [...tools], deniedNames: new Set() }
-
-  const kept: T[] = []
-  const deniedNames = new Set<string>()
-  for (const tool of tools) {
-    const match = MCP_TOOL_RE.exec(tool.name)
-    if (match && prunedServers.has(match[1]!) && !JUYUAN_CORE_TOOLS.has(match[2]!)) {
-      deniedNames.add(tool.name)
-      continue
-    }
-    kept.push(tool)
-  }
-  return { kept, deniedNames }
+  return filterOversizedMcpTools(tools, {
+    ...(options.juyuanFilterThreshold !== undefined ? { juyuanFilterThreshold: options.juyuanFilterThreshold } : {}),
+  })
 }
 
 export interface StageStepBudget {

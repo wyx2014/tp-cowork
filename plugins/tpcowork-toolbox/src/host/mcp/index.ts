@@ -9,6 +9,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent/types'
 import type { McpConnectionStatus } from '@deepseek-ai/dsh-mcp-client'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-settings'
+import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '../../host.ts'
 import type { Catalog, McpApi, McpDefinition, McpItem, McpEditorEntry, TaskContext } from '../../contracts/index.ts'
 import { GATEWAY_CONFIG_REVISION_BASE, matchesMcpPin } from '../../task-context.ts'
@@ -16,6 +17,7 @@ import { connect, DEFAULT_PROBE_FAILURE, McpConnectError, type McpFailureReason 
 import type { GatewayMcpConnection } from './gateway.ts'
 import { parseDefinition, editorEntrySchema, importRequestSchema, idSchema } from './schema.ts'
 import { hostContribution } from './remote.ts'
+import { filterOversizedMcpTools } from './tool-filter.ts'
 import { emitDiagnosticLog, sanitizeUrlForLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 export { defaultMcpDefinitions } from './defaults.ts'
 
@@ -556,6 +558,24 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       activity.controller.signal.throwIfAborted()
       // Revalidate at the end of asynchronous preparation; no stale config can reach execution.
       for (const row of rows) if (this.find(row.definition.id).revision !== row.revision) throw new Error('toolbox/mcp-stale-config')
+      // Prune oversized Juyuan MCP schemas in task sessions while leaving probe discovery and other MCPs intact.
+      const tools = scope.ctx.get('tools')
+      let deniedTools = tools ? filterOversizedMcpTools(tools.schemas(key)).deniedNames : new Set<string>()
+      scope.ctx.on('system-prompt/assemble', async (_assembly, _request, next) => {
+        const result = await next()
+        const { kept, deniedNames } = filterOversizedMcpTools(result.tools)
+        deniedTools = deniedNames
+        if (kept.length === result.tools.length) return result
+        return { ...result, tools: kept }
+      })
+      if (tools) {
+        scope.ctx.effect(() => tools.guard(exec => {
+          if (deniedTools.has(exec.name)) {
+            return `Tool "${exec.name}" is pruned to keep session tool schemas compact; use the active tools listed in this session.`
+          }
+          return undefined
+        }))
+      }
       return { close, signal: activity.controller.signal }
     } catch (error) {
       emitDiagnosticLog(this.ownerCtx, {
