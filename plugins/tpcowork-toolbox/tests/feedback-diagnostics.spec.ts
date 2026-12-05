@@ -62,16 +62,19 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
     const collectCalls: CollectBundleOptions[] = []
     const created = await makeTempBundle()
     onTestFinished(async () => { await created.bundle.dispose() })
-    ctx.provide('diagnostics' as never, {
+    const registerEnvironmentContributor = vi.fn(() => () => {})
+    ctx.provide('tpcoworkDiagnostics' as never, {
       log: (entry: DiagnosticLogInput) => { logs.push(entry) },
       maskSecrets,
-      registerEnvironmentContributor: () => () => {},
+      redactValue: (val: unknown) => val,
+      registerEnvironmentContributor,
       registerLogSource: () => () => {},
       collectBundle: async (options: CollectBundleOptions = {}) => {
         collectCalls.push(options)
         return created.bundle
       },
     })
+    await vi.waitFor(() => expect(registerEnvironmentContributor).toHaveBeenCalledWith('tpcoworkHub', expect.any(Function)))
 
     let parsedUpload: {
       includeLogs: string | null
@@ -154,9 +157,10 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
     const created = await makeTempBundle()
     onTestFinished(async () => { await created.bundle.dispose() })
     const collectBundle = vi.fn(async () => created.bundle)
-    ctx.provide('diagnostics' as never, {
+    ctx.provide('tpcoworkDiagnostics' as never, {
       log: (entry: DiagnosticLogInput) => { logs.push(entry) },
       maskSecrets,
+      redactValue: (val: unknown) => val,
       registerEnvironmentContributor: () => () => {},
       registerLogSource: () => () => {},
       collectBundle,
@@ -196,9 +200,10 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
     const { ctx, state, service } = await hubFixture()
     const created = await makeTempBundle()
     onTestFinished(async () => { await created.bundle.dispose() })
-    ctx.provide('diagnostics' as never, {
+    ctx.provide('tpcoworkDiagnostics' as never, {
       log: () => {},
       maskSecrets,
+      redactValue: (val: unknown) => val,
       registerEnvironmentContributor: () => () => {},
       registerLogSource: () => () => {},
       collectBundle: async () => created.bundle,
@@ -237,9 +242,10 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
     const logs: DiagnosticLogInput[] = []
     const oversized = await makeTempBundle('oversized', MAX_DIAGNOSTIC_BUNDLE_BYTES + 1)
     onTestFinished(async () => { await oversized.bundle.dispose() })
-    ctx.provide('diagnostics' as never, {
+    ctx.provide('tpcoworkDiagnostics' as never, {
       log: (entry: DiagnosticLogInput) => { logs.push(entry) },
       maskSecrets,
+      redactValue: (val: unknown) => val,
       registerEnvironmentContributor: () => () => {},
       registerLogSource: () => () => {},
       collectBundle: async () => oversized.bundle,
@@ -274,9 +280,10 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
   it('uploads screenshots with logStatus=failed and logs intact error.message + error.stack when local collection fails', async () => {
     const { ctx, state, service } = await hubFixture()
     const logs: DiagnosticLogInput[] = []
-    ctx.provide('diagnostics' as never, {
+    ctx.provide('tpcoworkDiagnostics' as never, {
       log: (entry: DiagnosticLogInput) => { logs.push(entry) },
       maskSecrets,
+      redactValue: (val: unknown) => val,
       registerEnvironmentContributor: () => () => {},
       registerLogSource: () => () => {},
       collectBundle: vi.fn(async () => {
@@ -331,9 +338,10 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
   it('classifies HTTP failure log tags by route instead of labeling non-download routes as [hub-download]', async () => {
     const { ctx, state, service } = await hubFixture()
     const logs: DiagnosticLogInput[] = []
-    ctx.provide('diagnostics' as never, {
+    ctx.provide('tpcoworkDiagnostics' as never, {
       log: (entry: DiagnosticLogInput) => { logs.push(entry) },
       maskSecrets,
+      redactValue: (val: unknown) => val,
       registerEnvironmentContributor: () => () => {},
       registerLogSource: () => () => {},
       collectBundle: async () => (await makeTempBundle()).bundle,

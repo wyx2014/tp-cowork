@@ -22,7 +22,7 @@ describe('Automation structured diagnostic logging', () => {
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
     const logs: Array<Record<string, unknown>> = []
-    ctx.provide('diagnostics' as never, {
+    ctx.provide('tpcoworkDiagnostics' as never, {
       log: (entry: Record<string, unknown>) => { logs.push(entry) },
     })
     await ctx.plugin(Storage)

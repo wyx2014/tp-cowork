@@ -15,7 +15,7 @@ import {
   collectDiagnosticsBundle,
   MAX_DIAGNOSTIC_BUNDLE_BYTES,
 } from '../../../../tpcowork-diagnostics/src/archive.ts'
-import type { CollectBundleOptions, CollectedDiagnosticsBundle, DiagnosticsService } from '../../../../tpcowork-diagnostics/src/contract.ts'
+import type { CollectBundleOptions, CollectedDiagnosticsBundle, TpcoworkDiagnosticsService } from '../../../../tpcowork-diagnostics/src/contract.ts'
 import { emitDiagnosticLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 import { maskSecrets, truncateText } from '../../../../tpcowork-diagnostics/src/mask-secrets.ts'
 import type {} from '../../host.ts'
@@ -315,6 +315,14 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       check()
       const timer = setInterval(check, 60_000)
       return () => { clearInterval(timer) }
+    })
+    ctx.inject(['tpcoworkDiagnostics' as never], scope => {
+      const diag = scope.get('tpcoworkDiagnostics' as never) as Partial<TpcoworkDiagnosticsService> | undefined
+      if (typeof diag?.registerEnvironmentContributor !== 'function') return
+      scope.effect(
+        () => diag.registerEnvironmentContributor!('tpcoworkHub', () => this.diagnosticSnapshot()),
+        'toolbox-tpcoworkhub: diagnostics environment contributor',
+      )
     })
     ctx.inject(['toolboxMcpRuntime'], scope => {
       scope.toolboxMcpRuntime.setGatewayMcps?.(this.gatewayMcps)
@@ -862,19 +870,18 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     })
   }
   private maskForLog(text: string): string {
-    const diagnostics = this.ctx.get('diagnostics' as never) as Partial<DiagnosticsService> | undefined
+    const diagnostics = this.ctx.get('tpcoworkDiagnostics' as never) as Partial<TpcoworkDiagnosticsService> | undefined
     return typeof diagnostics?.maskSecrets === 'function' ? diagnostics.maskSecrets(text) : maskSecrets(text)
   }
   private async collectLocalDiagnosticsBundle(options: CollectBundleOptions, signal: AbortSignal): Promise<CollectedDiagnosticsBundle> {
-    const diagnostics = this.ctx.get('diagnostics' as never) as Partial<DiagnosticsService> | undefined
+    const diagnostics = this.ctx.get('tpcoworkDiagnostics' as never) as Partial<TpcoworkDiagnosticsService> | undefined
     const collect = (): Promise<CollectedDiagnosticsBundle> => {
       if (diagnostics && typeof diagnostics.collectBundle === 'function') {
         return diagnostics.collectBundle(options)
       }
-      const desktopLogsDir = process.env.DSH_DESKTOP_LOGS_DIR?.trim()
       return collectDiagnosticsBundle({
+        ctx: this.ctx as unknown as { get?(name: string): unknown },
         dshHomeDir: this.resolveDshHome(),
-        ...(desktopLogsDir ? { mainLogsDir: desktopLogsDir } : {}),
         ...(this.clientMetadata.appVersion ? { appVersion: this.clientMetadata.appVersion } : {}),
         ...(typeof diagnostics?.maskSecrets === 'function' ? { maskFn: text => diagnostics.maskSecrets!(text) } : {}),
         ...options,

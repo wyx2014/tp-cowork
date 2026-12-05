@@ -17,7 +17,7 @@ function summarizeError(error: unknown): { name: string; message: string; code?:
   return { name: 'Error', message: String(error) }
 }
 
-/** Emit a structured automation diagnostic log via `ctx.get('diagnostics')` or `ctx.logger`. */
+/** Emit a structured automation diagnostic log via `ctx.get('tpcoworkDiagnostics')` or `ctx.logger`. */
 export function emitAutomationLog(
   ctx: Context,
   entry: {
@@ -38,7 +38,7 @@ export function emitAutomationLog(
     ...(entry.runId !== undefined ? { runId: entry.runId } : {}),
     ...(entry.data ?? {}),
   }
-  const diagnostics = ctx.get('diagnostics' as never) as DiagnosticsLike | undefined
+  const diagnostics = ctx.get('tpcoworkDiagnostics' as never) as DiagnosticsLike | undefined
   if (typeof diagnostics?.log === 'function') {
     try {
       diagnostics.log({

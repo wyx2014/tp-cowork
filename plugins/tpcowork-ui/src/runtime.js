@@ -130,13 +130,13 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
           return null;
         }
       };
+      installRendererDiagnostics(ctx, window.dshDesktop?.browserAutomation, window);
       installDiagnosticsSettings(
         ctx,
         React,
         primitives,
         generalLayout().rows['tpcowork-diagnostics'],
         window.dshDesktop?.browserAutomation,
-        window.dshDesktop?.diagnostics,
       );
       installAppearanceSettings(ctx, React, primitives);
       // 界面字号: the text size setting moves all interface text, as in the reference product, not only chat content.
@@ -206,13 +206,16 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
             const missing = new Error('Feedback service is not available');
             missing.code = 'tpcoworkhub/not-configured';
             try {
-              desktop?.diagnostics?.logRendererEvent?.({
-                level: 'error',
-                module: 'ui',
-                event: 'ui.feedback.service_unavailable',
-                msg: `Feedback RPC service method '${method}' is unavailable`,
-                data: { method },
-              });
+              void Promise.resolve(desktop?.browserAutomation?.request?.('diagnostics', {
+                action: 'logRendererEvent',
+                entry: {
+                  level: 'error',
+                  module: 'ui',
+                  event: 'ui.feedback.service_unavailable',
+                  msg: `Feedback RPC service method '${method}' is unavailable`,
+                  data: { method },
+                },
+              })).catch(() => undefined);
             } catch { /* best-effort renderer diagnostic log */ }
             throw missing;
           }
@@ -227,15 +230,18 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
             if (result?.error?.details !== undefined) failure.details = result.error.details;
             if (!signal?.aborted) {
               try {
-                desktop?.diagnostics?.logRendererEvent?.({
-                  level: 'warn',
-                  module: 'ui',
-                  event: 'ui.feedback.rpc_failed',
-                  msg: errMsg,
-                  ...(typeof request?.sessionId === 'string' ? { sessionId: request.sessionId } : {}),
-                  data: { method, code: errCode },
-                  error: { name: 'RemoteError', message: errMsg },
-                });
+                void Promise.resolve(desktop?.browserAutomation?.request?.('diagnostics', {
+                  action: 'logRendererEvent',
+                  entry: {
+                    level: 'warn',
+                    module: 'ui',
+                    event: 'ui.feedback.rpc_failed',
+                    msg: errMsg,
+                    ...(typeof request?.sessionId === 'string' ? { sessionId: request.sessionId } : {}),
+                    data: { method, code: errCode },
+                    error: { name: 'RemoteError', message: errMsg },
+                  },
+                })).catch(() => undefined);
               } catch { /* best-effort renderer diagnostic log */ }
             }
             throw failure;

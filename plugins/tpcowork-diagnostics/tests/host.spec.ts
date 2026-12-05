@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import type { DiagnosticLogInput, DiagnosticsService } from '../src/contract.ts'
+import type { DiagnosticLogInput, DiagnosticLogRecord } from '../src/contract.ts'
+import { CORDIS_LOGGER_LEVEL, FileExporter } from '../src/file-exporter.ts'
 import * as Diagnostics from '../src/host.ts'
 import { tapStderr } from '../src/host.ts'
 import { emitDiagnosticLog, serializeDiagnosticError } from '../src/logger.ts'
@@ -12,7 +12,7 @@ import { maskSecrets, redactStructuredValue, truncateText, truncateUtf8Safe } fr
 import { redactSessionJsonl } from '../src/archive.ts'
 
 const cleanup: (() => Promise<void>)[] = []
-afterEach(async () => { for (const step of cleanup.splice(0).reverse()) await step() })
+afterEach(async () => { for (const step of cleanup.splice(0).reverse()) await step(); vi.unstubAllEnvs() })
 async function temporary() {
   const directory = await mkdtemp(join(tmpdir(), 'tpcowork-diagnostics-'))
   cleanup.push(() => rm(directory, { recursive: true, force: true }))
@@ -20,104 +20,137 @@ async function temporary() {
 }
 const today = () => { const d = new Date(); return `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 
-it('writes Host fallback logs with secrets masked and never steals the host diagnostics service name', async () => {
-  const directory = await temporary()
+function parseJsonl(text: string): DiagnosticLogRecord[] {
+  return text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as DiagnosticLogRecord)
+}
+
+it('provides self-contained tpcoworkDiagnostics, writes 0o600 host-*.jsonl with WARN(2) FileExporter, and never touches ctx.diagnostics', async () => {
+  const home = await temporary()
+  const directory = join(home, 'logs', 'host')
+  vi.stubEnv('DSH_HOME', home)
   const ctx = new Context()
   cleanup.push(() => ctx.fiber.dispose())
   await ctx.plugin(Diagnostics, { logLevel: 'info', directory }).await()
 
-  // Must NOT call ctx.provide('diagnostics') when host service is absent (avoids startup race with DSH).
+  // Plan A: provides tpcoworkDiagnostics and never collides with ctx.diagnostics.
   expect(ctx.get('diagnostics' as never)).toBeUndefined()
+  const diag = ctx.get('tpcoworkDiagnostics')
+  expect(diag).toBeDefined()
+  expect(typeof diag.log).toBe('function')
+  expect(typeof diag.maskSecrets).toBe('function')
+  expect(typeof diag.redactValue).toBe('function')
+  expect(typeof diag.registerEnvironmentContributor).toBe('function')
+  expect(typeof diag.registerLogSource).toBe('function')
+  expect(typeof diag.collectBundle).toBe('function')
 
-  const logger = ctx.logger('toolbox')
-  logger.info('request Authorization: Bearer abc.def.ghi')
-  logger.info('configured api_key=sk-1234567890abcdefXYZ for the model')
-  logger.warn('hub refused code=502 sessionId=sess_abc123 sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
-  logger.debug('below the threshold')
+  // Verify FileExporter explicitly sets Cordis levels.default = LoggerLevel.WARN (2) for default info threshold.
+  const probeExporter = new FileExporter(() => {}, 'info')
+  expect(probeExporter.levels.default).toBe(CORDIS_LOGGER_LEVEL.WARN)
+  expect(probeExporter.levels.default).toBe(2)
+
+  // Captures ERROR(0), INFO(1), and WARN(2) from DSH core modules (llm, mcp, tools) and plugins, dropping DEBUG(3).
+  ctx.logger('llm').warn('provider timeout with Authorization: Bearer abc.def.ghi')
+  ctx.logger('mcp').error('tool connect failed api_key=sk-1234567890abcdefXYZ', new Error('ECONNREFUSED'))
+  ctx.logger('tools').info('tool completed code=502 sessionId=sess_abc123 sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+  ctx.logger('toolbox').debug('below the threshold')
 
   const files = (await readdir(directory)).sort()
-  expect(files).toEqual([`dsh-${today()}.error.log`, `dsh-${today()}.log`])
-  const all = await readFile(join(directory, `dsh-${today()}.log`), 'utf8')
-  expect(all).toMatch(/^--- TP Cowork Host pid \d+ /u)
-  expect(all).toContain('[I] [toolbox] request Authorization: Bearer [REDACTED]')
-  expect(all).toContain('[I] [toolbox] configured api_key=[REDACTED] for the model')
-  expect(all).toContain('code=502 sessionId=sess_abc123 sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
-  expect(all).not.toContain('abc.def.ghi')
-  expect(all).not.toContain('sk-1234567890')
-  expect(all).not.toContain('below the threshold')
-})
-
-it('coexists when DSH ctx.diagnostics registers AFTER tpcowork-diagnostics, stopping fallback and attaching contributors', async () => {
-  const directory = await temporary()
-  const ctx = new Context()
-  cleanup.push(() => ctx.fiber.dispose())
-  await ctx.plugin(Diagnostics, { logLevel: 'info', directory }).await()
-
-  const contributors = new Map<string, () => Record<string, unknown> | Promise<Record<string, unknown>>>()
-  const logSources = new Map<string, unknown>()
-  const hostDiag: DiagnosticsService = {
-    log: vi.fn(),
-    maskSecrets,
-    registerEnvironmentContributor: vi.fn((id, fn) => { contributors.set(id, fn); return () => { contributors.delete(id) } }),
-    registerLogSource: vi.fn((id, src) => { logSources.set(id, src); return () => { logSources.delete(id) } }),
-    collectBundle: vi.fn(),
+  const expectedFile = `host-${today()}.jsonl`
+  expect(files).toEqual([expectedFile])
+  const fullPath = join(directory, expectedFile)
+  if (process.platform !== 'win32') {
+    expect((await stat(fullPath)).mode & 0o777).toBe(0o600)
   }
-  ctx.provide('toolboxTpcoworkHub' as never, { diagnosticSnapshot: () => ({ hubEnv: 'test', hubOrigin: 'http://hub.local', loggedIn: true }) })
 
-  // Late registration must NOT throw "service diagnostics has been registered".
-  expect(() => ctx.provide('diagnostics' as never, hostDiag)).not.toThrow()
-  await vi.waitFor(() => {
-    expect(hostDiag.registerEnvironmentContributor).toHaveBeenCalledWith('tpcowork', expect.any(Function))
-    expect(hostDiag.registerLogSource).toHaveBeenCalledWith('dsh-pet', expect.objectContaining({ archiveDir: 'logs', process: 'host', maxFiles: 1 }))
+  const records = parseJsonl(await readFile(fullPath, 'utf8'))
+  expect(records.some(r => r.event === 'host.started' && r.level === 'info')).toBe(true)
+  const llmWarn = records.find(r => r.module === 'llm' && r.level === 'warn')
+  expect(llmWarn?.msg).toContain('Authorization: Bearer [REDACTED]')
+  expect(llmWarn?.msg).not.toContain('abc.def.ghi')
+  const mcpErr = records.find(r => r.module === 'mcp' && r.level === 'error')
+  expect(mcpErr?.msg).toContain('api_key=[REDACTED]')
+  expect(mcpErr?.msg).not.toContain('sk-1234567890')
+  expect(mcpErr?.error?.message).toBe('ECONNREFUSED')
+  const toolInfo = records.find(r => r.module === 'tools' && r.level === 'info')
+  expect(toolInfo?.msg).toContain('code=502 sessionId=sess_abc123 sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+  expect(records.some(r => r.msg.includes('below the threshold'))).toBe(false)
+
+  // redactValue masks structured secrets recursively.
+  expect(diag.redactValue({ apiKey: 'secret-val', code: 500, nested: { token: 'sk-1234567890abcdef' } })).toEqual({
+    apiKey: '[REDACTED]',
+    code: 500,
+    nested: { token: '[REDACTED]' },
   })
-
-  // Fallback exporter was torn down once Host diagnostics mounted.
-  const before = await readFile(join(directory, `dsh-${today()}.log`), 'utf8')
-  ctx.logger('probe').info('after-host-diagnostics-mounted')
-  const after = await readFile(join(directory, `dsh-${today()}.log`), 'utf8')
-  expect(after).toBe(before)
-
-  const snapshot = await contributors.get('tpcowork')!()
-  expect(snapshot).toMatchObject({ hubEnv: 'test', hubOrigin: 'http://hub.local', loggedIn: true })
 })
 
-it('reuses host-provided ctx.diagnostics without creating local fallback log files', async () => {
-  const directory = await temporary()
+it('replays Cordis startup buffer once each and subscribes directly to agent/error without throwing', async () => {
+  const home = await temporary()
+  const directory = join(home, 'logs', 'host')
+  vi.stubEnv('DSH_HOME', home)
   const ctx = new Context()
   cleanup.push(() => ctx.fiber.dispose())
-  const hostDiag: DiagnosticsService = {
-    log: vi.fn(),
-    maskSecrets,
-    registerEnvironmentContributor: vi.fn(() => () => {}),
-    registerLogSource: vi.fn(() => () => {}),
-    collectBundle: vi.fn(),
-  }
-  ctx.provide('diagnostics' as never, hostDiag)
-  await ctx.plugin(Diagnostics, { logLevel: 'info', directory }).await()
-  expect(await readdir(directory)).toEqual([])
-  expect(hostDiag.registerEnvironmentContributor).toHaveBeenCalledWith('tpcowork', expect.any(Function))
-  expect(hostDiag.registerLogSource).toHaveBeenCalledWith('dsh-pet', expect.any(Object))
-})
 
-it('also writes the start-up records Cordis buffered before the plugin loaded, once each', async () => {
-  const directory = await temporary()
-  const ctx = new Context()
-  cleanup.push(() => ctx.fiber.dispose())
   ctx.logger('loader').info('apply plugin llm-pi-ai')
   ctx.logger('loader').error('plugin x failed: password=hunter2')
-  ctx.logger('loader').warn('not buffered by Cordis')
   await ctx.plugin(Diagnostics, { logLevel: 'info', directory }).await()
   ctx.logger('session').info('live record')
-  const all = await readFile(join(directory, `dsh-${today()}.log`), 'utf8')
-  const lines = all.trim().split('\n')
-  expect(lines.slice(1).map(line => line.replace(/^\S+ \S+ /u, ''))).toEqual([
-    '[I] [loader] apply plugin llm-pi-ai',
-    '[E] [loader] plugin x failed: password=[REDACTED]',
-    '[I] [session] live record',
-  ])
+
+  // Emit agent/error directly on Cordis bus.
+  ctx.emit('agent/error' as never, {
+    agent: { id: 'sess_err_99', session: { id: 'sess_err_99' } },
+    turn: 3,
+    step: 1,
+    error: Object.assign(new Error('Upstream failed OPENAI_API_KEY=sk-secret12345678901234'), { code: 'LLM_FAIL' }),
+  } as never)
+
+  const records = parseJsonl(await readFile(join(directory, `host-${today()}.jsonl`), 'utf8'))
+  const loaderLines = records.filter(r => r.module === 'loader')
+  expect(loaderLines).toHaveLength(2)
+  expect(loaderLines[0]?.msg).toBe('apply plugin llm-pi-ai')
+  expect(loaderLines[1]?.msg).toBe('plugin x failed: password=[REDACTED]')
+  expect(records.filter(r => r.module === 'session' && r.msg === 'live record')).toHaveLength(1)
+
+  const agentErr = records.find(r => r.module === 'agent' && r.level === 'error' && r.event === 'agent.error')
+  expect(agentErr).toBeDefined()
+  expect(agentErr?.sessionId).toBe('sess_err_99')
+  expect(agentErr?.turnId).toBe('3')
+  expect(agentErr?.data).toMatchObject({ turn: 3, step: 1 })
+  expect(agentErr?.error?.code).toBe('LLM_FAIL')
+  expect(agentErr?.error?.message).not.toContain('sk-secret12345678901234')
 })
 
-it('copies stderr lines with per-window rate limiting and restores stderr on dispose', () => {
+it('collects tpcowork environment contributor and dsh-pet log source through tpcoworkDiagnostics.collectBundle', async () => {
+  const home = await temporary()
+  const directory = join(home, 'logs', 'host')
+  vi.stubEnv('DSH_HOME', home)
+  const ctx = new Context()
+  cleanup.push(() => ctx.fiber.dispose())
+
+  ctx.provide('toolboxTpcoworkHub' as never, { diagnosticSnapshot: () => ({ hubEnv: 'test', hubOrigin: 'http://hub.local', loggedIn: true }) })
+  ctx.provide('tpcoworkGateway' as never, { diagnosticSnapshot: () => ({ activeModel: 'deepseek-chat', fallbackActive: false }) })
+  const petDir = join(home, 'dsh-pet')
+  await import('node:fs/promises').then(fs => fs.mkdir(petDir, { recursive: true }))
+  await writeFile(join(petDir, 'logs.txt'), 'pet started ok\n')
+
+  await ctx.plugin(Diagnostics, { logLevel: 'info', directory }).await()
+  const diag = ctx.get('tpcoworkDiagnostics')
+  const disposeExtra = diag.registerEnvironmentContributor('custom', () => ({ flag: 'yes', secretToken: 'should-mask' }))
+  diag.log({ level: 'warn', module: 'skillhub', event: 'hub.retry', msg: 'Retrying hub request' })
+
+  const bundle = await diag.collectBundle({ windowHours: 24, includeSession: false })
+  try {
+    expect(bundle.manifest.schemaVersion).toBe(2)
+    expect(bundle.manifest.environment.hubEnv).toBe('test')
+    expect(bundle.manifest.environment.model).toBe('deepseek-chat')
+    expect(bundle.manifest.modules).toContain('skillhub')
+    expect(bundle.manifest.modules).toContain('dsh-pet')
+  } finally {
+    disposeExtra()
+    await bundle.dispose()
+  }
+})
+
+it('copies stderr lines as info with per-window rate limiting and restores stderr on dispose', () => {
   const written: string[] = []
   const recorded: string[] = []
   const stream = { write(chunk: unknown) { written.push(String(chunk)); return true } } as unknown as NodeJS.WriteStream
@@ -137,7 +170,7 @@ it('copies stderr lines with per-window rate limiting and restores stderr on dis
   expect(stream.write).toBe(original)
 })
 
-it('preserves error.message and error.stack for raw Errors and pre-serialized objects, and delegates masking to host diagnostics', () => {
+it('preserves error.message and error.stack for raw Errors and pre-serialized objects, and routes emitDiagnosticLog to tpcoworkDiagnostics', () => {
   const cause = new Error('ECONNREFUSED 127.0.0.1:8080')
   const err = Object.assign(new Error('Upload failed with OPENAI_API_KEY=sk-secret1234567890123456'), { code: 'ECONNREFUSED', cause })
   const serialized = serializeDiagnosticError(err)
@@ -154,14 +187,18 @@ it('preserves error.message and error.stack for raw Errors and pre-serialized ob
   expect(reserialized?.message).not.toBe('[object Object]')
   expect(reserialized?.stack).toBe(serialized?.stack)
 
-  // emitDiagnosticLog delegates to ctx.get('diagnostics').maskSecrets and preserves error fields.
+  // emitDiagnosticLog delegates to ctx.get('tpcoworkDiagnostics').maskSecrets and preserves error fields.
   const captured: DiagnosticLogInput[] = []
-  const customMask = vi.fn((text: string) => text.replace('CUSTOM_SECRET', '[HOST_MASKED]'))
+  const customMask = vi.fn((text: string) => text.replace('CUSTOM_SECRET', '[PLUGIN_MASKED]'))
   const ctx = new Context()
   cleanup.push(() => ctx.fiber.dispose())
-  ctx.provide('diagnostics' as never, {
+  ctx.provide('tpcoworkDiagnostics', {
     log: (entry: DiagnosticLogInput) => { captured.push(entry) },
     maskSecrets: customMask,
+    redactValue: v => v,
+    registerEnvironmentContributor: () => () => {},
+    registerLogSource: () => () => {},
+    collectBundle: vi.fn(),
   })
   emitDiagnosticLog(ctx, {
     level: 'error',
@@ -172,10 +209,10 @@ it('preserves error.message and error.stack for raw Errors and pre-serialized ob
   })
   expect(customMask).toHaveBeenCalled()
   expect(captured).toHaveLength(1)
-  expect(captured[0]?.msg).toBe('failed [HOST_MASKED]')
+  expect(captured[0]?.msg).toBe('failed [PLUGIN_MASKED]')
   const loggedErr = captured[0]?.error as { message?: string; stack?: string } | undefined
-  expect(loggedErr?.message).toBe('boom [HOST_MASKED]')
-  expect(loggedErr?.stack).toContain('Error: boom [HOST_MASKED]')
+  expect(loggedErr?.message).toBe('boom [PLUGIN_MASKED]')
+  expect(loggedErr?.stack).toContain('Error: boom [PLUGIN_MASKED]')
 })
 
 it('enforces v2 slim redaction rules: masks env-prefixed keys, provider tokens, SkillHub 2-part tokens, any-scheme URLs, and structured JSONL', () => {

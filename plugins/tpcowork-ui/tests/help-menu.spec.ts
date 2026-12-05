@@ -131,9 +131,11 @@ it('shows session transcript switch default-ON only from session header, honors 
   const account = { subscribe: () => () => {}, getSnapshot: () => snapshot }
   const submitFeedback = vi.fn(async () => '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043')
   const attachFeedbackIssue = vi.fn(async () => '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043')
-  const nativeRequest = vi.fn(async () => null)
-  const logRendererEvent = vi.fn()
-  const exportToFile = vi.fn(async () => ({ canceled: false, filePath: '/tmp/diag.zip' }))
+  const nativeRequest = vi.fn(async (_op: string, payload: { action: string }) => {
+    if (payload.action === 'export') return { status: 'exported', path: '/tmp/diag.zip' }
+    if (payload.action === 'logRendererEvent') return { accepted: true }
+    return null
+  })
 
   render(React.createElement(HelpMenu, {
     t: translator(zh.ui),
@@ -143,7 +145,6 @@ it('shows session transcript switch default-ON only from session header, honors 
     account,
     desktop: {
       browserAutomation: { request: nativeRequest },
-      diagnostics: { logRendererEvent, exportToFile },
     },
     currentSession: () => ({ id: 'sess_42', title: '研报分析任务' }),
     workspace: true,
@@ -190,23 +191,23 @@ it('shows session transcript switch default-ON only from session header, honors 
   )
   expect(nativeRequest).not.toHaveBeenCalledWith('diagnostics', expect.objectContaining({ action: 'feedbackLogs' }))
 
-  // 3) Local export from Help menu ALWAYS uses includeSession=false without sessionId, even inside a session.
+  // 3) Local export from Help menu ALWAYS uses browserAutomation.request('diagnostics', { action: 'export', locale }) without sessionId, even inside a session.
   fireEvent.click(screen.getByRole('button', { name: '帮助' }))
   fireEvent.click(await screen.findByRole('menuitem', { name: '导出日志' }))
-  await waitFor(() => expect(exportToFile).toHaveBeenCalledWith({
-    windowHours: 24,
-    includeSession: false,
+  await waitFor(() => expect(nativeRequest).toHaveBeenCalledWith('diagnostics', {
+    action: 'export',
+    locale: 'zh',
   }))
 })
 
-it('hides session switch and omits sessionId from settings/non-session entries and logs actionable errors', async () => {
+it('hides session switch and omits sessionId from settings/non-session entries and logs actionable errors via browserAutomation', async () => {
   const HelpMenu = createHelpMenu(React, createPortal, primitives, 'data:image/png;base64,AA==', 'frame', {
     FloatingToastStack: () => null,
     successDuration: 3500,
   }, productVersion)
   const snapshot = { status: 'signed_in', phase: 'idle', user: { id: 'u-nosess' } }
   const account = { subscribe: () => () => {}, getSnapshot: () => snapshot }
-  const logRendererEvent = vi.fn()
+  const nativeRequest = vi.fn(async () => ({ accepted: true }))
   const submitFeedback = vi.fn(async () => '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043')
   const attachFeedbackIssue = vi.fn(async () => '9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043')
 
@@ -217,7 +218,7 @@ it('hides session switch and omits sessionId from settings/non-session entries a
     attachFeedbackIssue,
     listFeedbackIssues: vi.fn(),
     account,
-    desktop: { diagnostics: { logRendererEvent, exportToFile: vi.fn() } },
+    desktop: { browserAutomation: { request: nativeRequest } },
     currentSession: () => ({ id: 'sess_should_not_leak', title: 'Hidden' }),
     workspace: false,
   }))
@@ -249,7 +250,7 @@ it('hides session switch and omits sessionId from settings/non-session entries a
     attachFeedbackIssue: vi.fn(),
     listFeedbackIssues: vi.fn(),
     account,
-    desktop: { diagnostics: { logRendererEvent, exportToFile: vi.fn() } },
+    desktop: { browserAutomation: { request: nativeRequest } },
     currentSession: () => null,
     workspace: true,
   }))
@@ -263,10 +264,13 @@ it('hides session switch and omits sessionId from settings/non-session entries a
   fireEvent.click(within(dialog2).getByRole('button', { name: '提交问题' }))
 
   await waitFor(() => expect(within(dialog2).getByRole('alert').textContent).toContain('连接反馈服务超时'))
-  expect(logRendererEvent).toHaveBeenCalledWith(expect.objectContaining({
-    level: 'warn',
-    module: 'ui',
-    event: 'ui.feedback.submit_failed',
-    data: expect.objectContaining({ code: 'tpcoworkhub/timeout', errorKey: 'feedbackErrorTimeout' }),
-  }))
+  expect(nativeRequest).toHaveBeenCalledWith('diagnostics', {
+    action: 'logRendererEvent',
+    entry: expect.objectContaining({
+      level: 'warn',
+      module: 'ui',
+      event: 'ui.feedback.submit_failed',
+      data: expect.objectContaining({ code: 'tpcoworkhub/timeout', errorKey: 'feedbackErrorTimeout' }),
+    }),
+  })
 })

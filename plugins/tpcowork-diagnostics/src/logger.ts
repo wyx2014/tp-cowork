@@ -1,94 +1,15 @@
 /**
  * Unified structured logging helper for TP Cowork Host plugins.
- * Routes records into `ctx.get('diagnostics')?.log(...)` when available, prefers Host
- * `ctx.get('diagnostics')?.maskSecrets`, and falls back to `ctx.logger` without duplicating output.
+ * Routes records into `ctx.get('tpcoworkDiagnostics')?.log(...)` when available,
+ * uses `ctx.get('tpcoworkDiagnostics')?.maskSecrets` (or local v2 redaction), and
+ * falls back to `ctx.logger` without duplicating output.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import type { DiagnosticErrorInfo, DiagnosticLogInput, DiagnosticsService } from './contract.ts'
+import type { DiagnosticErrorInfo, DiagnosticLogInput, TpcoworkDiagnosticsService } from './contract.ts'
 import { maskSecrets, redactStructuredValue, truncateText } from './mask-secrets.ts'
+import { sanitizeUrlForLog, serializeDiagnosticError } from './runtime-info.ts'
 
-const MAX_MSG_CHARS = 1000
-const MAX_STACK_CHARS = 2000
-const MAX_CAUSE_CHARS = 400
-
-function readStringField(record: object, key: string): string | undefined {
-  const value: unknown = Reflect.get(record, key)
-  return typeof value === 'string' && value.length > 0 ? value : undefined
-}
-
-function readCodeField(record: object): string | undefined {
-  const value: unknown = Reflect.get(record, 'code')
-  if (typeof value === 'string' && value.length > 0) return value
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-  return undefined
-}
-
-/**
- * Normalize an unknown error or pre-serialized `{ name, message, code, cause, stack }` descriptor
- * into a redacted, JSON-safe diagnostic payload without collapsing plain objects to `[object Object]`.
- */
-export function serializeDiagnosticError(
-  error: unknown,
-  redactValues: readonly string[] = [],
-  maskFn: (text: string) => string = maskSecrets,
-): DiagnosticErrorInfo | undefined {
-  if (error === undefined || error === null) return undefined
-  const clean = (raw: string, limit: number): string => {
-    let text = raw
-    for (const secret of redactValues) {
-      if (secret && secret.length >= 6) text = text.replaceAll(secret, '[REDACTED]')
-    }
-    return truncateText(maskFn(text), limit)
-  }
-  if (error instanceof Error) {
-    const codeValue = readCodeField(error)
-    const causeValue = error.cause !== undefined
-      ? clean(error.cause instanceof Error ? `${error.cause.name}: ${error.cause.message}` : String(error.cause), MAX_CAUSE_CHARS)
-      : undefined
-    return {
-      name: error.name || 'Error',
-      message: clean(error.message || error.name || 'Unknown error', MAX_MSG_CHARS),
-      ...(codeValue !== undefined ? { code: codeValue } : {}),
-      ...(causeValue !== undefined ? { cause: causeValue } : {}),
-      ...(typeof error.stack === 'string' && error.stack ? { stack: clean(error.stack, MAX_STACK_CHARS) } : {}),
-    }
-  }
-  if (typeof error === 'object') {
-    const name = readStringField(error, 'name')
-    const rawMessage = readStringField(error, 'message')
-    const code = readCodeField(error)
-    const rawCause: unknown = Reflect.get(error, 'cause')
-    const cause = rawCause !== undefined
-      ? clean(rawCause instanceof Error ? `${rawCause.name}: ${rawCause.message}` : String(rawCause), MAX_CAUSE_CHARS)
-      : undefined
-    const stack = readStringField(error, 'stack')
-    let fallbackMessage = rawMessage
-    if (fallbackMessage === undefined) {
-      try { fallbackMessage = JSON.stringify(redactStructuredValue(error, maskFn)) }
-      catch { fallbackMessage = 'Unknown error object' }
-    }
-    return {
-      ...(name !== undefined ? { name } : {}),
-      message: clean(fallbackMessage || name || 'Unknown error', MAX_MSG_CHARS),
-      ...(code !== undefined ? { code } : {}),
-      ...(cause !== undefined ? { cause } : {}),
-      ...(stack !== undefined ? { stack: clean(stack, MAX_STACK_CHARS) } : {}),
-    }
-  }
-  return {
-    message: clean(typeof error === 'string' ? error : String(error), MAX_MSG_CHARS),
-  }
-}
-
-/** Return a credential-free `origin + pathname` string for safe logging of URLs. */
-export function sanitizeUrlForLog(raw: string | URL): string {
-  try {
-    const url = raw instanceof URL ? raw : new URL(raw)
-    return `${url.origin}${url.pathname}`
-  } catch {
-    return maskSecrets(String(raw)).split('?')[0] ?? ''
-  }
-}
+export { sanitizeUrlForLog, serializeDiagnosticError }
 
 function formatFallbackLine(
   entry: DiagnosticLogInput,
@@ -121,14 +42,14 @@ function formatFallbackLine(
   return parts.join(' ')
 }
 
-/** Emit a structured diagnostic log record, preferring the host `diagnostics` service and its `maskSecrets`. */
+/** Emit a structured diagnostic log record, routing to `ctx.get('tpcoworkDiagnostics')` when mounted. */
 export function emitDiagnosticLog(
   ctx: Pick<Context, 'logger'> & { get?: (name: never) => unknown },
   entry: DiagnosticLogInput,
   redactValues: readonly string[] = [],
 ): void {
   const diagnostics = typeof ctx.get === 'function'
-    ? (ctx.get('diagnostics' as never) as Partial<DiagnosticsService> | undefined)
+    ? (ctx.get('tpcoworkDiagnostics' as never) as Partial<TpcoworkDiagnosticsService> | undefined)
     : undefined
   const maskFn: (text: string) => string = typeof diagnostics?.maskSecrets === 'function'
     ? text => diagnostics.maskSecrets!(text)
@@ -151,7 +72,7 @@ export function emitDiagnosticLog(
         ...(errorInfo !== undefined ? { error: errorInfo } : {}),
       })
       return
-    } catch { /* fallback to ctx.logger if host diagnostics throws */ }
+    } catch { /* fallback to ctx.logger if tpcoworkDiagnostics throws */ }
   }
   const line = formatFallbackLine(entry, errorInfo, maskFn)
   try {

@@ -3,8 +3,9 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { collectDiagnosticsBundle, createDiagnosticsArchive, MAX_DIAGNOSTIC_BUNDLE_BYTES } from '../src/archive.ts'
+import { writeDesktopRuntimeInfo } from '../src/runtime-info.ts'
 import { createZip } from '../src/zip.ts'
 
 const cleanup: (() => Promise<void>)[] = []
@@ -18,29 +19,48 @@ async function temporary() {
 const list = (zip: string) => execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).trim().split('\n').sort()
 const read = (zip: string, name: string) => execFileSync('unzip', ['-p', zip, name], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
 
-it('bundles schemaVersion 2 slim manifest with inline environment, crashes, and redacted logs', async () => {
+it('bundles schemaVersion 2 slim manifest with inline environment, crashes, desktop-runtime.json handoff, and count DESC topErrors', async () => {
   const root = await temporary()
+  const home = join(root, 'home')
   const main = join(root, 'main')
-  const host = join(root, 'host')
-  await mkdir(main)
-  await mkdir(host)
+  const host = join(home, 'logs', 'host')
+  await mkdir(main, { recursive: true })
+  await mkdir(host, { recursive: true })
   const now = Date.now()
   const pad = (n: number) => String(n).padStart(2, '0')
   const d = new Date(now)
-  const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.100`
   const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 
-  await writeFile(join(main, `dsh-${dateStr}.log`), `${stamp} [I] [desktop] Authorization: Bearer fixture-credential\n${stamp} [I] [desktop] Window opened code=200 sessionId=sess_abc\n`)
+  writeDesktopRuntimeInfo({
+    logsDir: main,
+    appName: 'TP Cowork',
+    appVersion: '0.1.0-rc.75',
+    electron: '43.0.0',
+    chrome: '134.0.0',
+    node: process.versions.node,
+    platform: process.platform,
+    arch: process.arch,
+    osRelease: '24.3.0',
+    locale: 'zh-CN',
+    pid: process.pid,
+    updatedAt: new Date(now).toISOString(),
+  }, join(home, 'logs', 'desktop-runtime.json'))
+
+  await writeFile(join(main, `main-${dateStr}.jsonl`), [
+    JSON.stringify({ ts: new Date(now - 3000).toISOString(), level: 'info', process: 'main', module: 'desktop', msg: 'Authorization: Bearer fixture-credential' }),
+    JSON.stringify({ ts: new Date(now - 2000).toISOString(), level: 'info', process: 'main', module: 'desktop', msg: 'Window opened code=200 sessionId=sess_abc' }),
+  ].join('\n') + '\n')
+  await writeFile(join(main, `renderer-${dateStr}.jsonl`), [
+    JSON.stringify({ ts: new Date(now - 2500).toISOString(), level: 'warn', process: 'renderer', module: 'ui', event: 'ui.warn', msg: 'frequent-warning' }),
+    JSON.stringify({ ts: new Date(now - 2400).toISOString(), level: 'warn', process: 'renderer', module: 'ui', event: 'ui.warn', msg: 'frequent-warning' }),
+    JSON.stringify({ ts: new Date(now - 2300).toISOString(), level: 'warn', process: 'renderer', module: 'ui', event: 'ui.warn', msg: 'frequent-warning' }),
+  ].join('\n') + '\n')
   await writeFile(join(main, 'crash-2026-11-03T01-02-03-004Z-host.log'), 'Crash report DSH_TPCOWORK_API_KEY=super-secret-value\n')
-  await writeFile(join(host, `dsh-${dateStr}.error.log`), `${stamp} [E] [mcp] critical-error-must-survive code=502 sessionId=sess_abc\n`)
-  const slightlyOlder = new Date(now - 5_000)
-  await utimes(join(host, `dsh-${dateStr}.error.log`), slightlyOlder, slightlyOlder)
+  await writeFile(join(host, `host-${dateStr}.jsonl`), `${JSON.stringify({ ts: new Date(now - 1000).toISOString(), level: 'error', process: 'host', module: 'mcp', event: 'mcp.failed', msg: 'critical-error-must-survive code=502 sessionId=sess_abc' })}\n`)
   await writeFile(join(host, 'outside.txt'), 'Unrelated file\n')
 
   const bundle = await collectDiagnosticsBundle({
-    mainLogsDir: main,
-    hostLogsDir: host,
-    appVersion: '0.1.0-rc.75',
+    dshHomeDir: home,
     environmentContributors: new Map([['tpcowork', { hubEnv: 'test', model: { activeModel: 'deepseek-chat', fallbackActive: false } }]]),
     now,
   })
@@ -62,15 +82,21 @@ it('bundles schemaVersion 2 slim manifest with inline environment, crashes, and 
     })
     expect(bundle.manifest.counts.crashes).toBe(1)
     expect(bundle.manifest.counts.error).toBe(1)
-    expect(bundle.manifest.topErrors[0]?.msg).toContain('critical-error-must-survive code=502 sessionId=sess_abc')
+    expect(bundle.manifest.counts.warn).toBe(3)
+    // topErrors sorted by count DESC, ts DESC.
+    expect(bundle.manifest.topErrors[0]).toMatchObject({ msg: 'frequent-warning', count: 3, level: 'warn' })
+    expect(bundle.manifest.topErrors[1]).toMatchObject({ msg: 'critical-error-must-survive code=502 sessionId=sess_abc', count: 1, level: 'error' })
 
     expect(list(bundle.zipPath)).toEqual([
       'crashes/crash-2026-11-03T01-02-03-004Z-host.log',
       'environment.json',
       'logs/host.jsonl',
       'logs/main.jsonl',
+      'logs/renderer.jsonl',
       'manifest.json',
     ])
+    const envJson = JSON.parse(read(bundle.zipPath, 'environment.json'))
+    expect(envJson.runtime).toMatchObject({ electron: '43.0.0', chrome: '134.0.0', locale: 'zh-CN' })
     const mainJsonl = read(bundle.zipPath, 'logs/main.jsonl')
     expect(mainJsonl).toContain('Window opened code=200 sessionId=sess_abc')
     expect(mainJsonl).not.toContain('fixture-credential')
@@ -80,17 +106,81 @@ it('bundles schemaVersion 2 slim manifest with inline environment, crashes, and 
   }
 })
 
-it('trims oldest logs chronologically (including error/warn) in a single cap, records omittedTimeRange, and reads only target sessionId', async () => {
+it('prefers ctx.get(sessionPersistence) with subagents lineage and structurally redacts every event', async () => {
+  const root = await temporary()
+  const flush = vi.fn(async () => {})
+  const sessions = { get: vi.fn((id: string) => (id === 'sess_root' ? { id } : undefined)), flush }
+  const persistence = {
+    open: vi.fn(async (id: string) => ({
+      header: { id, version: 4, createdAt: 1700000000000, cwd: '/Users/dev/work' },
+      read: async () => ({
+        events: id === 'sess_root'
+          ? [{ seq: 1, type: 'user/message', data: { text: 'call with OPENAI_API_KEY=sk-secret12345678901234', apiKey: 'raw-key' } }]
+          : [{ seq: 1, type: 'assistant/message', data: { text: 'subagent token=eyJ1c2VySWQiOiJ1MSIsInJvbGUiOiJhZG1pbiJ9.AbCdEfGhIjKlMnOpQrStUvWxYz012345' } }],
+      }),
+      close: async () => {},
+    })),
+  }
+  const sessionQuery = {
+    traceSession: vi.fn(async () => ({
+      descendants: [{ session: { header: { id: 'sess_sub_1' } }, descendants: [] }],
+    })),
+  }
+  const ctx = {
+    get: (name: string) => (name === 'sessionPersistence' ? persistence : name === 'sessions' ? sessions : name === 'sessionQuery' ? sessionQuery : undefined),
+  }
+
+  const bundle = await collectDiagnosticsBundle({
+    ctx,
+    dshHomeDir: join(root, 'home'),
+    mainLogsDir: join(root, 'missing-main'),
+    hostLogsDir: join(root, 'missing-host'),
+    sessionId: 'sess_root',
+    includeSession: true,
+  })
+  try {
+    expect(flush).toHaveBeenCalledTimes(1)
+    expect(bundle.manifest.hasSession).toBe(true)
+    expect(bundle.manifest.sessionId).toBe('sess_root')
+    const names = list(bundle.zipPath)
+    expect(names).toEqual([
+      'environment.json',
+      'manifest.json',
+      'session/session-meta.json',
+      'session/session.v4.jsonl',
+      'session/subagents/sess_sub_1/session.v4.jsonl',
+    ])
+    const meta = JSON.parse(read(bundle.zipPath, 'session/session-meta.json'))
+    expect(meta).toMatchObject({ sessionId: 'sess_root', subagentCount: 1, binaryMediaExcluded: true })
+
+    const rootLines = read(bundle.zipPath, 'session/session.v4.jsonl').trim().split('\n')
+    expect(rootLines).toHaveLength(2)
+    for (const line of rootLines) expect(() => JSON.parse(line)).not.toThrow()
+    expect(rootLines[1]).not.toContain('sk-secret12345678901234')
+    expect(rootLines[1]).not.toContain('raw-key')
+
+    const subLines = read(bundle.zipPath, 'session/subagents/sess_sub_1/session.v4.jsonl').trim().split('\n')
+    expect(subLines).toHaveLength(2)
+    for (const line of subLines) expect(() => JSON.parse(line)).not.toThrow()
+    expect(subLines[1]).not.toContain('AbCdEfGhIjKlMnOpQrStUvWxYz012345')
+  } finally {
+    await bundle.dispose()
+  }
+})
+
+it('trims oldest logs chronologically (including error/warn) in a single cap, records omittedTimeRange, and reads only target sessionId on disk fallback', async () => {
   const root = await temporary()
   const main = join(root, 'main')
   const host = join(root, 'host')
   const home = join(root, 'home')
   const sessionDir = join(home, 'sessions', 'proj-1', 'sess_target')
+  const subagentDir = join(sessionDir, 'subagents', 'sub_a')
   const otherSessionDir = join(home, 'sessions', 'proj-1', 'sess_unrelated')
   const mediaDir = join(sessionDir, 'attachments')
   await mkdir(main, { recursive: true })
   await mkdir(host, { recursive: true })
   await mkdir(mediaDir, { recursive: true })
+  await mkdir(subagentDir, { recursive: true })
   await mkdir(otherSessionDir, { recursive: true })
 
   const now = Date.now()
@@ -110,6 +200,10 @@ it('trims oldest logs chronologically (including error/warn) in a single cap, re
   await writeFile(join(sessionDir, 'session.v4.jsonl'), [
     JSON.stringify({ id: 'sess_target', title: 'Test Session', cwd: '/work' }),
     JSON.stringify({ seq: 1, type: 'user/message', data: { text: 'hello {"apiKey":"secret-123"} curl -H "Authorization: Bearer tok123456789" code=500' } }),
+  ].join('\n') + '\n')
+  await writeFile(join(subagentDir, 'session.v4.jsonl'), [
+    JSON.stringify({ id: 'sub_a' }),
+    JSON.stringify({ seq: 1, type: 'assistant/message', data: { text: 'child output password=hunter2' } }),
   ].join('\n') + '\n')
   await writeFile(join(mediaDir, 'huge.png'), Buffer.alloc(4096, 0x89))
   // Corrupt unrelated session zstd file must NEVER be read or decompressed when targeting sess_target.
@@ -133,6 +227,7 @@ it('trims oldest logs chronologically (including error/warn) in a single cap, re
     expect(names).toContain('logs/host.jsonl')
     expect(names).toContain('session/session-meta.json')
     expect(names).toContain('session/session.v4.jsonl')
+    expect(names).toContain('session/subagents/sub_a/session.v4.jsonl')
     expect(names.some(n => n.includes('huge.png'))).toBe(false)
     expect(names.some(n => n.includes('sess_unrelated'))).toBe(false)
 
@@ -152,6 +247,7 @@ it('trims oldest logs chronologically (including error/warn) in a single cap, re
     expect(sessionLines[1]).toContain('code=500')
     expect(sessionLines[1]).not.toContain('secret-123')
     expect(sessionLines[1]).not.toContain('tok123456789')
+    expect(read(bundle.zipPath, 'session/subagents/sub_a/session.v4.jsonl')).not.toContain('hunter2')
   } finally {
     const pathBeforeDispose = bundle.zipPath
     await bundle.dispose()
@@ -195,6 +291,8 @@ it('bundles crash reports, crash dumps and recent logs, and keeps only three loc
   await writeFile(join(main, 'unrelated.txt'), 'not ours')
   await writeFile(join(host, `dsh-${today}.log`), 'host today\n')
   await writeFile(join(host, `dsh-${today}.error.log`), 'host warning\n')
+  const slightlyOlder = new Date(now - 5_000)
+  await utimes(join(host, `dsh-${today}.error.log`), slightlyOlder, slightlyOlder)
   await writeFile(join(dumps, 'completed', 'abc.dmp'), 'dump')
   await writeFile(join(root, 'secret.txt'), 'outside')
   await symlink(join(root, 'secret.txt'), join(host, 'dsh-2026-11-01.log'))

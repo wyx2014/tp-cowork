@@ -1,13 +1,15 @@
 /**
- * Standalone/fallback diagnostic archive builder (v2 slim): single 10 MiB cap, 24h mtime
- * pre-filtering, structured redaction, single-session disk lookup, single-pass chronological
- * oldest-first trimming, single-flight protection, and atomic 0600 ZIP publication.
+ * Self-contained v2 diagnostic archive builder: single 10 MiB cap, 24h mtime pre-filtering,
+ * `desktop-runtime.json` handoff, `sessionPersistence` + single-session disk lookup, structured
+ * JSON redaction, single-pass chronological oldest-first trimming, single-flight protection,
+ * and streaming atomic `0o600` ZIP publication.
+ * Intentionally carries zero `@deepseek-ai/cordis` imports so Electron bundles stay lean.
  */
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readdir, rm, unlink } from 'node:fs/promises'
 import { cpus, freemem, release, tmpdir, totalmem } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { zstdDecompress } from 'node:zlib'
 import type {
@@ -15,7 +17,9 @@ import type {
   CollectedDiagnosticsBundle,
   DiagnosticLogLevel,
   DiagnosticLogRecord,
+  DiagnosticLogSource,
   DiagnosticProcess,
+  DiagnosticsEnvironmentContributor,
   DiagnosticsFileEntry,
   DiagnosticsManifest,
   DiagnosticsManifestEnvironment,
@@ -24,7 +28,13 @@ import type {
 import { isDesktopLogFileName, isJsonlLogFileName } from './log-files.ts'
 import { maskSecrets, REDACTION_VERSION, redactStructuredValue, truncateText } from './mask-secrets.ts'
 import { dshHome, hostLogsDir as defaultHostLogsDir } from './paths.ts'
-import { compressZipEntry, packCompressedZip, type CompressedZipEntry } from './zip.ts'
+import { formatLocalIso, readDesktopRuntimeInfo, type DesktopRuntimeInfo } from './runtime-info.ts'
+import {
+  compressZipEntry,
+  measureCompressedZipBytes,
+  writeCompressedZipAtomic,
+  type CompressedZipEntry,
+} from './zip.ts'
 
 const decompressZstd = promisify(zstdDecompress)
 
@@ -35,16 +45,74 @@ export const MAX_DIAGNOSTIC_EVIDENCE_BYTES = MAX_DIAGNOSTIC_BUNDLE_BYTES
 
 const DIAGNOSTIC_ARCHIVE = /^diagnostics-\d+(?:-[0-9a-f-]+)?\.zip$/u
 const MAX_DIAGNOSTIC_ARCHIVES = 3
-const CRASH_REPORT = /^(?:crash-[\dTZ-]+-(?:host|web-boot|renderer|main)|pnpm-failed-[\w.-]+)\.log$/u
+const CRASH_REPORT = /^(?:crash-[\dTZ-]+(?:-(?:host|web-boot|renderer|main))?|startup-[\w.-]+|pnpm-failed-[\w.-]+)\.log$/u
 const LEGACY_LINE = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}\.\d{3}) \[([DIWE])\] \[([^\]]+)\] (.*)$/u
 const SKIPPABLE = new Set(['EACCES', 'EBUSY', 'ELOOP', 'ENOENT', 'ENOTDIR', 'EPERM'])
 const MAX_SINGLE_READ_BYTES = 16 * 1024 * 1024
 const MAX_TOTAL_RAW_LOG_BYTES = 48 * 1024 * 1024
+const MAX_EXTRA_LOG_BYTES = 1024 * 1024
 const MAX_CRASH_FILES = 5
 const MAX_CRASH_FILE_BYTES = 256 * 1024
 const ZIP_EOCD_BYTES = 22
+const FIBER_STATE_ACTIVE = 2
+
+/** Minimal structural Cordis context surface read during Host bundle collection (zero Cordis runtime import). */
+export interface BundleHostContext {
+  get?(name: string): unknown
+}
+
+interface SessionHeaderLike {
+  readonly id: string
+  readonly version?: number
+  readonly createdAt?: number
+  readonly cwd?: string
+  readonly parentSession?: string
+  readonly isSeeded?: boolean
+  readonly origin?: unknown
+  readonly delegationDepth?: number
+  readonly agentPreset?: unknown
+}
+
+interface SessionHandleLike {
+  readonly header: SessionHeaderLike
+  read(fromSeq: number): Promise<{ readonly events: readonly unknown[] }>
+  close(): Promise<void>
+}
+
+interface SessionPersistenceLike {
+  open(id: string, mode: 'read'): Promise<SessionHandleLike>
+}
+
+interface SessionsServiceLike {
+  get?(id: string): unknown
+  flush?(session: unknown): Promise<void>
+}
+
+interface SessionLineageNodeLike {
+  readonly session: { readonly header: { readonly id: string } }
+  readonly descendants: readonly SessionLineageNodeLike[]
+}
+
+interface SessionQueryLike {
+  traceSession?(id: string): Promise<{ readonly descendants: readonly SessionLineageNodeLike[] }>
+}
+
+interface DefaultModelServiceLike {
+  currentSelection?(): { readonly provider?: string; readonly model?: string } | undefined
+}
+
+interface LoaderEntryLike {
+  readonly disabled?: boolean
+  readonly options: { readonly id: string; readonly name: string }
+  readonly fiber?: { readonly state?: number }
+}
+
+interface LoaderServiceLike {
+  entries?(): Iterable<LoaderEntryLike>
+}
 
 export interface CollectDiagnosticsBundleOptions extends CollectBundleOptions {
+  readonly ctx?: BundleHostContext
   readonly mainLogsDir?: string
   readonly hostLogsDir?: string
   readonly dshHomeDir?: string
@@ -52,6 +120,8 @@ export interface CollectDiagnosticsBundleOptions extends CollectBundleOptions {
   readonly appName?: string
   readonly appVersion?: string
   readonly environmentContributors?: ReadonlyMap<string, Record<string, unknown>>
+  readonly environmentContributorFns?: ReadonlyMap<string, DiagnosticsEnvironmentContributor>
+  readonly logSources?: ReadonlyMap<string, DiagnosticLogSource>
   readonly systemInfo?: Readonly<Record<string, string>>
   readonly maskFn?: (text: string) => string
   readonly now?: number
@@ -59,6 +129,7 @@ export interface CollectDiagnosticsBundleOptions extends CollectBundleOptions {
 
 export interface DiagnosticArchiveOptions {
   readonly outDir: string
+  readonly ctx?: BundleHostContext
   readonly mainLogsDir?: string
   readonly hostLogsDir?: string
   readonly dshHomeDir?: string
@@ -84,17 +155,24 @@ interface ParsedLogLine {
   readonly dedupKey: string
 }
 
+interface RawSessionEntry {
+  readonly path: string
+  readonly content: string
+  readonly lines: number
+  readonly isJsonl: boolean
+}
+
+interface PreparedBundle {
+  readonly entries: readonly CompressedZipEntry[]
+  readonly manifest: DiagnosticsManifest
+  readonly sizeBytes: number
+}
+
 const skippable = (cause: unknown): boolean =>
   cause instanceof Error && 'code' in cause && typeof cause.code === 'string' && SKIPPABLE.has(cause.code)
 const newestFirst = (a: { mtimeMs: number; name: string }, b: { mtimeMs: number; name: string }): number =>
   b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name, 'en')
-
-function formatLocalIso(date: Date): string {
-  const pad = (v: number, w = 2): string => String(v).padStart(w, '0')
-  const offset = -date.getTimezoneOffset()
-  const abs = Math.abs(offset)
-  return `${String(date.getFullYear())}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}${offset >= 0 ? '+' : '-'}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
-}
+const safeSegment = (value: string): string => value.replaceAll(/[^A-Za-z0-9_-]/gu, '_') || 'unknown'
 
 async function ownedDirectory(directory: string | undefined, what: string): Promise<boolean> {
   if (!directory) return false
@@ -173,7 +251,16 @@ function inferProcess(name: string, fallback: DiagnosticProcess): DiagnosticProc
   return name.startsWith('host-') ? 'host' : fallback
 }
 
-function parseLogContent(text: string, stream: string, defaultProcess: DiagnosticProcess, fallbackMtimeMs: number, cutoffMs: number, skipPartial: boolean, maskFn: (s: string) => string): ParsedLogLine[] {
+function parseLogContent(
+  text: string,
+  stream: string,
+  defaultProcess: DiagnosticProcess,
+  fallbackMtimeMs: number,
+  cutoffMs: number,
+  skipPartial: boolean,
+  maskFn: (s: string) => string,
+  defaultModule?: string,
+): ParsedLogLine[] {
   const content = skipPartial ? text.slice(text.indexOf('\n') + 1 || text.length) : text
   const results: ParsedLogLine[] = []
   for (const rawLine of content.split(/\r?\n/u)) {
@@ -189,7 +276,7 @@ function parseLogContent(text: string, stream: string, defaultProcess: Diagnosti
           tsMs = Number.isFinite(parsedTs) ? parsedTs : fallbackMtimeMs
           const clean = redactStructuredValue(parsed, maskFn) as Record<string, unknown>
           const proc = parsed.process === 'main' || parsed.process === 'host' || parsed.process === 'renderer' || parsed.process === 'mcp' ? parsed.process : defaultProcess
-          record = { ...clean, ts: typeof clean.ts === 'string' ? clean.ts : new Date(tsMs).toISOString(), level: normalizeLevel(parsed.level), process: proc, module: String(clean.module), msg: String(clean.msg) }
+          record = { ...clean, ts: typeof clean.ts === 'string' ? clean.ts : formatLocalIso(new Date(tsMs)), level: normalizeLevel(parsed.level), process: proc, module: String(clean.module), msg: String(clean.msg) }
         }
       } catch { /* fall through to legacy/plain parsing */ }
     }
@@ -198,9 +285,9 @@ function parseLogContent(text: string, stream: string, defaultProcess: Diagnosti
       if (legacy) {
         const parsedTs = Date.parse(`${legacy[1]!}T${legacy[2]!}`)
         tsMs = Number.isFinite(parsedTs) ? parsedTs : fallbackMtimeMs
-        record = { ts: new Date(tsMs).toISOString(), level: normalizeLevel(legacy[3]), process: defaultProcess, module: legacy[4]!.toLowerCase().replace(/[^a-z0-9_-]+/gu, '-') || 'host', msg: maskFn(legacy[5]!) }
+        record = { ts: formatLocalIso(new Date(tsMs)), level: normalizeLevel(legacy[3]), process: defaultProcess, module: legacy[4]!.toLowerCase().replace(/[^a-z0-9_-]+/gu, '-') || (defaultModule ?? 'host'), msg: maskFn(legacy[5]!) }
       } else {
-        record = { ts: new Date(fallbackMtimeMs).toISOString(), level: 'info', process: defaultProcess, module: defaultProcess === 'main' ? 'boot' : 'host', msg: maskFn(trimmed) }
+        record = { ts: formatLocalIso(new Date(fallbackMtimeMs)), level: 'info', process: defaultProcess, module: defaultModule ?? (defaultProcess === 'main' ? 'boot' : 'host'), msg: maskFn(trimmed) }
       }
     }
     if (cutoffMs > 0 && tsMs < cutoffMs) continue
@@ -237,8 +324,140 @@ export function redactSessionJsonl(raw: string, maskFn: (s: string) => string = 
   return lines.length > 0 ? `${lines.join('\n')}\n` : ''
 }
 
-/** Single-session disk lookup targeting only the requested `sessionId`; never scans other sessions. */
-async function readSessionFromDisk(homeDir: string, sessionId: string, maskFn: (s: string) => string): Promise<{ meta: Record<string, unknown>; jsonl: string } | undefined> {
+function buildCanonicalHeader(header: SessionHeaderLike): Record<string, unknown> {
+  return {
+    type: 'session',
+    ...(header.version !== undefined ? { version: header.version } : { version: 4 }),
+    id: header.id,
+    ...(header.createdAt !== undefined ? { createdAt: header.createdAt } : {}),
+    ...(header.cwd !== undefined ? { cwd: header.cwd } : {}),
+    ...(header.parentSession !== undefined ? { parentSession: header.parentSession } : {}),
+    ...(header.isSeeded !== undefined ? { isSeeded: header.isSeeded } : {}),
+    ...(header.origin !== undefined ? { origin: header.origin } : {}),
+    delegationDepth: header.delegationDepth ?? 0,
+    ...(header.agentPreset !== undefined ? { agentPreset: header.agentPreset } : {}),
+  }
+}
+
+/** Read a single session and its subagent descendants via `ctx.get('sessionPersistence')` + `sessionQuery`. */
+async function readSessionViaPersistence(
+  ctx: BundleHostContext,
+  sessionId: string,
+  maskFn: (s: string) => string,
+  omitted: string[],
+): Promise<RawSessionEntry[] | undefined> {
+  const persistence = ctx.get?.('sessionPersistence') as SessionPersistenceLike | undefined
+  if (typeof persistence?.open !== 'function') return undefined
+  const sessions = ctx.get?.('sessions') as SessionsServiceLike | undefined
+  const query = ctx.get?.('sessionQuery') as SessionQueryLike | undefined
+
+  const readOne = async (id: string): Promise<{ header: SessionHeaderLike; eventCount: number; content: string } | undefined> => {
+    const live = sessions?.get?.(id)
+    if (live !== undefined) await sessions?.flush?.(live)
+    let handle: SessionHandleLike
+    try { handle = await persistence.open(id, 'read') } catch (error) {
+      if (error instanceof Error && error.name === 'SessionPersistenceNotFoundError') return undefined
+      throw error
+    }
+    try {
+      const { events } = await handle.read(0)
+      const headerObj = buildCanonicalHeader(handle.header)
+      const lines = [headerObj, ...events].map(item => JSON.stringify(redactStructuredValue(item, maskFn)))
+      return { header: handle.header, eventCount: events.length, content: `${lines.join('\n')}\n` }
+    } finally {
+      await handle.close()
+    }
+  }
+
+  let root: Awaited<ReturnType<typeof readOne>>
+  try {
+    root = await readOne(sessionId)
+  } catch (error) {
+    omitted.push(`session/${sessionId}: failed to read (${maskFn(error instanceof Error ? error.message : String(error))})`)
+    return []
+  }
+  if (!root) {
+    omitted.push(`session:${sessionId} (not found)`)
+    return []
+  }
+
+  const subagents: Array<{ sessionId: string; eventCount: number }> = []
+  const entries: RawSessionEntry[] = [
+    { path: 'session/session.v4.jsonl', content: root.content, lines: root.eventCount + 1, isJsonl: true },
+  ]
+
+  if (typeof query?.traceSession === 'function') {
+    const seen = new Set<string>([sessionId])
+    const walk = async (nodes: readonly SessionLineageNodeLike[]): Promise<void> => {
+      for (const node of nodes) {
+        const childId = node?.session?.header?.id
+        if (typeof childId !== 'string' || !childId || seen.has(childId)) continue
+        seen.add(childId)
+        try {
+          const child = await readOne(childId)
+          if (!child) {
+            omitted.push(`session/subagents/${childId}: not found`)
+          } else {
+            subagents.push({ sessionId: childId, eventCount: child.eventCount })
+            entries.push({
+              path: `session/subagents/${safeSegment(childId)}/session.v4.jsonl`,
+              content: child.content,
+              lines: child.eventCount + 1,
+              isJsonl: true,
+            })
+          }
+        } catch (error) {
+          omitted.push(`session/subagents/${childId}: failed to read (${maskFn(error instanceof Error ? error.message : String(error))})`)
+        }
+        if (Array.isArray(node.descendants)) await walk(node.descendants)
+      }
+    }
+    try {
+      const trace = await query.traceSession(sessionId)
+      if (Array.isArray(trace?.descendants)) await walk(trace.descendants)
+    } catch (error) {
+      omitted.push(`session/subagents: lineage lookup failed (${maskFn(error instanceof Error ? error.message : String(error))})`)
+    }
+  }
+
+  const meta = redactStructuredValue({
+    sessionId: root.header.id,
+    ...(root.header.version !== undefined ? { version: root.header.version } : {}),
+    ...(root.header.createdAt !== undefined ? { createdAt: root.header.createdAt } : {}),
+    ...(typeof root.header.cwd === 'string' ? { cwd: maskFn(root.header.cwd) } : {}),
+    eventCount: root.eventCount,
+    subagentCount: subagents.length,
+    subagents,
+    binaryMediaExcluded: true,
+  }, maskFn) as Record<string, unknown>
+  const metaJson = `${JSON.stringify(meta, null, 2)}\n`
+  entries.unshift({ path: 'session/session-meta.json', content: metaJson, lines: metaJson.split('\n').length, isJsonl: false })
+  return entries
+}
+
+async function readSingleSessionFile(dir: string, maskFn: (s: string) => string): Promise<{ header: Record<string, unknown>; jsonl: string; lines: number } | undefined> {
+  if (!await ownedDirectory(dir, 'session')) return undefined
+  for (const filename of ['session.v4.jsonl', 'session.v4.jsonl.zstd']) {
+    const filePath = join(dir, filename)
+    const read = await readRegularFileSafe(filePath, MAX_DIAGNOSTIC_BUNDLE_BYTES)
+    if (!read) continue
+    let text: string
+    try { text = filename.endsWith('.zstd') ? (await decompressZstd(read.bytes)).toString('utf8') : read.bytes.toString('utf8') }
+    catch { continue }
+    const firstLine = text.split(/\r?\n/u, 1)[0]?.trim()
+    if (!firstLine) continue
+    try {
+      const header = JSON.parse(firstLine) as Record<string, unknown>
+      const jsonl = redactSessionJsonl(text, maskFn)
+      const lineCount = jsonl ? jsonl.split('\n').filter(Boolean).length : 0
+      return { header, jsonl, lines: lineCount }
+    } catch { /* skip malformed header */ }
+  }
+  return undefined
+}
+
+/** Single-session disk fallback targeting only the requested `sessionId`; never scans other sessions. */
+async function readSessionFromDisk(homeDir: string, sessionId: string, maskFn: (s: string) => string): Promise<RawSessionEntry[] | undefined> {
   if (!sessionId || sessionId.length > 200 || /[\\/\0]/u.test(sessionId) || sessionId.includes('..')) return undefined
   const sessionsRoot = join(homeDir, 'sessions')
   if (!await ownedDirectory(sessionsRoot, 'sessions')) return undefined
@@ -253,70 +472,166 @@ async function readSessionFromDisk(homeDir: string, sessionId: string, maskFn: (
   } catch { return undefined }
 
   for (const dir of candidates) {
-    if (!await ownedDirectory(dir, 'session')) continue
-    for (const filename of ['session.v4.jsonl', 'session.v4.jsonl.zstd']) {
-      const filePath = join(dir, filename)
-      const read = await readRegularFileSafe(filePath, MAX_DIAGNOSTIC_BUNDLE_BYTES)
-      if (!read) continue
-      let text: string
-      try { text = filename.endsWith('.zstd') ? (await decompressZstd(read.bytes)).toString('utf8') : read.bytes.toString('utf8') }
-      catch { continue }
-      const firstLine = text.split(/\r?\n/u, 1)[0]?.trim()
-      if (!firstLine) continue
+    const root = await readSingleSessionFile(dir, maskFn)
+    if (!root || root.header.id !== sessionId) continue
+
+    const entries: RawSessionEntry[] = [
+      { path: 'session/session.v4.jsonl', content: root.jsonl, lines: root.lines, isJsonl: true },
+    ]
+    const subagents: Array<{ sessionId: string; eventCount: number }> = []
+    const subagentsDir = join(dir, 'subagents')
+    if (await ownedDirectory(subagentsDir, 'subagents').catch(() => false)) {
       try {
-        const header = JSON.parse(firstLine) as Record<string, unknown>
-        if (header.id !== sessionId) continue
-        return {
-          meta: {
-            sessionId,
-            ...(typeof header.title === 'string' ? { title: maskFn(header.title) } : {}),
-            ...(typeof header.cwd === 'string' ? { cwd: maskFn(header.cwd) } : {}),
-            ...(typeof header.createdAt === 'number' ? { createdAt: header.createdAt } : {}),
-            subagentCount: 0,
-          },
-          jsonl: redactSessionJsonl(text, maskFn),
+        for (const sub of await readdir(subagentsDir, { withFileTypes: true })) {
+          if (sub.isSymbolicLink() || !sub.isDirectory()) continue
+          const child = await readSingleSessionFile(join(subagentsDir, sub.name), maskFn)
+          if (!child) continue
+          const childId = typeof child.header.id === 'string' && child.header.id ? child.header.id : sub.name
+          subagents.push({ sessionId: childId, eventCount: Math.max(0, child.lines - 1) })
+          entries.push({
+            path: `session/subagents/${safeSegment(childId)}/session.v4.jsonl`,
+            content: child.jsonl,
+            lines: child.lines,
+            isJsonl: true,
+          })
         }
-      } catch { /* skip malformed header */ }
+      } catch { /* optional subagents directory */ }
     }
+
+    const meta = redactStructuredValue({
+      sessionId,
+      ...(typeof root.header.title === 'string' ? { title: maskFn(root.header.title) } : {}),
+      ...(typeof root.header.cwd === 'string' ? { cwd: maskFn(root.header.cwd) } : {}),
+      ...(typeof root.header.createdAt === 'number' ? { createdAt: root.header.createdAt } : {}),
+      eventCount: Math.max(0, root.lines - 1),
+      subagentCount: subagents.length,
+      ...(subagents.length > 0 ? { subagents } : {}),
+      binaryMediaExcluded: true,
+    }, maskFn) as Record<string, unknown>
+    const metaJson = `${JSON.stringify(meta, null, 2)}\n`
+    entries.unshift({ path: 'session/session-meta.json', content: metaJson, lines: metaJson.split('\n').length, isJsonl: false })
+    return entries
   }
   return undefined
 }
 
-function buildEnvironment(options: CollectDiagnosticsBundleOptions, maskFn: (s: string) => string): { environment: Record<string, unknown>; summary: DiagnosticsManifestEnvironment } {
+function trimSessionJsonlToBytes(content: string, maxBytes: number): { content: string; lines: number; truncated: boolean } {
+  const all = content.split('\n').filter(Boolean)
+  if (all.length <= 1) return { content, lines: all.length, truncated: false }
+  const header = all[0]!
+  let used = Buffer.byteLength(header, 'utf8') + 1
+  const tail: string[] = []
+  for (let i = all.length - 1; i >= 1; i--) {
+    const line = all[i]!
+    const size = Buffer.byteLength(line, 'utf8') + 1
+    if (used + size > maxBytes) break
+    used += size
+    tail.push(line)
+  }
+  const retained = [header, ...tail.reverse()]
+  return { content: `${retained.join('\n')}\n`, lines: retained.length, truncated: retained.length < all.length }
+}
+
+async function buildEnvironment(
+  options: CollectDiagnosticsBundleOptions,
+  desktopRuntime: DesktopRuntimeInfo | undefined,
+  maskFn: (s: string) => string,
+  omitted: string[],
+): Promise<{ environment: Record<string, unknown>; summary: DiagnosticsManifestEnvironment }> {
   const env = process.env
   const proxy = (keys: readonly string[]) => (keys.some(k => Boolean(env[k]?.trim())) ? 'configured' : 'none')
-  const appVersion = options.appVersion ?? env.TPCOWORK_APP_VERSION ?? env.DSH_APP_VERSION ?? 'unknown'
+  const appName = options.appName || env.DSH_APP_NAME?.trim() || desktopRuntime?.appName || 'TP Cowork'
+  const appVersion = options.appVersion || env.TPCOWORK_APP_VERSION?.trim() || env.DSH_APP_VERSION?.trim() || desktopRuntime?.appVersion || 'unknown'
+  const dshVersion = env.DSH_CLIENT_VERSION?.trim() || undefined
   const osRelease = release()
   const httpProxy = proxy(['HTTP_PROXY', 'http_proxy'])
   const httpsProxy = proxy(['HTTPS_PROXY', 'https_proxy'])
+
+  const defaultModelSvc = options.ctx?.get?.('agentDefaultModel') as DefaultModelServiceLike | undefined
+  const selection = defaultModelSvc?.currentSelection?.()
+  const loaderSvc = options.ctx?.get?.('loader') as LoaderServiceLike | undefined
+  const loadedPlugins: string[] = []
+  const failedPlugins: string[] = []
+  if (typeof loaderSvc?.entries === 'function') {
+    for (const entry of loaderSvc.entries()) {
+      const label = `${entry.options.id} (${entry.options.name})`
+      try {
+        if (!entry.disabled) {
+          if (entry.fiber?.state === FIBER_STATE_ACTIVE) loadedPlugins.push(label)
+          else failedPlugins.push(label)
+        }
+      } catch { failedPlugins.push(label) }
+    }
+  }
+
   const environment: Record<string, unknown> = {
-    app: { name: options.appName ?? env.DSH_APP_NAME ?? 'TP Cowork', version: appVersion },
+    app: { name: appName, version: appVersion, ...(dshVersion ? { dshVersion } : {}) },
     os: { platform: process.platform, release: osRelease, arch: process.arch, cpu: cpus()[0]?.model ?? 'unknown', totalMemoryMB: Math.round(totalmem() / 1048576), freeMemoryMB: Math.round(freemem() / 1048576) },
-    runtime: { node: process.version, electron: env.DSH_ELECTRON_VERSION ?? process.versions.electron ?? 'unknown', chrome: env.DSH_CHROME_VERSION ?? process.versions.chrome ?? 'unknown', pid: process.pid },
+    runtime: {
+      node: process.version,
+      electron: env.DSH_ELECTRON_VERSION?.trim() || desktopRuntime?.electron || process.versions.electron || 'unknown',
+      chrome: env.DSH_CHROME_VERSION?.trim() || desktopRuntime?.chrome || process.versions.chrome || 'unknown',
+      locale: desktopRuntime?.locale || Intl.DateTimeFormat().resolvedOptions().locale,
+      pid: process.pid,
+    },
     network: { httpProxy, httpsProxy, noProxy: env.NO_PROXY ?? env.no_proxy ?? '', extraCaCerts: proxy(['NODE_EXTRA_CA_CERTS']) },
-    model: {}, mcp: { servers: [] }, tpcowork: {},
+    model: {
+      ...(selection?.provider ? { provider: selection.provider } : {}),
+      ...(selection?.model ? { defaultModel: selection.model, activeModel: selection.model } : {}),
+      fallbackActive: false,
+    },
+    mcp: { servers: [] },
+    ...(loadedPlugins.length > 0 || failedPlugins.length > 0 ? { plugins: { loaded: loadedPlugins.sort(), failed: failedPlugins.sort() } } : {}),
+    tpcowork: {},
   }
   if (options.systemInfo) {
     environment.systemInfo = Object.fromEntries(Object.entries(options.systemInfo).map(([k, v]) => [k, maskFn(v.replace(/[\r\n]+/gu, ' '))]))
   }
+
+  const contributorEntries: Array<[string, Record<string, unknown>]> = []
+  for (const [id, fn] of options.environmentContributorFns ?? []) {
+    try {
+      const value = await Promise.resolve(fn())
+      if (value && typeof value === 'object' && !Array.isArray(value)) contributorEntries.push([id, value])
+    } catch (error) {
+      omitted.push(`environment contributor "${id}": ${maskFn(error instanceof Error ? error.message : String(error))}`)
+    }
+  }
   for (const [id, data] of options.environmentContributors ?? []) {
+    contributorEntries.push([id, data])
+  }
+
+  for (const [id, data] of contributorEntries) {
     const redacted = redactStructuredValue(data, maskFn) as Record<string, unknown>
     if (id === 'tpcowork') {
       environment.tpcowork = redacted
       if (redacted.model && typeof redacted.model === 'object') environment.model = redacted.model
       if (redacted.mcp && typeof redacted.mcp === 'object') environment.mcp = redacted.mcp
-    } else environment[id] = redacted
+    } else {
+      environment[id] = redacted
+    }
   }
+
   const tp = (environment.tpcowork ?? {}) as Record<string, unknown>
+  const tpHub = (environment.tpcoworkHub ?? {}) as Record<string, unknown>
   const mdl = (environment.model ?? {}) as Record<string, unknown>
-  const model = (typeof mdl.activeModel === 'string' && mdl.activeModel) || (typeof mdl.defaultModel === 'string' && mdl.defaultModel) || undefined
+  const model = (typeof mdl.activeModel === 'string' && mdl.activeModel)
+    || (typeof mdl.defaultModel === 'string' && mdl.defaultModel)
+    || undefined
+  const hubEnv = (typeof tp.hubEnv === 'string' && tp.hubEnv)
+    || (typeof tpHub.hubEnv === 'string' && tpHub.hubEnv)
+    || undefined
   return {
     environment,
     summary: {
-      appVersion, platform: process.platform, arch: process.arch, osRelease,
-      ...(typeof tp.hubEnv === 'string' ? { hubEnv: tp.hubEnv } : {}),
+      appVersion,
+      ...(dshVersion ? { dshVersion } : {}),
+      platform: process.platform,
+      arch: process.arch,
+      osRelease,
+      ...(hubEnv ? { hubEnv } : {}),
       ...(model ? { model } : {}),
-      fallbackActive: Boolean(mdl.fallbackActive || tp.fallbackRevision),
+      fallbackActive: Boolean(mdl.fallbackActive || tp.fallbackRevision || tpHub.fallbackRevision),
       proxyConfigured: httpProxy === 'configured' || httpsProxy === 'configured',
     },
   }
@@ -345,7 +660,7 @@ function buildTopErrors(records: readonly ParsedLogLine[]): DiagnosticsTopError[
     }
   }
   return [...buckets.values()]
-    .sort((a, b) => (a.item.level !== b.item.level ? (a.item.level === 'error' ? -1 : 1) : b.item.count - a.item.count || b.tsMs - a.tsMs))
+    .sort((a, b) => (b.item.count - a.item.count) || (b.tsMs - a.tsMs) || (a.item.level === b.item.level ? 0 : (a.item.level === 'error' ? -1 : 1)))
     .slice(0, 20)
     .map(entry => entry.item)
 }
@@ -384,7 +699,7 @@ async function compressLogStreams(kept: readonly ParsedLogLine[], droppedByStrea
   return { compressed, fileEntries, rawTotal, compressedTotal }
 }
 
-async function buildBundleZip(options: CollectDiagnosticsBundleOptions): Promise<{ zip: Buffer; manifest: DiagnosticsManifest }> {
+async function prepareBundleEntries(options: CollectDiagnosticsBundleOptions): Promise<PreparedBundle> {
   const now = options.now ?? Date.now()
   const modified = new Date(now)
   const windowHours = options.windowHours ?? 24
@@ -393,13 +708,25 @@ async function buildBundleZip(options: CollectDiagnosticsBundleOptions): Promise
   const maxCompressedBytes = Math.min(requestedCap, MAX_DIAGNOSTIC_BUNDLE_BYTES)
   const maskFn = options.maskFn ?? maskSecrets
   const cutoffMs = windowHours > 0 ? now - windowHours * 3600_000 : -1
-  const mainDir = options.mainLogsDir ?? process.env.DSH_DESKTOP_LOGS_DIR
-  const hostDir = options.hostLogsDir ?? defaultHostLogsDir()
+  const homeDir = options.dshHomeDir ?? dshHome()
+  const desktopRuntime = await readDesktopRuntimeInfo(homeDir)
+  const mainDir = options.mainLogsDir ?? desktopRuntime?.logsDir ?? process.env.DSH_DESKTOP_LOGS_DIR
+  const hostDir = options.hostLogsDir ?? (options.dshHomeDir ? join(options.dshHomeDir, 'logs', 'host') : defaultHostLogsDir())
 
   const seenDedup = new Set<string>()
   const allLines: ParsedLogLine[] = []
   const omitted: string[] = []
+  const extraFiles: Array<{ path: string; data: Buffer; lines: number; truncated: boolean; modified: Date }> = []
   let totalReadRaw = 0
+
+  const addParsedLines = (lines: readonly ParsedLogLine[]): void => {
+    for (const line of lines) {
+      if (!seenDedup.has(line.dedupKey)) {
+        seenDedup.add(line.dedupKey)
+        allLines.push(line)
+      }
+    }
+  }
 
   const ingestLogDir = async (directory: string | undefined, what: string, defaultProcess: DiagnosticProcess) => {
     if (!await ownedDirectory(directory, what)) return
@@ -410,22 +737,58 @@ async function buildBundleZip(options: CollectDiagnosticsBundleOptions): Promise
       if (!read || read.bytes.byteLength === 0) continue
       totalReadRaw += read.bytes.byteLength
       const proc = inferProcess(file.name, defaultProcess)
-      for (const line of parseLogContent(read.bytes.toString('utf8'), `logs/${proc}.jsonl`, proc, read.mtimeMs, cutoffMs, read.truncated, maskFn)) {
-        if (!seenDedup.has(line.dedupKey)) { seenDedup.add(line.dedupKey); allLines.push(line) }
-      }
+      addParsedLines(parseLogContent(read.bytes.toString('utf8'), `logs/${proc}.jsonl`, proc, read.mtimeMs, cutoffMs, read.truncated, maskFn))
     }
   }
 
   if (windowHours > 0) {
     await ingestLogDir(mainDir, 'log', 'main')
     await ingestLogDir(hostDir, 'Host log', 'host')
+    for (const [id, source] of options.logSources ?? []) {
+      const archiveDir = source.archiveDir.replaceAll(/^\/+|\/+$/gu, '') || 'extra'
+      const intoLogs = source.process !== undefined && archiveDir === 'logs'
+      let targets: Array<{ path: string; name: string }> = []
+      if (source.file) {
+        targets = [{ path: source.file, name: basename(source.file) }]
+      } else if (source.dir && await ownedDirectory(source.dir, `log source ${id}`).catch(() => false)) {
+        const pattern = source.pattern ?? (intoLogs ? /\.(?:jsonl|log|txt)(?:\.\d+)?$/u : /.+/u)
+        targets = (await regularFiles(source.dir, name => pattern.test(name), ''))
+          .sort(newestFirst)
+          .slice(0, source.maxFiles ?? (intoLogs ? 20 : 10))
+          .map(candidate => ({ path: candidate.path, name: candidate.name }))
+      }
+      for (const target of targets) {
+        const limit = intoLogs
+          ? Math.min(MAX_SINGLE_READ_BYTES, Math.max(0, MAX_TOTAL_RAW_LOG_BYTES - totalReadRaw))
+          : MAX_EXTRA_LOG_BYTES
+        if (limit <= 0) continue
+        const read = await readRegularFileSafe(target.path, limit)
+        if (!read) continue
+        if (cutoffMs > 0 && read.mtimeMs < cutoffMs - 60_000) continue
+        if (intoLogs) {
+          totalReadRaw += read.bytes.byteLength
+          const proc = source.process!
+          addParsedLines(parseLogContent(read.bytes.toString('utf8'), `logs/${proc}.jsonl`, proc, read.mtimeMs, cutoffMs, read.truncated, maskFn, id))
+        } else {
+          const redacted = maskFn(read.bytes.toString('utf8'))
+          const data = Buffer.from(redacted, 'utf8')
+          extraFiles.push({
+            path: `${archiveDir}/${target.name}`,
+            data,
+            lines: redacted ? redacted.split('\n').length : 0,
+            truncated: read.truncated,
+            modified: new Date(read.mtimeMs),
+          })
+        }
+      }
+    }
   }
 
   const fixedEntries: CompressedZipEntry[] = []
   const fixedFiles: DiagnosticsFileEntry[] = []
   let fixedZipBytes = ZIP_EOCD_BYTES
 
-  const { environment, summary: envSummary } = buildEnvironment(options, maskFn)
+  const { environment, summary: envSummary } = await buildEnvironment(options, desktopRuntime, maskFn, omitted)
   const envBuf = Buffer.from(`${JSON.stringify(environment, null, 2)}\n`, 'utf8')
   const envZip = await compressZipEntry({ name: 'environment.json', data: envBuf, modified })
   fixedEntries.push(envZip)
@@ -433,8 +796,19 @@ async function buildBundleZip(options: CollectDiagnosticsBundleOptions): Promise
   fixedZipBytes += envZip.zipBytes
 
   let crashCount = 0
-  if ((options.includeCrashes ?? true) && await ownedDirectory(mainDir, 'log')) {
-    for (const candidate of (await regularFiles(mainDir!, name => CRASH_REPORT.test(name), 'crashes/')).sort(newestFirst).slice(0, MAX_CRASH_FILES)) {
+  if (options.includeCrashes ?? true) {
+    const crashCandidates: Candidate[] = []
+    if (await ownedDirectory(mainDir, 'log')) {
+      crashCandidates.push(...await regularFiles(mainDir!, name => CRASH_REPORT.test(name), 'crashes/'))
+    }
+    const parentLogs = dirname(hostDir)
+    if (parentLogs !== mainDir && await ownedDirectory(parentLogs, 'Host log parent').catch(() => false)) {
+      crashCandidates.push(...await regularFiles(parentLogs, name => /^startup-[\w.-]+\.log$/u.test(name), 'crashes/'))
+    }
+    const seenCrash = new Set<string>()
+    for (const candidate of crashCandidates.sort(newestFirst)) {
+      if (crashCount >= MAX_CRASH_FILES || seenCrash.has(candidate.name)) continue
+      seenCrash.add(candidate.name)
       const read = await readRegularFileSafe(candidate.path, MAX_CRASH_FILE_BYTES)
       if (!read) continue
       const redacted = maskFn(read.bytes.toString('utf8'))
@@ -448,30 +822,65 @@ async function buildBundleZip(options: CollectDiagnosticsBundleOptions): Promise
     }
   }
 
+  for (const extra of extraFiles) {
+    const compressed = await compressZipEntry({ name: extra.path, data: extra.data, modified: extra.modified })
+    if (fixedZipBytes + compressed.zipBytes > Math.floor(maxCompressedBytes * 0.75)) { omitted.push(extra.path); continue }
+    fixedEntries.push(compressed)
+    fixedFiles.push({ path: extra.path, bytes: extra.data.byteLength, lines: extra.lines, truncated: extra.truncated })
+    fixedZipBytes += compressed.zipBytes
+  }
+
   let hasSession = false
   let sessionTruncated = false
   if (options.includeSession && options.sessionId) {
-    const sessionData = await readSessionFromDisk(options.dshHomeDir ?? dshHome(), options.sessionId, maskFn).catch(() => undefined)
-    if (!sessionData) {
+    const persistenceEntries = options.ctx
+      ? await readSessionViaPersistence(options.ctx, options.sessionId, maskFn, omitted)
+      : undefined
+    const rawEntries = persistenceEntries !== undefined
+      ? persistenceEntries
+      : await readSessionFromDisk(homeDir, options.sessionId, maskFn).catch(() => undefined)
+    if (rawEntries === undefined) {
       omitted.push(`session:${options.sessionId} (not found)`)
-    } else {
-      const metaBuf = Buffer.from(`${JSON.stringify(redactStructuredValue(sessionData.meta, maskFn), null, 2)}\n`, 'utf8')
-      const sessionBuf = Buffer.from(sessionData.jsonl, 'utf8')
-      const [metaZip, sessionZip] = await Promise.all([
-        compressZipEntry({ name: 'session/session-meta.json', data: metaBuf, modified }),
-        compressZipEntry({ name: 'session/session.v4.jsonl', data: sessionBuf, modified }),
-      ])
-      if (metaZip.zipBytes + sessionZip.zipBytes <= Math.max(0, Math.floor((maxCompressedBytes - fixedZipBytes) * 0.6))) {
+    } else if (rawEntries.length > 0) {
+      let remainingSessionBudget = Math.max(0, Math.floor((maxCompressedBytes - fixedZipBytes) * 0.55))
+      const acceptedEntries: CompressedZipEntry[] = []
+      const acceptedFiles: DiagnosticsFileEntry[] = []
+      let sessionZipUsed = 0
+      for (const raw of rawEntries) {
+        let content = raw.content
+        let lines = raw.lines
+        let truncated = false
+        let data = Buffer.from(content, 'utf8')
+        let compressed = await compressZipEntry({ name: raw.path, data, modified })
+        if (compressed.zipBytes > remainingSessionBudget && raw.isJsonl && remainingSessionBudget > 512) {
+          const ratio = data.byteLength > 0 ? compressed.zipBytes / data.byteLength : 1
+          const targetRawBytes = Math.max(256, Math.floor((remainingSessionBudget / Math.max(ratio, 0.1)) * 0.85))
+          const trimmed = trimSessionJsonlToBytes(content, targetRawBytes)
+          content = trimmed.content
+          lines = trimmed.lines
+          truncated = trimmed.truncated
+          data = Buffer.from(content, 'utf8')
+          compressed = await compressZipEntry({ name: raw.path, data, modified })
+        }
+        if (compressed.zipBytes <= remainingSessionBudget) {
+          acceptedEntries.push(compressed)
+          acceptedFiles.push({ path: raw.path, bytes: data.byteLength, lines, truncated })
+          remainingSessionBudget -= compressed.zipBytes
+          sessionZipUsed += compressed.zipBytes
+          if (truncated) {
+            sessionTruncated = true
+            omitted.push(`${raw.path}: trimmed oldest events to fit budget`)
+          }
+        } else {
+          sessionTruncated = true
+          omitted.push(`${raw.path} (exceeded budget)`)
+        }
+      }
+      if (acceptedEntries.length > 0) {
         hasSession = true
-        fixedEntries.push(metaZip, sessionZip)
-        fixedFiles.push(
-          { path: 'session/session-meta.json', bytes: metaBuf.byteLength, lines: metaBuf.toString('utf8').split('\n').length, truncated: false },
-          { path: 'session/session.v4.jsonl', bytes: sessionBuf.byteLength, lines: sessionData.jsonl ? sessionData.jsonl.split('\n').filter(Boolean).length : 0, truncated: false },
-        )
-        fixedZipBytes += metaZip.zipBytes + sessionZip.zipBytes
-      } else {
-        sessionTruncated = true
-        omitted.push('session/* (exceeded budget)')
+        fixedEntries.push(...acceptedEntries)
+        fixedFiles.push(...acceptedFiles)
+        fixedZipBytes += sessionZipUsed
       }
     }
   }
@@ -511,54 +920,97 @@ async function buildBundleZip(options: CollectDiagnosticsBundleOptions): Promise
       omitted: [...omitted, ...(dropped.length > 0 ? [`logs: trimmed ${String(dropped.length)} oldest lines`] : [])],
     }
     const manifestZip = await compressZipEntry({ name: 'manifest.json', data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'), modified })
-    return { zip: packCompressedZip([manifestZip, ...fixedEntries, ...logResult.compressed]), manifest, logResult, manifestZipBytes: manifestZip.zipBytes }
+    const entries: CompressedZipEntry[] = [manifestZip, ...fixedEntries, ...logResult.compressed]
+    return { entries, manifest, logResult, manifestZipBytes: manifestZip.zipBytes, sizeBytes: measureCompressedZipBytes(entries) }
   }
 
-  const first = await finalize(allLines, [])
-  if (first.zip.byteLength <= maxCompressedBytes) return { zip: first.zip, manifest: first.manifest }
+  // Pre-bound raw bytes to avoid compressing massive logs before single-pass compression.
+  const preAvailable = Math.max(0, maxCompressedBytes - fixedZipBytes - 4096)
+  const initialSelection = selectNewestByRawBytes(allLines, Math.min(MAX_TOTAL_RAW_LOG_BYTES, Math.max(preAvailable * 8, 64 * 1024)))
+  const first = await finalize(initialSelection.kept, initialSelection.dropped)
+  if (first.sizeBytes <= maxCompressedBytes) {
+    return { entries: first.entries, manifest: first.manifest, sizeBytes: first.sizeBytes }
+  }
 
   const available = maxCompressedBytes - fixedZipBytes - first.manifestZipBytes - 256
   if (available <= 0 || allLines.length === 0) {
     const empty = await finalize([], allLines)
-    if (empty.zip.byteLength <= maxCompressedBytes) return { zip: empty.zip, manifest: empty.manifest }
+    if (empty.sizeBytes <= maxCompressedBytes) return { entries: empty.entries, manifest: empty.manifest, sizeBytes: empty.sizeBytes }
     throw new Error(`tpcowork-diagnostics: diagnostic bundle exceeds ${String(maxCompressedBytes)} byte limit`)
   }
   const ratio = first.logResult.rawTotal > 0 ? first.logResult.compressedTotal / first.logResult.rawTotal : 1
   const trimmed = selectNewestByRawBytes(allLines, Math.max(0, Math.floor((available / Math.max(ratio, 0.05)) * 0.85)))
   const second = await finalize(trimmed.kept, trimmed.dropped)
-  if (second.zip.byteLength <= maxCompressedBytes) return { zip: second.zip, manifest: second.manifest }
+  if (second.sizeBytes <= maxCompressedBytes) {
+    return { entries: second.entries, manifest: second.manifest, sizeBytes: second.sizeBytes }
+  }
 
   const strict = selectNewestByRawBytes(allLines, Math.max(0, maxCompressedBytes - fixedZipBytes - second.manifestZipBytes - 512))
   const final = await finalize(strict.kept, strict.dropped)
-  if (final.zip.byteLength > maxCompressedBytes) throw new Error(`tpcowork-diagnostics: diagnostic bundle exceeds ${String(maxCompressedBytes)} byte limit`)
-  return { zip: final.zip, manifest: final.manifest }
+  if (final.sizeBytes > maxCompressedBytes) throw new Error(`tpcowork-diagnostics: diagnostic bundle exceeds ${String(maxCompressedBytes)} byte limit`)
+  return { entries: final.entries, manifest: final.manifest, sizeBytes: final.sizeBytes }
 }
 
-const inFlight = new Map<string, Promise<{ zip: Buffer; manifest: DiagnosticsManifest }>>()
+const inFlight = new Map<string, Promise<PreparedBundle>>()
 let queue: Promise<unknown> = Promise.resolve()
 
-async function buildBundleSingleFlight(options: CollectDiagnosticsBundleOptions): Promise<{ zip: Buffer; manifest: DiagnosticsManifest }> {
-  const key = JSON.stringify([options.windowHours ?? 24, options.maxCompressedBytes ?? MAX_DIAGNOSTIC_BUNDLE_BYTES, Boolean(options.includeSession), options.sessionId ?? '', options.includeCrashes ?? true, options.mainLogsDir ?? '', options.hostLogsDir ?? '', options.dshHomeDir ?? '', options.crashDumpsDir ?? '', options.now ?? 0])
+async function prepareBundleSingleFlight(options: CollectDiagnosticsBundleOptions): Promise<PreparedBundle> {
+  const key = JSON.stringify([
+    options.windowHours ?? 24,
+    options.maxCompressedBytes ?? MAX_DIAGNOSTIC_BUNDLE_BYTES,
+    Boolean(options.includeSession),
+    options.sessionId ?? '',
+    options.includeCrashes ?? true,
+    options.mainLogsDir ?? '',
+    options.hostLogsDir ?? '',
+    options.dshHomeDir ?? '',
+    options.crashDumpsDir ?? '',
+    options.now ?? 0,
+  ])
   const existing = inFlight.get(key)
   if (existing) return existing
-  const task = queue.then(() => buildBundleZip(options), () => buildBundleZip(options))
+  const task = queue.then(() => prepareBundleEntries(options), () => prepareBundleEntries(options))
   queue = task.catch(() => undefined)
   inFlight.set(key, task)
   try { return await task } finally { if (inFlight.get(key) === task) inFlight.delete(key) }
 }
 
-/** Collect a v2 diagnostic ZIP bundle into a temp directory with atomic 0600 write; caller owns `dispose()`. */
+/** Collect a v2 diagnostic ZIP bundle into a temp directory with streaming atomic `0o600` write; caller owns `dispose()`. */
 export async function collectDiagnosticsBundle(options: CollectDiagnosticsBundleOptions = {}): Promise<CollectedDiagnosticsBundle> {
-  const { zip, manifest } = await buildBundleSingleFlight(options)
+  const prepared = await prepareBundleSingleFlight(options)
   const dir = await mkdtemp(join(tmpdir(), 'tpcowork-diag-bundle-'))
   const zipPath = join(dir, `diagnostics-${String(Date.now())}-${randomUUID()}.zip`)
-  const tmpPath = `${zipPath}.tmp`
-  try { await writeFile(tmpPath, zip, { mode: 0o600 }); await rename(tmpPath, zipPath) }
-  catch (cause) { await rm(dir, { recursive: true, force: true }).catch(() => undefined); throw cause }
-  return {
-    zipPath, sizeBytes: zip.byteLength, sha256: createHash('sha256').update(zip).digest('hex'), manifest,
-    dispose: async () => { await rm(dir, { recursive: true, force: true }).catch(() => undefined) },
+  try {
+    const written = await writeCompressedZipAtomic(zipPath, prepared.entries)
+    return {
+      zipPath,
+      sizeBytes: written.sizeBytes,
+      sha256: written.sha256,
+      manifest: prepared.manifest,
+      dispose: async () => { await rm(dir, { recursive: true, force: true }).catch(() => undefined) },
+    }
+  } catch (cause) {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    throw cause
   }
+}
+
+/** Stream one single-tier 10 MiB v2 diagnostic ZIP atomically (`0o600`) to a user-selected `targetPath`. */
+export async function exportDiagnosticsArchiveToPath(
+  targetPath: string,
+  options: CollectDiagnosticsBundleOptions = {},
+): Promise<{ path: string; sizeBytes: number; sha256: string; manifest: DiagnosticsManifest }> {
+  const parent = dirname(targetPath)
+  await mkdir(parent, { recursive: true })
+  if (!await ownedDirectory(parent, 'diagnostics export')) {
+    throw new Error('tpcowork-diagnostics: export directory is unavailable')
+  }
+  const prepared = await prepareBundleSingleFlight({
+    ...options,
+    maxCompressedBytes: Math.min(options.maxCompressedBytes ?? MAX_DIAGNOSTIC_BUNDLE_BYTES, MAX_DIAGNOSTIC_BUNDLE_BYTES),
+  })
+  const written = await writeCompressedZipAtomic(targetPath, prepared.entries)
+  return { path: targetPath, sizeBytes: written.sizeBytes, sha256: written.sha256, manifest: prepared.manifest }
 }
 
 /** Write one local diagnostics ZIP (schemaVersion: 2, 10 MiB cap) and keep only the newest three archives. */
@@ -568,23 +1020,21 @@ export async function createDiagnosticsArchive(options: DiagnosticArchiveOptions
   await mkdir(options.outDir, { recursive: true })
   if (!await ownedDirectory(options.outDir, 'diagnostics')) throw new Error('tpcowork-diagnostics: diagnostics directory is unavailable')
 
-  const { zip } = await buildBundleSingleFlight({
+  const outPath = join(options.outDir, `diagnostics-${String(Date.now())}-${randomUUID()}.zip`)
+  await exportDiagnosticsArchiveToPath(outPath, {
+    ...(options.ctx !== undefined ? { ctx: options.ctx } : {}),
     ...(options.mainLogsDir !== undefined ? { mainLogsDir: options.mainLogsDir } : {}),
     ...(options.hostLogsDir !== undefined ? { hostLogsDir: options.hostLogsDir } : {}),
     ...(options.dshHomeDir !== undefined ? { dshHomeDir: options.dshHomeDir } : {}),
     ...(options.crashDumpsDir !== undefined ? { crashDumpsDir: options.crashDumpsDir } : {}),
-    appName: options.appName, appVersion: options.appVersion,
+    appName: options.appName,
+    appVersion: options.appVersion,
     maxCompressedBytes: Math.min(requested, MAX_DIAGNOSTIC_BUNDLE_BYTES),
     windowHours: options.windowHours ?? 24,
     ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
     ...(options.includeSession !== undefined ? { includeSession: options.includeSession } : {}),
     ...(options.systemInfo !== undefined ? { systemInfo: options.systemInfo } : {}),
   })
-
-  const outPath = join(options.outDir, `diagnostics-${String(Date.now())}-${randomUUID()}.zip`)
-  const temporary = `${outPath}.tmp`
-  try { await writeFile(temporary, zip, { mode: 0o600 }); await rename(temporary, outPath) }
-  catch (cause) { await unlink(temporary).catch(() => undefined); throw cause }
 
   const archives: { path: string; mtimeMs: number }[] = []
   for (const name of await readdir(options.outDir)) {

@@ -114,7 +114,7 @@ it('keeps the gateway adapter owned by the model plugin when a configuration cal
 it('emits structured model-config diagnostics on configure, quotaStatus change, fallbackRevision switch, clear and stream refusal', async () => {
   const { ctx } = await fixture()
   const logs: Array<Record<string, unknown>> = []
-  ctx.provide('diagnostics' as never, {
+  ctx.provide('tpcoworkDiagnostics' as never, {
     log: (entry: Record<string, unknown>) => { logs.push(entry) },
   })
 

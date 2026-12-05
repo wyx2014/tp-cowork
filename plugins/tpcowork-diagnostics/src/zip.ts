@@ -3,6 +3,9 @@
  * thread pool, which keeps Electron's main thread responsive while compressing. Archives stay far below the 4 GiB ZIP32
  * limit because diagnostic bundles are capped at 10 MiB.
  */
+import { createHash, randomUUID } from 'node:crypto'
+import { createWriteStream } from 'node:fs'
+import { chmod, lstat, rename, unlink } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { crc32, deflateRaw } from 'node:zlib'
 
@@ -57,8 +60,7 @@ export async function compressZipEntry(entry: ZipEntry): Promise<CompressedZipEn
   }
 }
 
-/** Pack already-compressed entries into a single ZIP32 buffer without re-compressing. */
-export function packCompressedZip(entries: readonly CompressedZipEntry[]): Buffer {
+function buildZipChunks(entries: readonly CompressedZipEntry[]): Buffer[] {
   const locals: Buffer[] = []
   const centrals: Buffer[] = []
   let offset = 0
@@ -98,7 +100,77 @@ export function packCompressedZip(entries: readonly CompressedZipEntry[]): Buffe
   end.writeUInt16LE(entries.length, 10)
   end.writeUInt32LE(directory.byteLength, 12)
   end.writeUInt32LE(offset, 16)
-  return Buffer.concat([...locals, directory, end])
+  return [...locals, directory, end]
+}
+
+/** Return the exact final ZIP32 byte size of already-compressed entries. */
+export function measureCompressedZipBytes(entries: readonly CompressedZipEntry[]): number {
+  let total = 22
+  for (const entry of entries) total += entry.zipBytes
+  return total
+}
+
+/** Pack already-compressed entries into a single ZIP32 buffer without re-compressing. */
+export function packCompressedZip(entries: readonly CompressedZipEntry[]): Buffer {
+  return Buffer.concat(buildZipChunks(entries))
+}
+
+/** Stream already-compressed ZIP entries atomically to `targetPath` with mode `0o600`, refusing symlinks. */
+export async function writeCompressedZipAtomic(
+  targetPath: string,
+  entries: readonly CompressedZipEntry[],
+): Promise<{ sizeBytes: number; sha256: string }> {
+  try {
+    const existing = await lstat(targetPath)
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new Error('tpcowork-diagnostics: refusing to overwrite linked or non-file archive target')
+    }
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+  }
+  const tmpPath = `${targetPath}.tmp-${String(process.pid)}-${randomUUID()}`
+  const chunks = buildZipChunks(entries)
+  const hash = createHash('sha256')
+  let sizeBytes = 0
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const stream = createWriteStream(tmpPath, { mode: 0o600 })
+      let settled = false
+      const fail = (err: unknown): void => {
+        if (settled) return
+        settled = true
+        stream.destroy()
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+      stream.once('error', fail)
+      stream.once('finish', () => {
+        if (!settled) {
+          settled = true
+          resolve()
+        }
+      })
+      let index = 0
+      const pump = (): void => {
+        while (index < chunks.length) {
+          const chunk = chunks[index++]!
+          sizeBytes += chunk.byteLength
+          hash.update(chunk)
+          if (!stream.write(chunk)) {
+            stream.once('drain', pump)
+            return
+          }
+        }
+        stream.end()
+      }
+      pump()
+    })
+    try { await chmod(tmpPath, 0o600) } catch { /* best-effort on Windows */ }
+    await rename(tmpPath, targetPath)
+    return { sizeBytes, sha256: hash.digest('hex') }
+  } catch (error) {
+    await unlink(tmpPath).catch(() => undefined)
+    throw error
+  }
 }
 
 /** Build one ZIP archive; every entry is deflated unless deflating would make it larger. */

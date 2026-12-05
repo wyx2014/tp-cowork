@@ -1,7 +1,7 @@
 /**
- * Cross-repository diagnostics contract shared with deepseek-harness (v2 slim).
- * Structural types allow external plugins to bind to `ctx.get('diagnostics')`
- * without requiring build-time coupling to a specific harness release.
+ * Self-contained TP Cowork diagnostics contract (v2 slim).
+ * Structural types shared across `tpcowork-diagnostics`, `tpcowork-toolbox`,
+ * `tpcowork-core`, `tpcowork-automation`, and `tpcowork-experts`.
  */
 
 export type DiagnosticLogLevel = 'debug' | 'info' | 'warn' | 'error'
@@ -44,6 +44,20 @@ export interface DiagnosticLogRecord {
   readonly durationMs?: number
   readonly data?: Record<string, unknown>
   readonly error?: DiagnosticErrorInfo
+}
+
+export interface RendererLogEventInput {
+  readonly level: DiagnosticLogLevel
+  readonly module?: string
+  readonly event?: string
+  readonly msg: string
+  readonly sessionId?: string
+  readonly turnId?: string
+  readonly requestId?: string
+  readonly traceId?: string
+  readonly durationMs?: number
+  readonly data?: Record<string, unknown>
+  readonly error?: DiagnosticErrorInfo | unknown
 }
 
 export interface DiagnosticLogSource {
@@ -136,10 +150,15 @@ export interface CollectedDiagnosticsBundle {
 
 export type DiagnosticsEnvironmentContributor = () => Record<string, unknown> | Promise<Record<string, unknown>>
 
-export interface DiagnosticsService {
+/** Self-contained Host diagnostics service registered as `ctx.tpcoworkDiagnostics`. */
+export interface TpcoworkDiagnosticsService {
   log(entry: DiagnosticLogInput): void
   maskSecrets(text: string): string
+  redactValue(val: unknown): unknown
   registerEnvironmentContributor(id: string, contributor: DiagnosticsEnvironmentContributor): () => void
   registerLogSource(id: string, source: DiagnosticLogSource): () => void
   collectBundle(options?: CollectBundleOptions): Promise<CollectedDiagnosticsBundle>
 }
+
+/** Alias retained for callers importing `DiagnosticsService`. */
+export type DiagnosticsService = TpcoworkDiagnosticsService

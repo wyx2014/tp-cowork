@@ -7,7 +7,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { app, shell, type BrowserWindow } from 'electron'
 import { allowedHubUrl } from '../src/host/tpcoworkhub/hub-url.ts'
 import { JsonlLogSink } from '../../tpcowork-diagnostics/src/log-files.ts'
-import { serializeDiagnosticError } from '../../tpcowork-diagnostics/src/logger.ts'
+import { serializeDiagnosticError } from '../../tpcowork-diagnostics/src/runtime-info.ts'
 import { LOG_LIMITS } from '../../tpcowork-diagnostics/src/paths.ts'
 import { maskSecrets, truncateText } from '../../tpcowork-diagnostics/src/mask-secrets.ts'
 
@@ -62,7 +62,7 @@ function createMainAuthLogger(): { log: DesktopAuthLogger; close: () => void } {
     if (sink) return sink
     const dir = resolveLogsDir()
     if (!dir) return undefined
-    try { sink = new JsonlLogSink(dir, 'main', LOG_LIMITS) }
+    try { sink = new JsonlLogSink(dir, 'main', { ...LOG_LIMITS, managedPrefixes: ['main', 'renderer'] }) }
     catch { sink = undefined }
     return sink
   }

@@ -133,7 +133,7 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
     const userJobs = allJobs.filter(job => job.accountId === accountId);
     const selectedJob = userJobs.find(job => job.key === jobKey);
     const nativeAvailable = typeof desktop?.browserAutomation?.request === 'function';
-    const exportAvailable = typeof desktop?.diagnostics?.exportToFile === 'function' || nativeAvailable;
+    const exportAvailable = nativeAvailable;
     const contactKey = accountId ? 'tpcowork.feedback.contact.' + accountId : null;
     const readActiveSession = () => {
       if (!workspace) return null;
@@ -146,15 +146,18 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
     };
     const logRenderer = (level, event, msg, data = undefined, err = undefined, sessionId = undefined) => {
       try {
-        desktop?.diagnostics?.logRendererEvent?.({
-          level,
-          module: 'ui',
-          event,
-          msg,
-          ...(sessionId ? { sessionId } : {}),
-          ...(data ? { data } : {}),
-          ...(err !== undefined ? { error: serializeRendererError(err) } : {}),
-        });
+        void Promise.resolve(desktop?.browserAutomation?.request?.('diagnostics', {
+          action: 'logRendererEvent',
+          entry: {
+            level,
+            module: 'ui',
+            event,
+            msg,
+            ...(sessionId ? { sessionId } : {}),
+            ...(data ? { data } : {}),
+            ...(err !== undefined ? { error: serializeRendererError(err) } : {}),
+          },
+        })).catch(() => undefined);
       } catch { /* Renderer diagnostics logging is best-effort. */ }
     };
 
@@ -354,18 +357,14 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
       }
       if (action === 'about') { setDialog(action); return; }
       try {
-        if (typeof desktop?.diagnostics?.exportToFile === 'function') {
-          const result = await desktop.diagnostics.exportToFile({ windowHours: 24, includeSession: false });
-          if (result?.error) {
-            logRenderer('warn', 'ui.diagnostics.export_failed', `Diagnostics export returned error: ${result.error}`, { source: 'preload' });
-            setNotice({ key: 'diagnosticsExportFailed' });
-          }
-          return;
-        }
-        await desktop.browserAutomation.request('diagnostics', {
+        const result = await desktop.browserAutomation.request('diagnostics', {
           action: 'export',
           locale: t('feedbackLocale'),
         });
+        if (result?.status === 'failed') {
+          logRenderer('warn', 'ui.diagnostics.export_failed', `Diagnostics export returned error: ${result.message ?? 'unknown'}`, { source: 'help-menu' });
+          setNotice({ key: 'diagnosticsExportFailed' });
+        }
       } catch (err) {
         logRenderer('warn', 'ui.diagnostics.export_failed', `Diagnostics export failed: ${err?.message ?? String(err)}`, { source: 'help-menu' }, err);
         setNotice({ key: 'diagnosticsUnavailable' });

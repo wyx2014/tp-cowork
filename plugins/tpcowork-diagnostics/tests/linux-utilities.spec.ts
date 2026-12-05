@@ -6,18 +6,19 @@ import { afterEach, expect, it, vi } from 'vitest'
 const fixture = vi.hoisted(() => ({ root: '', prompt: vi.fn(async () => ({ response: 1 })), reveal: vi.fn(), off: vi.fn() }))
 vi.mock('electron', () => ({
   app: { getPath: (key: string) => `${fixture.root}/${key}`, getName: () => 'TP Cowork Linux', getVersion: () => 'test', on: vi.fn(), off: fixture.off },
-  dialog: { showMessageBox: fixture.prompt, showErrorBox: vi.fn() }, shell: { showItemInFolder: fixture.reveal },
+  dialog: { showMessageBox: fixture.prompt, showSaveDialog: vi.fn(async () => ({ canceled: true })), showErrorBox: vi.fn() }, shell: { showItemInFolder: fixture.reveal },
   BrowserWindow: vi.fn(), desktopCapturer: {}, ipcMain: { on: vi.fn(), off: vi.fn(), handle: vi.fn(), removeHandler: vi.fn() },
   Menu: { buildFromTemplate: vi.fn() }, nativeImage: {}, powerMonitor: { on: vi.fn(), off: vi.fn() },
   screen: { getPrimaryDisplay: vi.fn(), on: vi.fn(), off: vi.fn() }, session: {}, Tray: vi.fn(),
 }))
 const { createDesktopBrowser } = await import('../../../scripts/linux-desktop-utilities.mjs')
 const cleanup: (() => Promise<void>)[] = []
-afterEach(async () => { for (const step of cleanup.splice(0)) await step(); vi.clearAllMocks() })
+afterEach(async () => { for (const step of cleanup.splice(0)) await step(); vi.clearAllMocks(); vi.unstubAllEnvs() })
 
 async function setup() {
   fixture.root = await mkdtemp(join(tmpdir(), 'tp-linux-utilities-'))
   cleanup.push(() => rm(fixture.root, { recursive: true, force: true }))
+  vi.stubEnv('DSH_HOME', join(fixture.root, 'home'))
   const factor = vi.fn()
   const window = { isDestroyed: () => false, webContents: { setZoomFactor: factor } }
   const options = { window: () => window, userData: join(fixture.root, 'userData') }
