@@ -18,7 +18,7 @@ export interface CredentialBinding {
 }
 export interface Change {
   revision: number
-  domain: 'skills' | 'mcp' | 'teams' | 'installer' | 'tpcoworkhub' | 'modules'
+  domain: 'skills' | 'mcp' | 'apiTools' | 'teams' | 'installer' | 'tpcoworkhub' | 'modules'
   id?: string
 }
 export type ChangeFrame = { type: 'ready' } | { type: 'changed'; change: Change }
@@ -35,7 +35,7 @@ export interface ToolboxInitialization {
 export interface ToolboxDescription {
   contractVersion: 1
   initialization: ToolboxInitialization
-  modules: { skills: boolean; mcp: boolean; teams: boolean; installer: boolean; tpcoworkhub: boolean }
+  modules: { skills: boolean; mcp: boolean; apiTools: boolean; teams: boolean; installer: boolean; tpcoworkhub: boolean }
   defaultMcpIds: string[]
   userSkillsDirectory?: string | undefined
 }

@@ -66,7 +66,7 @@ try {
   }
   const ctx = await start()
   const peer = new Peer(ctx, { principal: { kind: 'owner' } })
-  assert.deepEqual((await ctx.toolbox.describe()).modules, { skills: true, installer: true, mcp: true, teams: true, tpcoworkhub: true })
+  assert.deepEqual((await ctx.toolbox.describe()).modules, { skills: true, installer: true, mcp: true, apiTools: true, teams: true, tpcoworkhub: true })
   assert.deepEqual(await ctx.toolboxTpcoworkHub.account(), { configured: false, writable: true, state: 'signed_out' })
   const teams = await ctx.typertGateway.invoke({ peer, namespace: 'toolboxTeams', method: 'inventory', args: {} })
   assert.deepEqual(teams.items.map(item => item.id), ['asset-research-team', 'supply-chain-bottleneck-team'])

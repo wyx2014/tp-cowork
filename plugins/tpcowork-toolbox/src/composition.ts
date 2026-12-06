@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { Config as SkillsConfig, applySkillsModule, requireInstaller } from './host/skills/index.ts'
 import { Config as McpConfig, applyMcpModule } from './host/mcp/index.ts'
+import { applyApiToolsModule } from './host/api-tools/index.ts'
 import { fingerprint, readTree } from './host/installer/files.ts'
 import { present, skillId } from './host/installer/index.ts'
 import { SkillError } from './host/installer/errors.ts'
@@ -147,6 +148,7 @@ export function composeToolbox(ctx: Context, config: Config): void {
   ctx.inject(['toolbox', 'skills', 'settings', 'profileContext'], inner => {
     applySkillsModule(inner, { ...config.skills, settingsEntry: config.settingsEntry, settingsPath: ['skills'] })
     inner.inject(['tools', 'credentials'], mcpCtx => applyMcpModule(mcpCtx, { ...config.mcp, settingsEntry: config.settingsEntry, settingsPath: ['mcp'] }, true))
+    inner.inject(['tools'], apiToolsCtx => applyApiToolsModule(apiToolsCtx))
     mountOptionalModule(inner, TpcoworkHub, config.tpcoworkhub)
     mountOptionalModule(inner, Teams, undefined)
     inner.inject(['toolboxInstaller', 'toolboxSkills'], async defaultsCtx => {

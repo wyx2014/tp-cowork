@@ -40,7 +40,7 @@ const namespace = 'tpcowork.toolbox'
 export const uiDependencies = [
   'slots', 'locale', 'layout', 'sessions', 'uiWorkspace', 'commandUi', 'conversation', 'inputTriggers',
   'remote.session', 'remote.toolbox', 'remote.toolboxChanges', 'remote.toolboxSkills', 'remote.toolboxInstaller',
-  'remote.toolboxMcp', 'remote.toolboxTeams', 'remote.toolboxTpcoworkHub', 'remote.toolboxTasks',
+  'remote.toolboxMcp', 'remote.toolboxApiTools', 'remote.toolboxTeams', 'remote.toolboxTpcoworkHub', 'remote.toolboxTasks',
 ]
 
 export function registerToolboxUi(ctx: Context): void {

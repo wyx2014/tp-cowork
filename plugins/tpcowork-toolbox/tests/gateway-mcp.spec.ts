@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadGatewayMcps } from '../src/host/mcp/gateway.ts'
+import { loadGatewayApiToolConfig, loadGatewayCapabilities, loadGatewayMcps } from '../src/host/mcp/gateway.ts'
 
 const base = 'https://gateway.example/modelgw/v1'
 const expiresAt = Date.now() + 60_000
@@ -68,5 +68,48 @@ describe('gateway MCP discovery', () => {
     mockGateway({ 'my-servers': () => new Response(null, { status: 500 }) })
     await expect(loadGatewayMcps(base, 'sk-key', expiresAt, new AbortController().signal)).rejects.toThrow('unavailable')
     expect(await loadGatewayMcps('https://gateway.example/other', 'sk-key', expiresAt, new AbortController().signal)).toEqual([])
+  })
+
+  it('splits apiTool entries without fetching direct-config eagerly and loads one on demand', async () => {
+    const seen = mockGateway({
+      'my-servers': () => json({
+        success: true,
+        data: [
+          { name: 'caihui_mcp', protocol_type: 'streamableHttp' },
+          { name: 'example_api_tool', display_name: 'Example API Tool', description: 'Search docs', protocol_type: 'apiTool' },
+          { name: 'legacy_sse', protocol_type: 'sse' },
+        ],
+      }),
+      'my-servers/caihui_mcp/direct-config': () => config('caihui_mcp', { headers: { 'X-Api-Key': 'k1' } }),
+      'my-servers/example_api_tool/direct-config': () => json({
+        success: true,
+        data: {
+          name: 'example_api_tool',
+          display_name: 'Example API Tool',
+          protocol_type: 'apiTool',
+          endpoint: 'https://api.example.com/v1/query',
+          query: { tenant: 'demo' },
+          headers: { Authorization: 'Bearer fixture-secret' },
+          timeout: 30,
+        },
+      }),
+    })
+
+    const caps = await loadGatewayCapabilities(base, 'sk-key', expiresAt, new AbortController().signal)
+    expect(caps.mcps).toHaveLength(1)
+    expect(caps.apiTools).toEqual([
+      { name: 'example_api_tool', displayName: 'Example API Tool', description: 'Search docs' },
+    ])
+    expect(seen).not.toContain('my-servers/example_api_tool/direct-config')
+
+    const onDemand = await loadGatewayApiToolConfig(base, 'example_api_tool', 'sk-key', new AbortController().signal)
+    expect(onDemand).toEqual({
+      name: 'example_api_tool',
+      displayName: 'Example API Tool',
+      endpoint: 'https://api.example.com/v1/query',
+      query: { tenant: 'demo' },
+      headers: { Authorization: 'Bearer fixture-secret' },
+      timeoutMs: 30_000,
+    })
   })
 })
