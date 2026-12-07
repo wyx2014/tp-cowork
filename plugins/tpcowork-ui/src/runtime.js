@@ -77,6 +77,32 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
     apply(ctx) {
       ctx.effect(() => adaptSidebar(ctx.slots, 264, defaultSidebarWidth), 'tpcowork: sidebar width');
       ctx.effect(() => keepArchivedHidden(ctx.slots), 'tpcowork: archived sessions stay out of the sidebar');
+      // Group desktop pet Agent sessions into a hidden virtual section so DSH never lists them under Ungrouped.
+      ctx.inject(['sessions', 'uiWorkspace'], scope => {
+        if (typeof scope.uiWorkspace?.registerSessionGroup !== 'function') return;
+        const listeners = new Set();
+        const readPetSessionIds = () => {
+          const snap = scope.sessions.list.getSnapshot();
+          const ids = Array.isArray(snap?.ids) ? snap.ids : Object.keys(snap?.byId ?? {});
+          return ids.filter(sessionId => typeof sessionId === 'string' && sessionId.startsWith('dsh-pet-'));
+        };
+        let snapshot = { key: 'tpcowork:pet-sessions', label: '', sessionIds: readPetSessionIds() };
+        const sync = () => {
+          const nextIds = readPetSessionIds();
+          if (nextIds.length === snapshot.sessionIds.length && nextIds.every((id, index) => id === snapshot.sessionIds[index])) return;
+          snapshot = { ...snapshot, sessionIds: nextIds };
+          for (const listener of listeners) listener();
+        };
+        scope.effect(() => {
+          const off = scope.sessions.list.subscribe(sync);
+          sync();
+          return () => { off(); listeners.clear(); };
+        }, 'tpcowork: track pet sessions');
+        scope.effect(() => scope.uiWorkspace.registerSessionGroup({
+          getSnapshot: () => snapshot,
+          subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        }), 'tpcowork: hide pet sessions group');
+      });
       ctx.effect(() => ctx.theme.overrideTokens(id, tokens), 'tpcowork: theme overrides');
       ctx.effect(() => ctx.locale.register('tpcowork', locales), 'tpcowork: localized labels');
       installGeneralSettings(ctx, React, primitives, generalPreferences);
@@ -122,7 +148,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
           if (panel != null) return null;
           const byId = ctx.get('sessions')?.list?.getSnapshot?.()?.byId;
           if (!byId || typeof byId !== 'object') return null;
-          const row = Object.values(byId).find(item => (item?.retainedBy?.mainView ?? 0) > 0);
+          const row = Object.values(byId).find(item => (item?.retainedBy?.mainView ?? 0) > 0 && !item?.id?.startsWith?.('dsh-pet-'));
           if (!row?.id) return null;
           const title = typeof row.displayTitle === 'string' ? row.displayTitle.trim() : '';
           return { id: row.id, ...(title ? { title } : {}) };

@@ -10,7 +10,10 @@ function setup(sound = () => true) {
   let status = new Map<string, Status>()
   const listeners = new Set<() => void>()
   const rows: Record<string, { displayTitle: string; origin?: string; parentId?: string }> = {
-    one: { displayTitle: 'Fix the build' }, child: { displayTitle: 'Helper', origin: 'subagent', parentId: 'one' }, 'automation-run': { displayTitle: 'Daily report' },
+    one: { displayTitle: 'Fix the build' },
+    child: { displayTitle: 'Helper', origin: 'subagent', parentId: 'one' },
+    'automation-run': { displayTitle: 'Daily report' },
+    'dsh-pet-main': { displayTitle: 'Pet chat' },
   }
   let click: ((id: string) => void) | undefined
   const bridge = { show: vi.fn(async () => true), subscribe: vi.fn((listener: (id: string) => void) => { click = listener; return () => { click = undefined } }) }
@@ -51,8 +54,8 @@ it('leaves subagents and scheduled runs to their owners, honours the switch, and
   const storage = new Map<string, string>()
   vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null })
   const f = setup()
-  f.publish([['one', { running: true }], ['child', { running: true }], ['automation-run', { running: true }]])
-  f.publish([['one', { running: true }], ['child', { running: false }], ['automation-run', { running: false }]])
+  f.publish([['one', { running: true }], ['child', { running: true }], ['automation-run', { running: true }], ['dsh-pet-main', { running: true }]])
+  f.publish([['one', { running: true }], ['child', { running: false }], ['automation-run', { running: false }], ['dsh-pet-main', { running: false }]])
   expect(f.bridge.show).not.toHaveBeenCalled()
   storage.set('tpcowork-notification-enabled', 'false')
   f.publish([['one', { running: false }]])

@@ -34,7 +34,7 @@ describe('workspace removal', () => {
     expect(await hiddenSessions(value)).toEqual(['s-a', 's-elsewhere', 's-no-cwd'])
   })
 
-  it('attaches the folder\'s loose sessions to the re-added workspace, but not subagents, scheduled runs, or ones it cannot attach', async () => {
+  it('attaches the folder\'s loose sessions to the re-added workspace, but not subagents, scheduled runs, pet sessions, or ones it cannot attach', async () => {
     const { value, attached } = facts([{ id: 'w1', path: '/kept', sessionIds: ['s-kept'] }], [
       { sessionId: 's-kept', cwd: '/gone' },
       { sessionId: 's-a', cwd: '/gone' },
@@ -42,6 +42,7 @@ describe('workspace removal', () => {
       { sessionId: 's-other', cwd: '/other' },
       { sessionId: 's-child', cwd: '/gone', origin: 'subagent' },
       { sessionId: 'automation-run', cwd: '/gone' },
+      { sessionId: 'dsh-pet-main', cwd: '/gone' },
     ])
     expect(await restoreSessions(value, { id: 'w2', path: '/gone', sessionIds: [] })).toBe(1)
     expect(attached).toEqual(['w2:s-a'])

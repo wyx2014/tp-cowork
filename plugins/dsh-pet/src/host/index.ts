@@ -84,8 +84,17 @@ export function apply(ctx: any): void {
     const city = readAllConfig(configPaths).main?.environmentCity;
     return typeof city === 'string' && city.trim() !== '' ? city.trim() : undefined;
   });
-  const chatMemory = createChatMemory({ ctx, configPaths, log, memeDirsFor, playback, state, userRoot });
-  const { chatWithPet, getActivePetId, setActivePetId } = chatMemory;
+  const chatMemory = createChatMemory({
+    ctx,
+    optionalService: setup.optionalService,
+    configPaths,
+    log,
+    memeDirsFor,
+    playback,
+    state,
+    userRoot,
+  });
+  const { chatWithPet, disposePetAgents, getActivePetId, setActivePetId } = chatMemory;
 
   const balancePoll = createBalancePoll({ ctx, configPaths, getActivePetId, log, state, standaloneAiBalance });
   const { effectivePetList, resolveActivePetId, petDisplayName } = balancePoll;
@@ -197,6 +206,7 @@ export function apply(ctx: any): void {
 
   registerLifecycle({
     ctx,
+    disposePetAgents,
     lock,
     markDisposed,
     playback,

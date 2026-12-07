@@ -15,6 +15,9 @@ const UAPI_URL = 'https://uapis.cn/api/v1/misc/weather?extended=true';
 /** 结果缓存有效期（ms）：上游是站点数据、5~10 分钟一刷，且对话是高频路径，1 小时太旧。 */
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
+/** 失败负缓存有效期（ms）：企业内网无法访问公网时避免反复等待超时；手动 force 可绕过。 */
+const FAILURE_TTL_MS = 15 * 60 * 1000;
+
 /** 蒲福风级 0–12 级的风速区间中值（km/h）；表外的级别按 12 级兜底。 */
 const WIND_KPH_BY_LEVEL: readonly number[] = [0.5, 3, 8.5, 15.5, 24.5, 34.5, 44.5, 55.5, 68, 81, 94, 108, 118];
 
@@ -88,16 +91,37 @@ export interface UapiEnvironment {
   readonly weather: WeatherSnapshot;
 }
 
-/** 最近一次成功结果（只有「自动定位」这一种键，进程内单条）。 */
-let cached: { readonly value: UapiEnvironment; readonly at: number } | null = null;
+/** 最近一次成功结果（按归一化城市键缓存，空串代表自动定位）。 */
+let cached: { readonly key: string; readonly value: UapiEnvironment; readonly at: number } | null = null;
+
+/** 最近一次失败时刻（负缓存，防内网重复超时）。 */
+let failed: { readonly key: string; readonly at: number } | null = null;
 
 /** 进行中的请求；并发调用共享它，避免同时打两次上游。 */
-let inFlight: Promise<UapiEnvironment | null> | null = null;
+let inFlight: { readonly key: string; readonly promise: Promise<UapiEnvironment | null> } | null = null;
 
 /** 清空缓存与进行中的请求。 @internal 仅测试使用。 */
 export function resetUapiCache(): void {
   cached = null;
+  failed = null;
   inFlight = null;
+}
+
+/** 同步读取 UAPI 内存缓存（0ms、不发网络请求），并告知是否处于失败负缓存冷却期。 */
+export function peekUapiWeather(opts: { readonly city?: string; readonly now?: () => number } = {}): {
+  readonly hit: boolean;
+  readonly value: UapiEnvironment | null;
+  readonly negative: boolean;
+} {
+  const key = (opts.city ?? '').trim();
+  const now = (opts.now ?? Date.now)();
+  if (cached !== null && cached.key === key && now - cached.at < CACHE_TTL_MS) {
+    return { hit: true, value: cached.value, negative: false };
+  }
+  if (failed !== null && failed.key === key && now - failed.at < FAILURE_TTL_MS) {
+    return { hit: false, value: null, negative: true };
+  }
+  return { hit: false, value: null, negative: false };
 }
 
 /** 可注入的依赖（测试用）。 */
@@ -108,10 +132,14 @@ export interface UapiDeps {
   readonly sleep?: (ms: number) => Promise<void>;
   /** 注入的时钟（ms）；缺省 `Date.now`，用于缓存与相对时间换算。 */
   readonly now?: () => number;
-  /** 跳过缓存强制重查（右键「查询天气」走这条）。 */
+  /** 跳过缓存（含失败负缓存）强制重查（右键「查询天气」走这条）。 */
   readonly force?: boolean;
   /** 用户配置的城市；非空则按它查，不再由上游按 IP 定位。 */
   readonly city?: string;
+  /** 单次请求超时（ms）；后台预取传更短超时。 */
+  readonly timeoutMs?: number;
+  /** 失败重试次数；后台预取传 0。 */
+  readonly retries?: number;
 }
 
 /**
@@ -121,18 +149,27 @@ export interface UapiDeps {
  * @returns 城市与快照；上游不可用或字段不全时为 null（调用方回落）。
  */
 export async function fetchUapiWeather(deps: UapiDeps = {}): Promise<UapiEnvironment | null> {
+  const key = (deps.city ?? '').trim();
   const now = deps.now ?? Date.now;
-  if (deps.force !== true && cached !== null && now() - cached.at < CACHE_TTL_MS) return cached.value;
-  if (inFlight !== null) return inFlight;
+  if (deps.force !== true) {
+    if (cached !== null && cached.key === key && now() - cached.at < CACHE_TTL_MS) return cached.value;
+    if (failed !== null && failed.key === key && now() - failed.at < FAILURE_TTL_MS) return null;
+  }
+  if (inFlight !== null && inFlight.key === key) return inFlight.promise;
   const pending = requestUapi(deps)
     .then((value) => {
-      if (value !== null) cached = { value, at: now() };
+      if (value !== null) {
+        cached = { key, value, at: now() };
+        failed = null;
+      } else {
+        failed = { key, at: now() };
+      }
       return value;
     })
     .finally(() => {
-      inFlight = null;
+      if (inFlight?.promise === pending) inFlight = null;
     });
-  inFlight = pending;
+  inFlight = { key, promise: pending };
   return pending;
 }
 
@@ -143,7 +180,15 @@ async function requestUapi(deps: UapiDeps): Promise<UapiEnvironment | null> {
   const url = city === '' ? UAPI_URL : UAPI_URL + '&city=' + encodeURIComponent(city);
   let body: Record<string, unknown> | undefined;
   try {
-    body = recordOf(await fetchJson(url, { label: 'uapis.cn', fetchImpl: deps.fetchImpl, sleep: deps.sleep }));
+    body = recordOf(
+      await fetchJson(url, {
+        label: 'uapis.cn',
+        fetchImpl: deps.fetchImpl,
+        sleep: deps.sleep,
+        ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
+        ...(deps.retries === undefined ? {} : { retries: deps.retries }),
+      }),
+    );
   } catch {
     return null;
   }

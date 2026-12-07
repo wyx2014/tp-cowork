@@ -82,7 +82,7 @@ servers:
       路由前缀固定为 `/dsh-pet-7340`（7340 是历史遗留的名字，**不是端口号**）。
     variables:
       port:
-        default: "3080"
+        default: '3080'
         description: DSH Web 服务实际监听的端口
 
 tags:
@@ -199,7 +199,7 @@ paths:
             maximum: 10000
           example: 1000
       responses:
-        "200":
+        '200':
           description: |
             当前状态（长轮询时：等到了变化，或等到了超时）。
 
@@ -215,10 +215,10 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/PollState"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/PollState'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/work-status:
     post:
@@ -252,9 +252,9 @@ paths:
                     省略 = 保留原值，`null` 或空串 = 清空。
                   oneOf:
                     - type: string
-                    - type: "null"
+                    - type: 'null'
       responses:
-        "200":
+        '200':
           description: |
             写入被接受；返回当前外部槽的状态与任务文案。
 
@@ -264,32 +264,32 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/WorkStatusSnapshot"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
-          description: "请求体不是合法 JSON（`reason: invalid-json`）。"
+                  - $ref: '#/components/schemas/WorkStatusSnapshot'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
+          description: '请求体不是合法 JSON（`reason: invalid-json`）。'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
-        "413":
-          description: "请求体超过 8 KiB（`reason: payload-too-large`）。"
+                $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '413':
+          description: '请求体超过 8 KiB（`reason: payload-too-large`）。'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FailureResponse"
+                $ref: '#/components/schemas/FailureResponse'
     delete:
       tags: [Action]
       operationId: clearWorkStatus
       summary: 清空外部写入的工作状态
       description: 清掉外部槽 `api`，桌宠回空闲；幂等（没有外部槽也返回 204）。
       responses:
-        "204":
+        '204':
           description: 已清空（或本来就没有外部槽）。
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/balance:
     post:
@@ -328,14 +328,14 @@ paths:
             type: string
             enum: [web, desktop, both, any]
       responses:
-        "200":
+        '200':
           description: 刷新动作已完成（不代表余额可用）
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/OkResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/OkResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/environment:
     post:
@@ -369,7 +369,7 @@ paths:
             `1` = 跳过缓存强制重查（右键菜单「查询天气」固定带它）。缺省或其它值 = 走缓存。
           schema:
             type: string
-            enum: ["0", "1"]
+            enum: ['0', '1']
         - name: ip
           in: query
           required: false
@@ -378,7 +378,7 @@ paths:
             缺省或其它值 = 有配置就用配置的城市。
           schema:
             type: string
-            enum: ["0", "1"]
+            enum: ['0', '1']
         - name: surface
           in: query
           required: false
@@ -389,7 +389,7 @@ paths:
             type: string
             enum: [web, desktop, both, any]
       responses:
-        "200":
+        '200':
           description: |
             查询结果。HTTP 状态码恒为 200（除 405）：业务失败通过 `ok: false` 表达。
 
@@ -400,10 +400,10 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/EnvironmentResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/EnvironmentResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/focus-session:
     post:
@@ -428,16 +428,16 @@ paths:
                     上限 128 字符；不满足时 `ok: false` + `reason: bad-request`。
                   example: session-742cf7de-d1ce-4694-bfde-77158ce9e0ca
       responses:
-        "200":
+        '200':
           description: 意图已写入 `sections.focusSession`（不代表页面已经切过去）。
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FocusSessionResponse"
-        "400":
-          description: "请求体不是合法 JSON（`reason: invalid-json`）。"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/FocusSessionResponse'
+        '400':
+          description: '请求体不是合法 JSON（`reason: invalid-json`）。'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/whisper:
     post:
@@ -462,8 +462,8 @@ paths:
         - 模型选择：条目配置的 `whisperModel` 优先；留空则跟随当前对话的模型。
           指定模型生成失败时会**自动回落到当前对话的模型**重试一次。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
-        - $ref: "#/components/parameters/SurfaceQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
+        - $ref: '#/components/parameters/SurfaceQuery'
         - name: image
           in: query
           required: false
@@ -474,7 +474,7 @@ paths:
           schema:
             type: string
       responses:
-        "200":
+        '200':
           description: |
             生成结果。注意 HTTP 状态码**恒为 200**（除 405）：失败通过 `ok: false` 表达，
             这样调用方只需解析一层即可，不必区分"HTTP 失败"与"业务失败"。
@@ -489,10 +489,10 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/SayResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/SayResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/broadcast:
     post:
@@ -538,9 +538,9 @@ paths:
         写入叶子时 `duration` / `anim` 是**解析后的生效值**（缺省也已填成显式值），
         所以读 `/state` 就能看到实际生效的时长与联动开关，不用自己猜缺省是多少。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
-        - $ref: "#/components/parameters/LockQuery"
-        - $ref: "#/components/parameters/SurfaceQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
+        - $ref: '#/components/parameters/LockQuery'
+        - $ref: '#/components/parameters/SurfaceQuery'
       requestBody:
         required: true
         content:
@@ -617,7 +617,7 @@ paths:
                   duration: 3000
                   anim: false
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405/400）。失败通过 `ok: false` 表达，`reason` 可能是
             `bad-request`（空文本 / 非法 `duration` / `surface` 缺省或非法）、`pet-required`（没给 pet）、
@@ -627,16 +627,16 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/OkResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
+                  - $ref: '#/components/schemas/OkResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
           description: '请求体不是合法 JSON（`{ "error": "invalid JSON body" }`）'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/bubble/clear:
     post:
@@ -664,11 +664,11 @@ paths:
 
         **无请求体。** 动作端点，只回 `{ ok }`；要确认效果请读 `/state` 的 `pets.<id>.say`。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
-        - $ref: "#/components/parameters/LockQuery"
-        - $ref: "#/components/parameters/SurfaceQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
+        - $ref: '#/components/parameters/LockQuery'
+        - $ref: '#/components/parameters/SurfaceQuery'
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405）。失败通过 `ok: false` 表达，`reason` 可能是
             `pet-required`（没给 pet）、`unknown-pet`（指定的 id 不存在）、
@@ -678,10 +678,10 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/OkResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/OkResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/anim:
     post:
@@ -746,9 +746,9 @@ paths:
         另外同一个动画连续点播两次：`counter` 会递增，正常情况下会重播；但若第二次落在
         播放端上一次切换尚未就绪的窗口内，可能被其防重逻辑吞掉（表现为只播一次）。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
-        - $ref: "#/components/parameters/LockQuery"
-        - $ref: "#/components/parameters/SurfaceQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
+        - $ref: '#/components/parameters/LockQuery'
+        - $ref: '#/components/parameters/SurfaceQuery'
       requestBody:
         required: true
         content:
@@ -806,7 +806,7 @@ paths:
                 value:
                   url: https://cdn.example.com/拉侧栏.webm
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405/400）。失败通过 `ok: false` 表达，`reason` 可能是
             `bad-request`（名字为空 / `facing` 非法 / `surface` 缺省或非法）、`pet-required`（没给 pet）、
@@ -817,7 +817,7 @@ paths:
               schema:
                 oneOf:
                   - allOf:
-                      - $ref: "#/components/schemas/OkResponse"
+                      - $ref: '#/components/schemas/OkResponse'
                       - type: object
                         required: [playbackId]
                         properties:
@@ -827,15 +827,15 @@ paths:
                               这一次点播的**回执编号**。`ok: true` 只代表受理了，
                               拿它查 `GET /playback/{id}` 才能知道到底播完没有。
                             example: pb-mfh2k1-1
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
           description: '请求体不是合法 JSON（`{ "error": "invalid JSON body" }`）'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/position:
     post:
@@ -885,9 +885,9 @@ paths:
         `duration` **只在 `line` 模式下必填**（非负有限数，`0` = 立即到位）；`instant` / `spring`
         给了也**不看**——调用方常把 body 模板整个复用，为此报错只会逼他们删字段。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
-        - $ref: "#/components/parameters/LockQuery"
-        - $ref: "#/components/parameters/SurfaceQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
+        - $ref: '#/components/parameters/LockQuery'
+        - $ref: '#/components/parameters/SurfaceQuery'
       requestBody:
         required: true
         content:
@@ -942,7 +942,7 @@ paths:
                     mode: line
                     duration: 1200
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405/400）：失败通过 `ok: false` 表达，这样调用方只需解析一层即可。
             成功时额外回 `x`/`y`——**宿主夹取后的值**。
@@ -953,7 +953,7 @@ paths:
               schema:
                 oneOf:
                   - allOf:
-                      - $ref: "#/components/schemas/OkResponse"
+                      - $ref: '#/components/schemas/OkResponse'
                       - type: object
                         required: [x, y]
                         properties:
@@ -963,15 +963,15 @@ paths:
                           y:
                             type: number
                             description: 实际生效的纵向坐标（夹取后）
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
           description: '请求体不是合法 JSON（`{ "error": "invalid JSON body" }`）'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/throw:
     post:
@@ -1005,9 +1005,9 @@ paths:
 
         **撞上用户拖拽时静默丢弃**：同 `POST /position`，且同样回 `ok: true`。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
-        - $ref: "#/components/parameters/LockQuery"
-        - $ref: "#/components/parameters/SurfaceQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
+        - $ref: '#/components/parameters/LockQuery'
+        - $ref: '#/components/parameters/SurfaceQuery'
       requestBody:
         required: true
         content:
@@ -1041,7 +1041,7 @@ paths:
                     angle: 135
                     power: 3
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405/400）。失败通过 `ok: false` 表达，`reason` 可能是
             `bad-request`（角度/力度非法 / `surface` 缺省或非法）、`pet-required`（没给 pet）、
@@ -1050,16 +1050,16 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/OkResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
+                  - $ref: '#/components/schemas/OkResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
           description: '请求体不是合法 JSON（`{ "error": "invalid JSON body" }`）'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/lock:
     post:
@@ -1109,8 +1109,8 @@ paths:
         （issue #122 最重要的边界：「没有有效联动占用时，接口不改变 pet 原有行为」）；带了但查不到锁
         → `lock-lost` + `cause`，旧租约不能继续执行迟到请求（issue #122 第 4 点）。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
-        - $ref: "#/components/parameters/SurfaceQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
+        - $ref: '#/components/parameters/SurfaceQuery'
       requestBody:
         required: true
         content:
@@ -1144,7 +1144,7 @@ paths:
                 value:
                   lockId: lk-mfh2k1-1
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405/400）。失败通过 `ok: false` 表达，`reason` 可能是
             `bad-request`（`ttl` / `lockId` 非法 / `surface` 缺省或非法）、`pet-required`（没给 pet）、
@@ -1155,7 +1155,7 @@ paths:
               schema:
                 oneOf:
                   - allOf:
-                      - $ref: "#/components/schemas/OkResponse"
+                      - $ref: '#/components/schemas/OkResponse'
                       - type: object
                         required: [lockId, petId, expiresAt]
                         properties:
@@ -1172,15 +1172,15 @@ paths:
                             format: int64
                             description: 到什么时候（epoch 毫秒）。
                             example: 1755000030000
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
           description: '请求体不是合法 JSON（`{ "error": "invalid JSON body" }`）'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/lock/release:
     post:
@@ -1205,7 +1205,7 @@ paths:
 
         **不碰动画 / 气泡 / 位置本身**：正在播的照播、气泡照挂到自己的定时器。这里只撤"控制权"。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
       requestBody:
         required: true
         content:
@@ -1235,7 +1235,7 @@ paths:
                 value:
                   force: true
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405/400）。失败通过 `ok: false` 表达，`reason` 可能是
             `bad-request`（两个都给 / 都不给 / 类型不对）、`pet-required`（没给 pet）、
@@ -1244,16 +1244,16 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/OkResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
+                  - $ref: '#/components/schemas/OkResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
           description: '请求体不是合法 JSON（`{ "error": "invalid JSON body" }`）'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/sleep:
     post:
@@ -1273,10 +1273,10 @@ paths:
         **幂等**：已经在睡时保持原套、不重播动画，仍回 `ok: true`（`changed: false`）。
         该条目没配 `animations.sleep` → `ok: false` + `reason: no-sleep-animations`。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
-        - $ref: "#/components/parameters/LockQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
+        - $ref: '#/components/parameters/LockQuery'
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405）。成功带 `sleeping: true` 与本次选中的 `start` / `loop` / `end`；
             失败通过 `ok: false` 表达，`reason` 可能是 `bad-request`、`pet-required`、`unknown-pet`、
@@ -1285,10 +1285,10 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/OkResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/OkResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/wake:
     post:
@@ -1299,10 +1299,10 @@ paths:
         退出睡觉状态：宿主写 `pets.<id>.sleep = { sleeping: false }`，渲染端播「起来（一次）」后
         回随机链。**幂等**：本来没睡也回 `ok: true`（`changed: false`）。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
-        - $ref: "#/components/parameters/LockQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
+        - $ref: '#/components/parameters/LockQuery'
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405）。成功带 `sleeping: false` 与 `changed`（本次是否真的醒来）；
             失败通过 `ok: false` 表达，`reason` 可能是 `pet-required`、`unknown-pet` 或占用门禁那三个。
@@ -1310,10 +1310,10 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/OkResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/OkResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/pose:
     get:
@@ -1346,9 +1346,9 @@ paths:
         轮询：`updatedAt` 是判断"这份实况有多新"的唯一依据。桌面端没起来或刚重启时回
         `pose-unavailable`。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405）。失败通过 `ok: false` 表达，`reason` 可能是
             `pet-required`（没给 pet）、`unknown-pet`（配置里没这只）、
@@ -1359,7 +1359,7 @@ paths:
               schema:
                 oneOf:
                   - allOf:
-                      - $ref: "#/components/schemas/OkResponse"
+                      - $ref: '#/components/schemas/OkResponse'
                       - type: object
                         required: [petId, x, y, facing, updatedAt]
                         properties:
@@ -1384,9 +1384,9 @@ paths:
                             format: int64
                             description: 渲染端上报时刻（epoch 毫秒）——判断"有多新"的唯一依据。
                             example: 1755000000000
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/pose/report:
     post:
@@ -1404,7 +1404,7 @@ paths:
         **节流在渲染端做**（合并到约 2.5 次/秒，且带 trailing edge 保证停下后补上最终值），调用方
         不需要自己节流。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
       requestBody:
         required: true
         content:
@@ -1433,7 +1433,7 @@ paths:
                   y: 0.87
                   facing: right
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405/400）。失败通过 `ok: false` 表达，`reason` 可能是
             `bad-request`（`x`/`y` 非有限数字、`facing` 非法）、`pet-required`、`unknown-pet`、
@@ -1442,16 +1442,16 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/OkResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
+                  - $ref: '#/components/schemas/OkResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
           description: '请求体不是合法 JSON（`{ "error": "invalid JSON body" }`）'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/playback/{id}:
     get:
@@ -1510,7 +1510,7 @@ paths:
             maximum: 10000
           example: 10000
       responses:
-        "200":
+        '200':
           description: |
             播放记录。`matched` 表示是否等到了 `wait` 里的状态（不传 `wait` 时恒为 `false`）。
 
@@ -1520,10 +1520,10 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/PlaybackRecord"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/PlaybackRecord'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/playback/{id}/report:
     post:
@@ -1587,7 +1587,7 @@ paths:
                     status: failed
                     reason: asset-load
       responses:
-        "200":
+        '200':
           description: |
             恒为 200：`{ "ok": true }`。**状态已更新**与**幂等忽略**（终态后的上报、同状态重复上报）
             都算成功——对上报方来说"已经这样了"就是成功。
@@ -1598,16 +1598,16 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/OkResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
-          description: "请求体不是合法 JSON（`reason: invalid-json`）。"
+                  - $ref: '#/components/schemas/OkResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
+          description: '请求体不是合法 JSON（`reason: invalid-json`）。'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/attachment:
     get:
@@ -1628,9 +1628,9 @@ paths:
           description: 附件引用里的 `attachmentId`（形如 `sha256:…`）；缺失或形状非法 → 400。
           schema:
             type: string
-            pattern: "^sha256:[a-f0-9]{64}$"
+            pattern: '^sha256:[a-f0-9]{64}$'
       responses:
-        "200":
+        '200':
           description: 图片本体。`Content-Type` 按文件头判定（png / jpeg / gif / webp），响应带缓存头。
           content:
             image/png:
@@ -1649,12 +1649,12 @@ paths:
               schema:
                 type: string
                 format: binary
-        "400":
+        '400':
           description: id 缺失或形状非法（`text/plain`）。
-        "404":
+        '404':
           description: 附件不存在、不是可显示的图片，或当前模式没有附件服务（`text/plain`）。
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/chat:
     get:
@@ -1669,7 +1669,7 @@ paths:
         只是响应时按 `chatMemoryRounds`（默认 5 轮，1 轮 = 1 问 1 答）截取尾部；
         传了 `?rounds=` 则按传入值截取（只影响本次读取，不改变后续对话的上下文轮数）。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
         - name: rounds
           in: query
           description: 本次读取的轮数（0–200）；不传用配置的 `chatMemoryRounds`。非法值 → `bad-request`。
@@ -1678,7 +1678,7 @@ paths:
             minimum: 0
             maximum: 200
       responses:
-        "200":
+        '200':
           description: |
             最近窗口。**失败也是 200**（`{ ok: false, reason }`），靠 `ok` 区分：
             `pet-required`（没给 pet）、`unknown-pet`（没有这只宠物）、`bad-request`（rounds 非法）、
@@ -1697,15 +1697,15 @@ paths:
                         type: array
                         description: 按时间正序排列的消息，最多 `rounds * 2` 条
                         items:
-                          $ref: "#/components/schemas/ChatMemoryMessage"
+                          $ref: '#/components/schemas/ChatMemoryMessage'
                       rounds:
                         type: integer
                         description: 本次生效的轮数（传了 `?rounds=` 用传入值，否则来自配置 `chatMemoryRounds`）
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
-        "500":
-          $ref: "#/components/responses/InternalError"
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalError'
     post:
       tags: [Action]
       operationId: sendChat
@@ -1731,8 +1731,8 @@ paths:
           模型只写标记没有正文时只演动作、不弹气泡。与配图开关相互独立：两者可同时生效、
           也可只开一个。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
-        - $ref: "#/components/parameters/SurfaceQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
+        - $ref: '#/components/parameters/SurfaceQuery'
       requestBody:
         required: true
         content:
@@ -1776,9 +1776,9 @@ paths:
                   text: 屏幕上这个报错是什么？
                   attachment:
                     mediaType: image/jpeg
-                    data: "<base64 编码的 JPEG 字节>"
+                    data: '<base64 编码的 JPEG 字节>'
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405）。`reason` 取值：`pet-required`（没给 pet）、`unknown-pet`（没有这只宠物，
             或在排队等记忆锁期间被删掉了——这一支**不写记忆也不写气泡**）、
@@ -1789,10 +1789,10 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/SayResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/SayResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
     delete:
       tags: [Action]
       operationId: deleteChatHistory
@@ -1806,7 +1806,7 @@ paths:
         - 不校验 `surface`：删除是存储管理，不改变渲染端可见状态。
         - 与对话共用同一条写队列，不会与进行中的回复交错。
       parameters:
-        - $ref: "#/components/parameters/PetIdQuery"
+        - $ref: '#/components/parameters/PetIdQuery'
         - name: ts
           in: query
           required: false
@@ -1822,7 +1822,7 @@ paths:
               format: int64
               minimum: 0
       responses:
-        "200":
+        '200':
           description: |
             恒为 200（除 405）。成功是 `{ ok: true, removed }`；失败是 `{ ok: false, reason }`：
             `pet-required`（没给 pet）、`unknown-pet`（没有这只宠物）、`bad-request`（ts 非法）、
@@ -1840,9 +1840,55 @@ paths:
                       removed:
                         type: integer
                         description: 实际删除的消息条数（一轮 = 2 条）；没有命中时为 0
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+  /dsh-pet-7340/chat/stream:
+    post:
+      tags: [Action]
+      operationId: streamChatWithPet
+      summary: 与指定宠物进行 SSE 流式对话
+      description: |
+        与 `POST /dsh-pet-7340/chat` 共享入参校验、记忆落盘、气泡推送与 DSH 原生 Agent 技能/工具执行，
+        响应使用 `text/event-stream` 增量推送 `status`（思考/工具调用进度）、`delta`（防闪烁清洗后的正文增量）、
+        `done`（最终文本、时间戳、可选配图与动作）及 `error` 事件。
+      parameters:
+        - $ref: '#/components/parameters/PetIdQuery'
+        - $ref: '#/components/parameters/SurfaceQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                  maxLength: 2000
+                  description: 用户消息正文
+                attachment:
+                  type: object
+                  required: [mediaType, data]
+                  properties:
+                    mediaType:
+                      type: string
+                      enum: [image/png, image/jpeg, image/webp, image/gif]
+                    data:
+                      type: string
+      responses:
+        '200':
+          description: 参数校验失败时返回 JSON `FailureResponse`，通过校验后返回 `text/event-stream` SSE 事件流。
+          content:
+            text/event-stream:
+              schema:
+                type: string
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/chat/memory:
     get:
@@ -1854,7 +1900,7 @@ paths:
         可达范围（那里要求宠物存在），也不会自己消失。这个端点把它们列出来，**只给条数与最后时间，
         不返回正文**。
       responses:
-        "200":
+        '200':
           description: |
             恒为 200。成功 `{ ok: true, orphans }`；读取失败是 `{ ok: false, reason: 'generate-error' }`。
           content:
@@ -1886,16 +1932,16 @@ paths:
                               type: integer
                               format: int64
                               description: 最后一条消息的时间戳（毫秒）；没有消息时为 0
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
     delete:
       tags: [Action]
       operationId: clearOrphanChatMemory
       summary: 清空已删宠物残留的对话历史
       description: 一次清掉所有「配置里已不存在、但记忆里还有」的分桶，**不可撤销**。
       responses:
-        "200":
+        '200':
           description: |
             恒为 200。成功 `{ ok: true, pets, messages }`（删掉的宠物数与消息条数，没有残留时都是 0）；
             失败是 `{ ok: false, reason: 'generate-error' }`。
@@ -1913,9 +1959,9 @@ paths:
                         type: integer
                       messages:
                         type: integer
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/config:
     get:
@@ -1936,7 +1982,7 @@ paths:
         再取：`main` 条目由内置默认 + 用户层合并而来，`pet/<名>-config.json` 的条目由该种类文件
         覆盖。没有一份对所有宠物生效的全局动画池。
       responses:
-        "200":
+        '200':
           description: |
             成品配置（顶层为条目名 → 该条目配置对象）。
 
@@ -1948,10 +1994,10 @@ paths:
                 oneOf:
                   - type: object
                     additionalProperties:
-                      $ref: "#/components/schemas/PetConfigEntry"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                      $ref: '#/components/schemas/PetConfigEntry'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
     put:
       tags: [Config]
       operationId: saveConfig
@@ -1982,13 +2028,13 @@ paths:
           description: 置 `1` 时跳过"用户层不可解析"的预检，强行重建并写盘
           schema:
             type: string
-            enum: ["1"]
+            enum: ['1']
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SaveConfigRequest"
+              $ref: '#/components/schemas/SaveConfigRequest'
             examples:
               singlePet:
                 summary: 保存一只宠物
@@ -2011,7 +2057,7 @@ paths:
                   whisperImageEnabled: true
                   chatImageEnabled: true
       responses:
-        "200":
+        '200':
           description: |
             保存成功 → 保存后的成品聚合。
 
@@ -2024,16 +2070,16 @@ paths:
                 oneOf:
                   - type: object
                     additionalProperties:
-                      $ref: "#/components/schemas/PetConfigEntry"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
-          description: "请求体不是合法 JSON（`reason: invalid-json`）。"
+                      $ref: '#/components/schemas/PetConfigEntry'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
+          description: '请求体不是合法 JSON（`reason: invalid-json`）。'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
     post:
       tags: [Config]
       operationId: syncConfigFromDefault
@@ -2045,7 +2091,7 @@ paths:
 
         写盘后异步重启桌面 Helper，并返回新的成品聚合。
       responses:
-        "200":
+        '200':
           description: |
             同步成功 → 新的成品聚合。
 
@@ -2057,10 +2103,10 @@ paths:
                 oneOf:
                   - type: object
                     additionalProperties:
-                      $ref: "#/components/schemas/PetConfigEntry"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                      $ref: '#/components/schemas/PetConfigEntry'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/pet-display:
     post:
@@ -2104,7 +2150,7 @@ paths:
                   id: main
                   display: web
       responses:
-        "200":
+        '200':
           description: |
             **改动成功** → 改动后的成品聚合（与 `GET /config` 同一份）；
             **业务失败** → `{ ok: false, reason, message }`（留给业务结论，不用 400/404 表达，
@@ -2120,16 +2166,16 @@ paths:
                 oneOf:
                   - type: object
                     additionalProperties:
-                      $ref: "#/components/schemas/PetConfigEntry"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
-          description: "请求体不是合法 JSON（`reason: invalid-json`）。"
+                      $ref: '#/components/schemas/PetConfigEntry'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
+          description: '请求体不是合法 JSON（`reason: invalid-json`）。'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/pet-config:
     post:
@@ -2175,7 +2221,7 @@ paths:
                   type: array
                   minItems: 1
                   items:
-                    $ref: "#/components/schemas/PetEntry"
+                    $ref: '#/components/schemas/PetEntry'
             examples:
               oneInstance:
                 summary: 把 glm 种类改成一只网页端实例
@@ -2195,7 +2241,7 @@ paths:
                         marginX: 24
                         marginY: 100
       responses:
-        "200":
+        '200':
           description: |
             **写回成功** → 写后的成品聚合（与 `GET /config` 同一份）；
             **业务失败** → `{ ok: false, reason, message }`（业务结论不用 400/404 表达）。
@@ -2209,16 +2255,16 @@ paths:
                 oneOf:
                   - type: object
                     additionalProperties:
-                      $ref: "#/components/schemas/PetConfigEntry"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
-          description: "请求体不是合法 JSON（`reason: invalid-json`）。"
+                      $ref: '#/components/schemas/PetConfigEntry'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
+          description: '请求体不是合法 JSON（`reason: invalid-json`）。'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/config/meta:
     get:
@@ -2229,7 +2275,7 @@ paths:
         设置页「高级配置」与「卸载与存储」区块的展示数据源：
         告诉你配置和各类数据到底落在哪、日志文件在哪，以及卸载命令该用哪个 profile。
       responses:
-        "200":
+        '200':
           description: 路径清单。本端点只读路径与环境，不做业务判断，因此没有失败实体。
           content:
             application/json:
@@ -2261,7 +2307,7 @@ paths:
                     type: array
                     description: 全部落盘位置（用户数据 / Electron 运行时 / 桌面端缓存 / 下载缓存 / 插件本体）
                     items:
-                      $ref: "#/components/schemas/StorageEntry"
+                      $ref: '#/components/schemas/StorageEntry'
                   profile:
                     type: string
                     description: |
@@ -2285,7 +2331,7 @@ paths:
           （适配器声明可配置的路由），免得下拉框空着。
         - 服务商/模型的 `name` 缺失时回落为 `id`。
       responses:
-        "200":
+        '200':
           description: |
             服务商与模型清单。取不到清单是依赖不可用（宿主没提供 llm 适配器 / 全部列模型失败），
             同样是 `200` + `{ "ok": false, "reason": "generate-error", "message": "..." }`。
@@ -2299,10 +2345,10 @@ paths:
                       providers:
                         type: array
                         items:
-                          $ref: "#/components/schemas/Provider"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                          $ref: '#/components/schemas/Provider'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/reload:
     post:
@@ -2317,7 +2363,7 @@ paths:
         **注意**：发起者通常就是即将被重启的那个 Helper，本响应不保证送达。
         因此实现上不等待重启完成，立刻返回 `200`。
       responses:
-        "200":
+        '200':
           description: 已排入重启队列
           content:
             application/json:
@@ -2328,8 +2374,8 @@ paths:
                   reloading:
                     type: boolean
                     const: true
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/quit:
     get:
@@ -2341,7 +2387,7 @@ paths:
         `canQuit` 为 `true`；DSH 内的桌面模式没有该能力，返回 `false`，托盘菜单不显示退出项。
         能力按**请求时**判定，不缓存。
       responses:
-        "200":
+        '200':
           description: 能力探测结果
           content:
             application/json:
@@ -2353,8 +2399,8 @@ paths:
                     type: boolean
               example:
                 canQuit: false
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
     post:
       tags: [Action]
       operationId: quitHost
@@ -2366,7 +2412,7 @@ paths:
         宿主未提供退出能力时同样回 `200`，但 `ok:false, reason:"unsupported"`
         （动作端点口径：不支持不是协议层错误，与 `POST /pet-display` 一致）。
       responses:
-        "200":
+        '200':
           description: 已接受退出请求，或明确告知不支持
           content:
             application/json:
@@ -2383,10 +2429,10 @@ paths:
                     type: string
               example:
                 ok: true
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
-  "/dsh-pet-7340/thumb/{petId}/{file}":
+  '/dsh-pet-7340/thumb/{petId}/{file}':
     get:
       tags: [Assets]
       operationId: getAnimation
@@ -2415,7 +2461,7 @@ paths:
           schema:
             type: string
       responses:
-        "200":
+        '200':
           description: 动画文件
           content:
             video/webm:
@@ -2426,7 +2472,7 @@ paths:
               schema:
                 type: string
                 format: binary
-        "400":
+        '400':
           description: |
             `petId` 含非法字符；或扩展名不是 `.webm`/`.mov`
             （`unsupported animation format`）；或路径段数不对。
@@ -2434,8 +2480,8 @@ paths:
             text/plain:
               schema:
                 type: string
-        "404":
-          description: "素材不存在（`dsh-pet: asset not found`）"
+        '404':
+          description: '素材不存在（`dsh-pet: asset not found`）'
           content:
             text/plain:
               schema:
@@ -2478,7 +2524,7 @@ paths:
                   type: string
                   description: 识别实现 id，取值见 `/voice/hear-providers`；缺省用配置 `main.speechProvider`。
       responses:
-        "200":
+        '200':
           description: |
             成功时是 `{ ok: true, text }`；失败时是 `{ ok: false, reason, message }`，
             reason 取值 `bad-request`（参数非法）/ `unsupported`（实现不可用：插件没装、没配 key
@@ -2500,9 +2546,9 @@ paths:
                   message:
                     type: string
                     description: 只有失败时出现。
-        "400":
+        '400':
           description: 请求体不是合法 JSON。
-        "405":
+        '405':
           description: 方法不是 POST。
 
   /dsh-pet-7340/voice/hear-providers:
@@ -2512,7 +2558,7 @@ paths:
       summary: 列出可用的语音识别实现
       description: 与 `/voice/hear` 的 `provider` 字段同源；前端据此渲染选择器，不要硬编码 id。
       responses:
-        "200":
+        '200':
           description: 识别实现目录，按注册顺序。
           content:
             application/json:
@@ -2535,7 +2581,7 @@ paths:
                         name:
                           type: string
                           description: 展示名，如 `DSH 语音插件`。
-        "405":
+        '405':
           description: 方法不是 GET。
 
   /dsh-pet-7340/voice/speak:
@@ -2577,9 +2623,9 @@ paths:
                 rate:
                   type: string
                   description: prosody 语速表达式，如 `+0%` / `-10%`；允许 -50%..+100%，缺省 `+0%`。
-                  pattern: "^[+-][0-9]{1,3}%$"
+                  pattern: '^[+-][0-9]{1,3}%$'
       responses:
-        "200":
+        '200':
           description: |
             成功时是 mp3 或 wav 音频（由实现声明）；失败时是 JSON `{ ok: false, reason, message }`，
             reason 取值 `bad-request`（参数非法）/ `voice-busy`（队列已满）/ `generate-error`（上游失败或超时）。
@@ -2604,9 +2650,9 @@ paths:
                     type: string
                   message:
                     type: string
-        "400":
+        '400':
           description: 请求体不是合法 JSON。
-        "405":
+        '405':
           description: 方法不是 POST。
 
   /dsh-pet-7340/voice/voices:
@@ -2618,7 +2664,7 @@ paths:
         按 provider 分组列出所有已注册实现的音色；前端据此渲染音色选择器，不要硬编码 id。
         音色 `id` 是限定形态，写进配置 `main.voiceName` 的就是它。
       responses:
-        "200":
+        '200':
           description: 音色目录，按注册顺序分组。
           content:
             application/json:
@@ -2655,7 +2701,7 @@ paths:
                               tag:
                                 type: string
                                 description: 展示用副标题，如「女 · 活泼」；可能缺省。
-        "405":
+        '405':
           description: 方法不是 GET。
 
   /dsh-pet-7340/character:
@@ -2686,7 +2732,7 @@ paths:
             type: string
           example: main
       responses:
-        "200":
+        '200':
           description: |
             图片字节；`content-type` 由命中的扩展名决定。
           content:
@@ -2706,10 +2752,10 @@ paths:
               schema:
                 type: string
                 format: binary
-        "400":
+        '400':
           description: 缺 `root`，或 `root` 含路径分隔符等非法字符（`text/plain`）。
-        "404":
-          description: "该素材根没有角色参考图（`text/plain`，正文 `dsh-pet: character not found`）。"
+        '404':
+          description: '该素材根没有角色参考图（`text/plain`，正文 `dsh-pet: character not found`）。'
 
   /dsh-pet-7340/logo:
     get:
@@ -2746,7 +2792,7 @@ paths:
           schema:
             type: string
       responses:
-        "200":
+        '200':
           description: |
             图片。默认是 PNG；`root` 命中自定义头像时按文件实际类型。
           content:
@@ -2766,9 +2812,9 @@ paths:
               schema:
                 type: string
                 format: binary
-        "400":
+        '400':
           description: 路径带了额外段，或 `root` 含路径分隔符等非法字符（`text/plain`）。
-        "404":
+        '404':
           description: 包内没有 logo（安装损坏，`text/plain`）。
 
   /dsh-pet-7340/pet-avatar:
@@ -2820,7 +2866,7 @@ paths:
                 value:
                   base64: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==
       responses:
-        "200":
+        '200':
           description: |
             **成功** → `{ ok: true }`；
             **业务失败** → `{ ok: false, reason, message }`（业务结论不用 400/404 表达）。
@@ -2832,70 +2878,70 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/OkResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
+                  - $ref: '#/components/schemas/OkResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
           description: '请求体不是合法 JSON：`400` + `{"ok":false,"reason":"invalid-json"}`'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FailureResponse"
-        "413":
+                $ref: '#/components/schemas/FailureResponse'
+        '413':
           description: '解码后超过 768 KiB：`413` + `{"ok":false,"reason":"payload-too-large"}`'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
-  "/dsh-pet-7340/sound/{file}":
+  '/dsh-pet-7340/sound/{file}':
     get:
       tags: [Assets]
       operationId: getSound
       summary: 获取点击音效文件
       description: 从包内 `assets/sound/` 读取（扁平结构，**没有** petId 段）；当前只有 `click-duck.wav`。
       parameters:
-        - $ref: "#/components/parameters/AssetFile"
+        - $ref: '#/components/parameters/AssetFile'
       responses:
-        "200":
+        '200':
           description: 音效文件
           content:
             application/octet-stream:
               schema:
                 type: string
                 format: binary
-        "404":
-          description: "音效不存在（`dsh-pet: sound not found`）"
+        '404':
+          description: '音效不存在（`dsh-pet: sound not found`）'
           content:
             text/plain:
               schema:
                 type: string
 
-  "/dsh-pet-7340/font/{file}":
+  '/dsh-pet-7340/font/{file}':
     get:
       tags: [Assets]
       operationId: getFont
       summary: 获取字体文件
       description: 从包内 `assets/fonts/` 读取（扁平结构，**没有** petId 段）。
       parameters:
-        - $ref: "#/components/parameters/AssetFile"
+        - $ref: '#/components/parameters/AssetFile'
       responses:
-        "200":
+        '200':
           description: 字体文件
           content:
             application/octet-stream:
               schema:
                 type: string
                 format: binary
-        "404":
-          description: "字体不存在（`dsh-pet: font not found`）"
+        '404':
+          description: '字体不存在（`dsh-pet: font not found`）'
           content:
             text/plain:
               schema:
                 type: string
 
-  "/dsh-pet-7340/pic/{file}":
+  '/dsh-pet-7340/pic/{file}':
     get:
       tags: [Assets]
       operationId: getPic
@@ -2920,9 +2966,9 @@ paths:
           `素材根` 是**标识符**（不是路径片段）：含分隔符 / 保留字符即 `400`，早于任何路径拼接判定。
           表情包名称即文件名（不含子目录），两者共用同一份防穿越校验。
       parameters:
-        - $ref: "#/components/parameters/AssetFile"
+        - $ref: '#/components/parameters/AssetFile'
       responses:
-        "200":
+        '200':
           description: 图片文件
           content:
             image/png:
@@ -2941,14 +2987,14 @@ paths:
               schema:
                 type: string
                 format: binary
-        "400":
-          description: "素材根含非法字符（`dsh-pet: invalid asset root`）"
+        '400':
+          description: '素材根含非法字符（`dsh-pet: invalid asset root`）'
           content:
             text/plain:
               schema:
                 type: string
-        "404":
-          description: "图片不存在（`dsh-pet: pic not found`）"
+        '404':
+          description: '图片不存在（`dsh-pet: pic not found`）'
           content:
             text/plain:
               schema:
@@ -3003,8 +3049,8 @@ paths:
                     maxLength: 32
                   example: [弹弓, 钓鱼]
       responses:
-        "200":
-          description: "成功 `{ ok: true }`；失败 `{ ok: false, reason, message }`"
+        '200':
+          description: '成功 `{ ok: true }`；失败 `{ ok: false, reason, message }`'
           content:
             application/json:
               schema:
@@ -3015,11 +3061,11 @@ paths:
                     type: boolean
                   reason:
                     type: string
-                    description: "失败原因：`bad-request` / `invalid-owner` / `invalid-labels` / `invalid-label` / `too-many-items` / `too-many-owners`"
+                    description: '失败原因：`bad-request` / `invalid-owner` / `invalid-labels` / `invalid-label` / `too-many-items` / `too-many-owners`'
                   message:
                     type: string
-        "400":
-          description: "请求体不是合法 JSON（`invalid JSON body`）"
+        '400':
+          description: '请求体不是合法 JSON（`invalid JSON body`）'
           content:
             application/json:
               schema:
@@ -3027,7 +3073,7 @@ paths:
                 properties:
                   error:
                     type: string
-        "405":
+        '405':
           description: 方法不允许（只接受 POST / DELETE）
     delete:
       tags: [Action]
@@ -3048,8 +3094,8 @@ paths:
             type: string
             maxLength: 64
       responses:
-        "200":
-          description: "成功 `{ ok: true, removed: 2 }`；失败 `{ ok: false, reason, message }`"
+        '200':
+          description: '成功 `{ ok: true, removed: 2 }`；失败 `{ ok: false, reason, message }`'
           content:
             application/json:
               schema:
@@ -3063,10 +3109,10 @@ paths:
                     description: 删掉的菜单项数（owner 不存在时 0）
                   reason:
                     type: string
-                    description: "失败原因：`invalid-owner`"
+                    description: '失败原因：`invalid-owner`'
                   message:
                     type: string
-        "405":
+        '405':
           description: 方法不允许（只接受 POST / DELETE）
 
   /dsh-pet-7340/menu/events:
@@ -3103,7 +3149,7 @@ paths:
             maximum: 10000
             default: 0
       responses:
-        "200":
+        '200':
           description: '成功 `{ ok: true, events }`；owner 不存在 `{ ok: false, reason: "unknown-owner" }`'
           content:
             application/json:
@@ -3117,13 +3163,13 @@ paths:
                     type: object
                     description: label → 触发它的 petId；null = 未触发（读取后已清空）
                     additionalProperties:
-                      type: [string, "null"]
+                      type: [string, 'null']
                   reason:
                     type: string
-                    description: "失败原因：`unknown-owner`（没注册过 / 被清除了 / 宿主重启过）"
+                    description: '失败原因：`unknown-owner`（没注册过 / 被清除了 / 宿主重启过）'
                   message:
                     type: string
-        "405":
+        '405':
           description: 方法不允许（只接受 GET）
 
   /dsh-pet-7340/menu/click:
@@ -3153,7 +3199,7 @@ paths:
                   description: 在哪只宠物上点的（多开时用于区分）
                   example: main
       responses:
-        "200":
+        '200':
           description: 上报结果
           content:
             application/json:
@@ -3165,7 +3211,7 @@ paths:
                   delivered:
                     type: boolean
                     description: false = 该项已不存在（正常竞态，不是错误）
-        "405":
+        '405':
           description: 方法不允许（只接受 POST）
 
   /dsh-pet-7340/todos:
@@ -3183,14 +3229,14 @@ paths:
         一次提醒只由一只可见桌宠说出（网页端可见的优先），写进 `pets.<id>.say`。
         没有端在线（没有挂着长轮询的请求）时整拍跳过，等有端连上再补上这次提醒。
       responses:
-        "200":
+        '200':
           description: 待办清单
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/TodoListResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/TodoListResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
     post:
       tags: [Action]
       operationId: createTodo
@@ -3211,32 +3257,32 @@ paths:
                   maxLength: 200
                   example: 交周报
                 dueAt:
-                  type: [integer, "null"]
+                  type: [integer, 'null']
                   description: 到期时刻（epoch ms）；`null` / 不传 = 无期限
                   example: 1793000000000
       responses:
-        "200":
+        '200':
           description: '新建结果；正文为空 / 超长或 `dueAt` 非法时回 `ok: false` + `bad-request`'
           content:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/TodoResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
+                  - $ref: '#/components/schemas/TodoResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
           description: '请求体不是 JSON 对象：`400` + `{"ok":false,"reason":"invalid-json"}`'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FailureResponse"
-        "413":
+                $ref: '#/components/schemas/FailureResponse'
+        '413':
           description: '请求体超过 16 KiB：`413` + `{"ok":false,"reason":"payload-too-large"}`'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
   /dsh-pet-7340/todos/{id}:
     patch:
@@ -3247,7 +3293,7 @@ paths:
         只写请求体里出现的字段，`text` / `dueAt` / `done` 至少要给一个（空对象回 `bad-request`）。
         勾选完成会记 `completedAt`；**重新打开或改期限都会清空提醒排期**，按新状态重新计时。
       parameters:
-        - $ref: "#/components/parameters/TodoIdPath"
+        - $ref: '#/components/parameters/TodoIdPath'
       requestBody:
         required: true
         content:
@@ -3259,43 +3305,43 @@ paths:
                   type: string
                   maxLength: 200
                 dueAt:
-                  type: [integer, "null"]
+                  type: [integer, 'null']
                 done:
                   type: boolean
       responses:
-        "200":
+        '200':
           description: |
             更新结果。id 不存在时回 `ok: false` + `todo-not-found`；字段非法回 `bad-request`。
           content:
             application/json:
               schema:
                 oneOf:
-                  - $ref: "#/components/schemas/TodoResponse"
-                  - $ref: "#/components/schemas/FailureResponse"
-        "400":
+                  - $ref: '#/components/schemas/TodoResponse'
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
           description: '请求体不是 JSON 对象：`400` + `{"ok":false,"reason":"invalid-json"}`'
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FailureResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/FailureResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
     delete:
       tags: [Action]
       operationId: deleteTodo
       summary: 删除一条待办
       description: '幂等：id 不存在也回 `ok: true`，`removed: 0`。'
       parameters:
-        - $ref: "#/components/parameters/TodoIdPath"
+        - $ref: '#/components/parameters/TodoIdPath'
       responses:
-        "200":
+        '200':
           description: 删除结果
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/TodoRemovedResponse"
-        "405":
-          $ref: "#/components/responses/MethodNotAllowed"
+                $ref: '#/components/schemas/TodoRemovedResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 
 components:
   parameters:
@@ -3393,14 +3439,14 @@ components:
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/FailureResponse"
+            $ref: '#/components/schemas/FailureResponse'
 
     InternalError:
       description: '宿主未预期异常：`500` + `{ "ok": false, "reason": "internal-error", "message": "..." }`（真实原因只进宿主日志）'
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/FailureResponse"
+            $ref: '#/components/schemas/FailureResponse'
 
   schemas:
     OkResponse:
@@ -3495,7 +3541,7 @@ components:
           type: string
           description: 市，如「南昌市」；定位失败时不出现。
         weather:
-          $ref: "#/components/schemas/EnvironmentWeather"
+          $ref: '#/components/schemas/EnvironmentWeather'
         petId:
           type: string
           description: |
@@ -3621,7 +3667,7 @@ components:
             所以它确实不会再播完，是"打断"而不是"暂停"）。
         matched:
           type: boolean
-          description: "`true` = 等到了 `wait` 里的状态；`false` = 超时返回"
+          description: '`true` = 等到了 `wait` 里的状态；`false` = 超时返回'
 
     PollState:
       type: object
@@ -3645,15 +3691,15 @@ components:
           required: [balance, workStatus, notify, config, focusSession]
           properties:
             balance:
-              $ref: "#/components/schemas/BalanceLeaf"
+              $ref: '#/components/schemas/BalanceLeaf'
             workStatus:
-              $ref: "#/components/schemas/WorkStatusLeaf"
+              $ref: '#/components/schemas/WorkStatusLeaf'
             notify:
-              $ref: "#/components/schemas/NotifyLeaf"
+              $ref: '#/components/schemas/NotifyLeaf'
             config:
-              $ref: "#/components/schemas/ConfigLeaf"
+              $ref: '#/components/schemas/ConfigLeaf'
             focusSession:
-              $ref: "#/components/schemas/FocusSessionLeaf"
+              $ref: '#/components/schemas/FocusSessionLeaf'
         pets:
           type: object
           description: 每只宠物各自一份；键是宠物 id（**可含点号，勿切分**）
@@ -3662,17 +3708,17 @@ components:
             required: [say, anim, position, throw, lock, sleep]
             properties:
               say:
-                $ref: "#/components/schemas/SayLeaf"
+                $ref: '#/components/schemas/SayLeaf'
               anim:
-                $ref: "#/components/schemas/AnimLeaf"
+                $ref: '#/components/schemas/AnimLeaf'
               position:
-                $ref: "#/components/schemas/PositionLeaf"
+                $ref: '#/components/schemas/PositionLeaf'
               throw:
-                $ref: "#/components/schemas/ThrowLeaf"
+                $ref: '#/components/schemas/ThrowLeaf'
               lock:
-                $ref: "#/components/schemas/LockLeaf"
+                $ref: '#/components/schemas/LockLeaf'
               sleep:
-                $ref: "#/components/schemas/SleepLeaf"
+                $ref: '#/components/schemas/SleepLeaf'
       examples:
         typical:
           summary: 一只有余额与碎碎念的宠物
@@ -3688,10 +3734,10 @@ components:
                   data:
                     wallets:
                       - currency: CNY
-                        total: "42.00"
-                        granted: "10.00"
-                        toppedUp: "32.00"
-                        fullBalance: "20"
+                        total: '42.00'
+                        granted: '10.00'
+                        toppedUp: '32.00'
+                        fullBalance: '20'
               workStatus:
                 counter: 1755000000100
                 data:
@@ -3736,15 +3782,15 @@ components:
       required: [counter, data]
       properties:
         counter:
-          $ref: "#/components/schemas/Counter"
+          $ref: '#/components/schemas/Counter'
         data:
           description: |
             `BalanceState`；`null` = 从未写过。
             由宿主周期刷新（`eventsRefreshSec.balance`，默认 1800 秒）或 `POST /balance` 写入。
           oneOf:
-            - $ref: "#/components/schemas/BalanceView"
-            - $ref: "#/components/schemas/BalanceUnavailable"
-            - type: "null"
+            - $ref: '#/components/schemas/BalanceView'
+            - $ref: '#/components/schemas/BalanceUnavailable'
+            - type: 'null'
 
     BalanceView:
       type: object
@@ -3839,21 +3885,21 @@ components:
               total:
                 type: string
                 description: 该币种总余额（字符串，与上游一致；**可能为负数 = 透支**）
-                example: "8.16"
+                example: '8.16'
               granted:
                 type: string
                 description: 赠送额度（官方路由原样透传；账号路由按同币种赠金钱包配出，没有则 "0.00"）
-                example: "3.85"
+                example: '3.85'
               toppedUp:
                 type: string
                 description: 充值额度
-                example: "4.31"
+                example: '4.31'
               fullBalance:
                 type: string
                 description: |
                   该币种的档位基准（同币种单位）——余额 ≥ 该值视为未消耗。
                   缺省 = 这个币种没有基准，不参与档位折算（不替它猜一个）。DeepSeek：CNY 20 / USD 5。
-                example: "20"
+                example: '20'
         points:
           type: object
           description: |
@@ -3869,13 +3915,13 @@ components:
             total:
               type: string
               description: 当前余额（字符串，与上游一致；不做换算、不重算）
-              example: "800"
+              example: '800'
             full:
               type: string
               description: |
                 档位基准（同 unit 的数值）——余额 ≥ 该值视为未消耗。
                 缺省 = 没有基准，不参与百分比折算、不播档位动画（不替它猜一个）。
-              example: "1000"
+              example: '1000'
 
     BalanceUnavailable:
       type: object
@@ -3905,7 +3951,7 @@ components:
       required: [counter, data]
       properties:
         counter:
-          $ref: "#/components/schemas/Counter"
+          $ref: '#/components/schemas/Counter'
         data:
           description: |
             `WorkStatusSnapshot`；`null` = 从未写过。
@@ -3913,8 +3959,8 @@ components:
             `approval/asked`、`turn/end`）聚合后写入；也可由 `POST /work-status`
             从外部写入固定槽 `api`。
           oneOf:
-            - $ref: "#/components/schemas/WorkStatusSnapshot"
-            - type: "null"
+            - $ref: '#/components/schemas/WorkStatusSnapshot'
+            - type: 'null'
 
     WorkStatusSnapshot:
       type: object
@@ -3927,27 +3973,27 @@ components:
           oneOf:
             - type: string
               enum: [thinking, working, result, waiting, success, error]
-            - type: "null"
+            - type: 'null'
         task:
           description: 当前任务详情（由 todo / write 工具提供），可为 `null`
           oneOf:
             - type: string
-            - type: "null"
+            - type: 'null'
 
     NotifyLeaf:
       type: object
       required: [counter, data]
       properties:
         counter:
-          $ref: "#/components/schemas/Counter"
+          $ref: '#/components/schemas/Counter'
         data:
           description: |
             通知帧；`null` = 从未写过。
             由宿主监听 DSH 宿主事件生成，浏览器轮询到变化后弹系统 toast。
             **单槽**：新通知直接覆盖旧的，不排队（1 秒轮询下同一拍只处理最新一条）。
           oneOf:
-            - $ref: "#/components/schemas/NotifyFrame"
-            - type: "null"
+            - $ref: '#/components/schemas/NotifyFrame'
+            - type: 'null'
 
     ConfigLeaf:
       type: object
@@ -3967,7 +4013,7 @@ components:
         （早先的做法等于每拍读一次盘），改完需要重载。
       properties:
         counter:
-          $ref: "#/components/schemas/Counter"
+          $ref: '#/components/schemas/Counter'
         data:
           type: object
           description: 恒为 `{}`（空对象）。不要从这里读配置内容——去 `GET /config`。
@@ -3981,10 +4027,10 @@ components:
         `data` 为 `null` 表示从未写过。
       properties:
         counter:
-          $ref: "#/components/schemas/Counter"
+          $ref: '#/components/schemas/Counter'
         data:
           oneOf:
-            - type: "null"
+            - type: 'null'
             - type: object
               required: [sessionId, ts]
               properties:
@@ -3998,17 +4044,17 @@ components:
 
     NotifyFrame:
       oneOf:
-        - $ref: "#/components/schemas/TurnEndFrame"
-        - $ref: "#/components/schemas/ApprovalFrame"
-        - $ref: "#/components/schemas/QuestionFrame"
-        - $ref: "#/components/schemas/AgentErrorFrame"
+        - $ref: '#/components/schemas/TurnEndFrame'
+        - $ref: '#/components/schemas/ApprovalFrame'
+        - $ref: '#/components/schemas/QuestionFrame'
+        - $ref: '#/components/schemas/AgentErrorFrame'
       discriminator:
         propertyName: type
         mapping:
-          session/event: "#/components/schemas/TurnEndFrame"
-          approval/requested: "#/components/schemas/ApprovalFrame"
-          question/requested: "#/components/schemas/QuestionFrame"
-          host/agent-error: "#/components/schemas/AgentErrorFrame"
+          session/event: '#/components/schemas/TurnEndFrame'
+          approval/requested: '#/components/schemas/ApprovalFrame'
+          question/requested: '#/components/schemas/QuestionFrame'
+          host/agent-error: '#/components/schemas/AgentErrorFrame'
 
     TurnEndFrame:
       type: object
@@ -4019,7 +4065,7 @@ components:
           type: string
           const: session/event
         sessionId:
-          $ref: "#/components/schemas/NotifySessionId"
+          $ref: '#/components/schemas/NotifySessionId'
         event:
           type: object
           required: [type, data]
@@ -4051,7 +4097,7 @@ components:
           type: string
           const: approval/requested
         sessionId:
-          $ref: "#/components/schemas/NotifySessionId"
+          $ref: '#/components/schemas/NotifySessionId'
         toolName:
           type: string
           description: 申请权限的工具名（可选）
@@ -4068,7 +4114,7 @@ components:
           type: string
           const: question/requested
         sessionId:
-          $ref: "#/components/schemas/NotifySessionId"
+          $ref: '#/components/schemas/NotifySessionId'
         questions:
           type: array
           minItems: 1
@@ -4103,7 +4149,7 @@ components:
       required: [counter, data]
       properties:
         counter:
-          $ref: "#/components/schemas/Counter"
+          $ref: '#/components/schemas/Counter'
         data:
           description: |
             该宠物要播的动画；`null` = 从未写过。
@@ -4112,8 +4158,8 @@ components:
             必须存在于该宠物的动画池内）或 `url`（第三方自带的完整地址，不查池）——两者**恰好一个**，
             都由 `POST /anim` 在写入前保证。
           oneOf:
-            - $ref: "#/components/schemas/Anim"
-            - type: "null"
+            - $ref: '#/components/schemas/Anim'
+            - type: 'null'
 
     Anim:
       type: object
@@ -4151,15 +4197,15 @@ components:
       required: [counter, data]
       properties:
         counter:
-          $ref: "#/components/schemas/Counter"
+          $ref: '#/components/schemas/Counter'
         data:
           description: |
             该宠物要挪到的位置；`null` = 从未写过。
             **这是指令不是状态上报**：宿主写、渲染端读来挪宠物，渲染端**不往回写**。
             由 `POST /position` 写入。
           oneOf:
-            - $ref: "#/components/schemas/PositionCue"
-            - type: "null"
+            - $ref: '#/components/schemas/PositionCue'
+            - type: 'null'
 
     PositionCue:
       type: object
@@ -4187,15 +4233,15 @@ components:
       required: [counter, data]
       properties:
         counter:
-          $ref: "#/components/schemas/Counter"
+          $ref: '#/components/schemas/Counter'
         data:
           description: |
             该宠物要受的抛掷初速度；`null` = 从未写过。
             **这是指令不是状态上报**：宿主写、渲染端读来抛掷，渲染端**不往回写**。
             由 `POST /throw` 写入。
           oneOf:
-            - $ref: "#/components/schemas/ThrowCue"
-            - type: "null"
+            - $ref: '#/components/schemas/ThrowCue'
+            - type: 'null'
 
     ThrowCue:
       type: object
@@ -4216,7 +4262,7 @@ components:
       required: [counter, data]
       properties:
         counter:
-          $ref: "#/components/schemas/Counter"
+          $ref: '#/components/schemas/Counter'
         data:
           description: |
             该宠物的说话指令；`null` = 从未写过。**两种形态**：`Say`（弹一个气泡）与
@@ -4224,16 +4270,16 @@ components:
             **碎碎念、命令气泡、对话回复共用这一个叶子**——前端本来就是同一条展示链路
             （同一个气泡槽、同一批 `events.whisper` 动画）。
           oneOf:
-            - $ref: "#/components/schemas/Say"
-            - $ref: "#/components/schemas/SayClear"
-            - type: "null"
+            - $ref: '#/components/schemas/Say'
+            - $ref: '#/components/schemas/SayClear'
+            - type: 'null'
 
     SleepLeaf:
       type: object
       required: [counter, data]
       properties:
         counter:
-          $ref: "#/components/schemas/Counter"
+          $ref: '#/components/schemas/Counter'
         data:
           description: |
             该宠物的**睡觉状态**；`null` = 从未写过（视为醒着）。由 `POST /sleep` / `POST /wake` 写入。
@@ -4245,14 +4291,14 @@ components:
             余额 / 工作状态 / 待办提醒）与手动触发（说话 / 聊天 / 点播动画）一律按睡觉处理；
             可拖拽但保持睡姿。宿主侧同样据此跳过自动循环并拒绝接口。
           oneOf:
-            - $ref: "#/components/schemas/SleepState"
-            - type: "null"
+            - $ref: '#/components/schemas/SleepState'
+            - type: 'null'
 
     SleepState:
       description: 睡觉状态的两种形态，由 `sleeping` 字段区分。
       oneOf:
-        - $ref: "#/components/schemas/SleepOn"
-        - $ref: "#/components/schemas/SleepOff"
+        - $ref: '#/components/schemas/SleepOn'
+        - $ref: '#/components/schemas/SleepOff'
 
     SleepOn:
       type: object
@@ -4289,7 +4335,7 @@ components:
       required: [counter, data]
       properties:
         counter:
-          $ref: "#/components/schemas/Counter"
+          $ref: '#/components/schemas/Counter'
         data:
           description: |
             该宠物的**占用锁状态**（issue #122 第 4 项）；`null` = 从未写过（视为没有占用）。
@@ -4306,14 +4352,14 @@ components:
 
             **不含 `lockId`**：那是持锁者的凭证，不放进人人可读的 `/state`。
           oneOf:
-            - $ref: "#/components/schemas/LockState"
-            - type: "null"
+            - $ref: '#/components/schemas/LockState'
+            - type: 'null'
 
     LockState:
       description: 占用锁的两种形态，由 `locked` 字段名区分。
       oneOf:
-        - $ref: "#/components/schemas/LockOn"
-        - $ref: "#/components/schemas/LockOff"
+        - $ref: '#/components/schemas/LockOn'
+        - $ref: '#/components/schemas/LockOff'
 
     LockOn:
       type: object
@@ -4559,7 +4605,7 @@ components:
           enum: [web, desktop, both, none]
           description: 显示在哪：仅浏览器 / 仅桌面 / 两者 / 都不显示
         position:
-          $ref: "#/components/schemas/Position"
+          $ref: '#/components/schemas/Position'
 
     SaveConfigRequest:
       type: object
@@ -4569,7 +4615,7 @@ components:
           type: array
           minItems: 1
           items:
-            $ref: "#/components/schemas/PetEntry"
+            $ref: '#/components/schemas/PetEntry'
         notificationsEnabled:
           type: boolean
         notifyWhenFocused:
@@ -4671,7 +4717,7 @@ components:
           type: string
           enum: [web, desktop, both, none]
         position:
-          $ref: "#/components/schemas/Position"
+          $ref: '#/components/schemas/Position'
         whisperPrompt:
           type: string
           description: 该宠物的人设提示词（碎碎念与对话共用）
@@ -4679,9 +4725,9 @@ components:
           type: integer
           description: 对话记忆轮数（1 轮 = 1 问 1 答）
         whisperModel:
-          $ref: "#/components/schemas/ModelSelection"
+          $ref: '#/components/schemas/ModelSelection'
         chatModel:
-          $ref: "#/components/schemas/ModelSelection"
+          $ref: '#/components/schemas/ModelSelection'
         whisperImageEnabled:
           type: boolean
         chatImageEnabled:
@@ -4728,7 +4774,7 @@ components:
           type: string
           description: 正文（trim 后 1–200 个码点）
         dueAt:
-          type: [integer, "null"]
+          type: [integer, 'null']
           description: 到期时刻（epoch ms）；null = 无期限，永不提醒
         done:
           type: boolean
@@ -4737,9 +4783,9 @@ components:
         updatedAt:
           type: integer
         completedAt:
-          type: [integer, "null"]
+          type: [integer, 'null']
         lastRemindedAt:
-          type: [integer, "null"]
+          type: [integer, 'null']
           description: 上次提醒时刻；内部字段，前端面板不消费
 
     TodoListResponse:
@@ -4751,7 +4797,7 @@ components:
         todos:
           type: array
           items:
-            $ref: "#/components/schemas/Todo"
+            $ref: '#/components/schemas/Todo'
 
     TodoResponse:
       type: object
@@ -4760,7 +4806,7 @@ components:
         ok:
           type: boolean
         todo:
-          $ref: "#/components/schemas/Todo"
+          $ref: '#/components/schemas/Todo'
         reason:
           type: string
           description: '失败原因（如 `bad-request` / `todo-not-found`）'

@@ -190,6 +190,8 @@ export type SayCue =
       duration?: number;
       anim?: boolean;
       voiceTo?: VoiceTarget;
+      /** true 表示流式生成中的中间预览帧；非终态，聊天面板忽略这一拍的历史重拉。 */
+      streaming?: boolean;
     }
   | { kind: 'clear' };
 
@@ -209,6 +211,7 @@ export function readSay(leaf: StateLeaf): SayCue | null {
     anim?: unknown;
     voiceTo?: unknown;
     clear?: unknown;
+    streaming?: unknown;
   };
   // 清空指令优先：它不带 text，所以必须排在文本校验前面
   if (d.clear === true) return { kind: 'clear' };
@@ -225,6 +228,8 @@ export function readSay(leaf: StateLeaf): SayCue | null {
     anim: typeof d.anim === 'boolean' ? d.anim : undefined,
     // 只认两个合法字面量：写错的一端名等于「不指定」，消费端据此不念
     voiceTo: d.voiceTo === 'web' || d.voiceTo === 'desktop' ? d.voiceTo : undefined,
+    // 仅在显式为 true 时带上该字段，保持非流式叶子的对象形状与既有契约一致
+    ...(d.streaming === true ? { streaming: true } : {}),
   };
 }
 

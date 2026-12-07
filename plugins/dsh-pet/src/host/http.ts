@@ -219,6 +219,8 @@ export type RouteResult =
   | { kind: 'json'; status: number; obj: unknown; headers?: Record<string, string> }
   | { kind: 'text'; status: number; body: string }
   | { kind: 'file'; file: string; contentType: string }
+  /** SSE 流式响应（如 POST /chat/stream）：由 HTTP 路由层接管响应头与连接中止信号。 */
+  | { kind: 'sse'; run: (emit: (event: string, data: unknown) => void, signal: AbortSignal) => Promise<void> }
   /** 无需应答：调用方在挂起等待期间已断开（见 /playback 的等待分支）——消费方直接收尾，不写 */
   | { kind: 'none' };
 

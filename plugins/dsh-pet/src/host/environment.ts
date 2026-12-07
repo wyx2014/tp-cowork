@@ -6,9 +6,15 @@
  * force 时跳过缓存的读取强制重查，成功后照常覆盖缓存。
  * @module dsh-pet/src/host/environment
  */
-import { locateCity } from './ip-city.ts';
-import { fetchUapiWeather } from './uapi.ts';
-import { queryWeather, type WeatherSnapshot } from './weather.ts';
+import { locateCity, peekCachedCity } from './ip-city.ts';
+import { fetchUapiWeather, peekUapiWeather } from './uapi.ts';
+import { peekCachedWeather, queryWeather, type WeatherSnapshot } from './weather.ts';
+
+/** 后台自动预取环境时的单端点超时（ms）：短超时不拖累后台连接池，手动查天气仍走默认 15s。 */
+export const BACKGROUND_ENV_TIMEOUT_MS = 4_000;
+
+/** 后台自动预取环境时的重试次数：0 次（结合负缓存，内网快速失败后静默冷却）。 */
+export const BACKGROUND_ENV_RETRIES = 0;
 
 /** 可注入的依赖（测试用）。 */
 export interface EnvironmentDeps {
@@ -18,10 +24,22 @@ export interface EnvironmentDeps {
   readonly sleep?: (ms: number) => Promise<void>;
   /** 注入的时钟（ms）；缺省 `Date.now`。 */
   readonly now?: () => number;
-  /** 跳过缓存读取强制重查。 */
+  /** 跳过缓存（含失败负缓存）强制重查。 */
   readonly force?: boolean;
   /** 覆盖配置里的城市（测试用）；生产走 {@link setCityProvider}。 */
   readonly city?: string;
+  /** 单次请求超时（ms）；后台预取传更短超时。 */
+  readonly timeoutMs?: number;
+  /** 失败重试次数；后台预取传 0。 */
+  readonly retries?: number;
+}
+
+/** 后台异步预取的防重入句柄（同一时刻最多跑一轮后台刷新）。 */
+let backgroundRefreshInFlight: Promise<EnvironmentFacts> | null = null;
+
+/** 清空后台预取句柄。 @internal 仅测试使用。 */
+export function resetEnvironmentRefresh(): void {
+  backgroundRefreshInFlight = null;
 }
 
 /** 配置里的天气城市读取口；宿主启动时注入一次，两条取数路径因此自动一致。 */
@@ -47,6 +65,80 @@ export interface EnvironmentFacts {
   readonly city?: string;
   /** 可用的当前天气；查不到时缺省。 */
   readonly weather?: WeatherSnapshot;
+}
+
+/** 后台异步触发一次环境预取：绝不抛错、不阻塞调用方，且并发去重。 */
+function scheduleBackgroundRefresh(deps: EnvironmentDeps): void {
+  if (backgroundRefreshInFlight !== null) return;
+  const task = currentEnvironment({
+    ...deps,
+    force: false,
+    timeoutMs: deps.timeoutMs ?? BACKGROUND_ENV_TIMEOUT_MS,
+    retries: deps.retries ?? BACKGROUND_ENV_RETRIES,
+  })
+    .catch(() => ({}))
+    .finally(() => {
+      if (backgroundRefreshInFlight === task) backgroundRefreshInFlight = null;
+    });
+  backgroundRefreshInFlight = task;
+}
+
+/**
+ * 同步读取已缓存的环境事实（0ms 返回，绝不阻塞对话热路径）。
+ *
+ * 命中未过期的内存缓存直接返回；未命中且不处于失败负缓存冷却期时，默认触发一次后台异步预取，
+ * 本轮先返回已知片段或 `{}`，下轮对话即可无缝带上环境上下文。
+ *
+ * @param deps - 可注入的时钟、城市覆盖、`refresh` 开关与测试用 `fetchImpl`。
+ * @returns 当前立即可用的环境事实。
+ */
+export function peekCachedEnvironment(deps: EnvironmentDeps & { readonly refresh?: boolean } = {}): EnvironmentFacts {
+  const city = (deps.city ?? cityProvider() ?? '').trim();
+  const now = deps.now;
+  // 测试环境未显式注入 fetchImpl 时不触发后台真实联网，避免单测残留外网连接。
+  const canRefresh =
+    deps.refresh !== false && (deps.fetchImpl !== undefined || process.env.NODE_TEST_CONTEXT === undefined);
+
+  const uapi = peekUapiWeather({ ...(city === '' ? {} : { city }), ...(now === undefined ? {} : { now }) });
+  if (uapi.hit && uapi.value !== null) {
+    return {
+      ...(uapi.value.region === '' ? {} : { region: uapi.value.region }),
+      city: uapi.value.city,
+      weather: uapi.value.weather,
+    };
+  }
+  if (city !== '') {
+    const weather = peekCachedWeather(city, now === undefined ? {} : { now });
+    if (weather.hit && weather.value !== null) {
+      return { city: weather.value.city, weather: weather.value };
+    }
+    if (canRefresh && (!uapi.negative || !weather.negative)) {
+      scheduleBackgroundRefresh({ ...deps, city });
+    }
+    return { city };
+  }
+  const located = peekCachedCity(now === undefined ? {} : { now });
+  if (located.hit && located.value !== null) {
+    const weather = peekCachedWeather(located.value.city, now === undefined ? {} : { now });
+    if (weather.hit && weather.value !== null) {
+      return {
+        ...(located.value.region === '' ? {} : { region: located.value.region }),
+        city: located.value.city,
+        weather: weather.value,
+      };
+    }
+    if (canRefresh && (!uapi.negative || !weather.negative)) {
+      scheduleBackgroundRefresh(deps);
+    }
+    return {
+      ...(located.value.region === '' ? {} : { region: located.value.region }),
+      city: located.value.city,
+    };
+  }
+  if (canRefresh && (!uapi.negative || !located.negative)) {
+    scheduleBackgroundRefresh(deps);
+  }
+  return {};
 }
 
 /**

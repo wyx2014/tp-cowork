@@ -246,6 +246,60 @@ export async function fetchHistory(petId: string): Promise<ChatMessageView[]> {
   return toChatMessages(await res.json());
 }
 
+/** 发送回执（兼容旧非流式端点）。 */
+export type SendMessageResult = { ok: true } | { ok: false; message: string };
+
+/** 流式对话阶段提示（来自 SSE `status` 事件）。 */
+export interface ChatStreamStatus {
+  readonly phase: string;
+  readonly toolName?: string;
+  readonly text?: string;
+}
+
+/** 流式对话增量回调。 */
+export interface ChatStreamCallbacks {
+  readonly onDelta?: (delta: string, fullText: string) => void;
+  readonly onStatus?: (status: ChatStreamStatus) => void;
+}
+
+/** 流式对话最终结果：`fallback: true` 表示旧宿主不支持 `/chat/stream` 已回退 `/chat`。 */
+export type ChatStreamResult =
+  | {
+      readonly ok: true;
+      readonly fallback?: false;
+      readonly text: string;
+      readonly ts: number;
+      readonly image?: string;
+      readonly action?: string;
+      readonly userImage?: ChatImageRef;
+    }
+  | { readonly ok: true; readonly fallback: true }
+  | { readonly ok: false; readonly message: string };
+
+/** 流式请求硬超时（ms）：与宿主 Agent 工具调用上限对齐。 */
+const STREAM_TIMEOUT_MS = 120_000;
+
+/**
+ * 解析一段 SSE 帧文本（`event:` / `data:` 行）。
+ *
+ * @param rawFrame - 以空行分隔出的单个事件帧。
+ * @returns 事件名与 data 原文；注释帧或空帧返回 null。
+ */
+export function parseSseFrame(rawFrame: string): { readonly event: string; readonly data: string } | null {
+  let event = 'message';
+  const dataLines: string[] = [];
+  for (const rawLine of rawFrame.split(/\r?\n/)) {
+    if (rawLine === '' || rawLine.startsWith(':')) continue;
+    const colon = rawLine.indexOf(':');
+    const field = colon === -1 ? rawLine : rawLine.slice(0, colon);
+    const value = colon === -1 ? '' : rawLine.slice(colon + 1).replace(/^ /, '');
+    if (field === 'event') event = value || 'message';
+    else if (field === 'data') dataLines.push(value);
+  }
+  if (dataLines.length === 0) return null;
+  return { event, data: dataLines.join('\n') };
+}
+
 /**
  * 发一句给某只宠物。
  *
@@ -259,11 +313,133 @@ export async function sendMessage(
   petId: string,
   text: string,
   attachment?: ChatAttachment,
-): Promise<{ ok: true } | { ok: false; message: string }> {
+): Promise<SendMessageResult> {
   // surface=any：对话窗口不看渲染结果，隐藏（display: none）的宠物也应当能对话
   const url = ROUTE_PATH + '/chat?pet=' + encodeURIComponent(petId) + '&surface=any';
   const result = await sendChat(url, text, attachment);
   return result.ok ? { ok: true } : { ok: false, message: result.message ?? result.reason };
+}
+
+/**
+ * 流式发一句给某只宠物（`POST /chat/stream` SSE）。
+ *
+ * 收到首字增量立即回调 `onDelta`，工具/技能执行阶段回调 `onStatus`，结束返回终态消息字段供面板原地追加
+ * （无需再全量重拉 `GET /chat?rounds=200`）。旧宿主返回 404/405 时自动回退到非流式 {@link sendMessage}。
+ */
+export async function sendMessageStream(
+  petId: string,
+  text: string,
+  attachment?: ChatAttachment,
+  callbacks?: ChatStreamCallbacks,
+  signal?: AbortSignal,
+): Promise<ChatStreamResult> {
+  const url = ROUTE_PATH + '/chat/stream?pet=' + encodeURIComponent(petId) + '&surface=any';
+  const timeoutSignal = AbortSignal.timeout(STREAM_TIMEOUT_MS);
+  const combinedSignal = signal === undefined ? timeoutSignal : AbortSignal.any([signal, timeoutSignal]);
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+    body: JSON.stringify(attachment ? { text, attachment } : { text }),
+    signal: combinedSignal,
+  });
+
+  if (res.status === 404 || res.status === 405) {
+    const fallback = await sendMessage(petId, text, attachment);
+    return fallback.ok ? { ok: true, fallback: true } : fallback;
+  }
+
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!contentType.includes('text/event-stream') || res.body === null) {
+    const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (raw && raw.ok === true) return { ok: true, fallback: true };
+    const message =
+      typeof raw?.message === 'string'
+        ? raw.message
+        : typeof raw?.reason === 'string'
+          ? raw.reason
+          : 'chat/stream HTTP ' + res.status;
+    return { ok: false, message };
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finished: ChatStreamResult | null = null;
+
+  const consumeFrame = (frameText: string): void => {
+    const frame = parseSseFrame(frameText);
+    if (frame === null) return;
+    let payload: Record<string, unknown> | null = null;
+    try {
+      const parsed: unknown = JSON.parse(frame.data);
+      if (parsed && typeof parsed === 'object') payload = parsed as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (payload === null) return;
+    if (frame.event === 'status') {
+      const phase = typeof payload.phase === 'string' ? payload.phase : '';
+      if (phase !== '') {
+        callbacks?.onStatus?.({
+          phase,
+          toolName: typeof payload.toolName === 'string' ? payload.toolName : undefined,
+          text: typeof payload.text === 'string' ? payload.text : undefined,
+        });
+      }
+      return;
+    }
+    if (frame.event === 'delta') {
+      const delta = typeof payload.delta === 'string' ? payload.delta : '';
+      const fullText = typeof payload.text === 'string' ? payload.text : delta;
+      callbacks?.onDelta?.(delta, fullText);
+      return;
+    }
+    if (frame.event === 'error') {
+      const msg =
+        typeof payload.message === 'string'
+          ? payload.message
+          : typeof payload.reason === 'string'
+            ? payload.reason
+            : 'generate-error';
+      finished = { ok: false, message: msg };
+      return;
+    }
+    if (frame.event === 'done') {
+      const replyText = typeof payload.text === 'string' ? payload.text : '';
+      const ts = typeof payload.ts === 'number' && Number.isFinite(payload.ts) ? payload.ts : Date.now();
+      const image = typeof payload.image === 'string' && payload.image !== '' ? payload.image : undefined;
+      const action = typeof payload.action === 'string' && payload.action !== '' ? payload.action : undefined;
+      const userImage = imageRefOf(payload.userImage);
+      finished = {
+        ok: true,
+        text: replyText,
+        ts,
+        ...(image === undefined ? {} : { image }),
+        ...(action === undefined ? {} : { action }),
+        ...(userImage === undefined ? {} : { userImage }),
+      };
+    }
+  };
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split(/\r?\n\r?\n/);
+      buffer = parts.pop() ?? '';
+      for (const part of parts) {
+        consumeFrame(part);
+        if (finished !== null) return finished;
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim() !== '') consumeFrame(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+
+  return finished ?? { ok: false, message: '对话流意外中断' };
 }
 
 /** 把删除响应收窄成回执；`ts` 为空 = 清空整只。 */

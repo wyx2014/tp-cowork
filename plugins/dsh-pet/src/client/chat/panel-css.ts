@@ -311,6 +311,27 @@ export const PANEL_CSS = `
   white-space: pre-wrap;
 }
 
+.pet-chat-stream-status {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+  margin-bottom: ${px(SIZE.gapTight)};
+}
+
+.pet-chat-stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: var(--dsw-alias-label-secondary);
+  animation: pet-chat-cursor-blink 1s steps(1, end) infinite;
+}
+
+@keyframes pet-chat-cursor-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
 .pet-chat-msg.is-me .pet-chat-bubble {
   background: var(--dsw-specific-bubble);
   color: var(--dsw-alias-label-primary);

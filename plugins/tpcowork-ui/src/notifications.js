@@ -58,8 +58,8 @@ export function watchSessionNotifications({ sessions, uiSession, uiWorkspace }, 
       const was = before.get(sessionId);
       if (was === undefined) continue;
       const row = rows[sessionId];
-      // Subagents report through their parent; scheduled runs are announced by Automation with their result.
-      if (!row || row.origin === 'subagent' || row.parentId || sessionId.startsWith('automation-')) continue;
+      // Subagents report through their parent; scheduled runs are announced by Automation; pet chats live in the pet UI.
+      if (!row || row.origin === 'subagent' || row.parentId || sessionId.startsWith('automation-') || sessionId.startsWith('dsh-pet-')) continue;
       const title = row.displayTitle?.trim();
       const task = title ? t('notifyTask', { title }) : undefined;
       const pending = current.pendingInteraction;

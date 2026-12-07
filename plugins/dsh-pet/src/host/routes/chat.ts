@@ -32,6 +32,20 @@ export async function handleChatRoutes(deps: PetRouteDeps, input: RouteInput): P
     }
   }
 
+  // 流式对话（SSE）：POST /chat/stream 复用同一份入参校验与 chatWithPet，增量推送 status / delta / done / error。
+  if (rest === 'chat/stream') {
+    if (method !== 'POST') return methodNotAllowed();
+    try {
+      let cfgCache: Record<string, Record<string, unknown>> | undefined;
+      const cfg = (): Record<string, Record<string, unknown>> => (cfgCache ??= readAllConfig(configPaths));
+      const who = requirePet(url.searchParams, cfg, { surface: true });
+      if (!who.ok) return who.res;
+      return await postChatStream(deps, who.petId, body);
+    } catch (e) {
+      return failResult('generate-error', e instanceof Error ? e.message : String(e));
+    }
+  }
+
   // 对话：GET /chat 读最近记忆窗口（截尾 chatMemoryRounds 轮，一次读、不是轮询），
   // POST /chat 携带历史生成回复并写入记忆，DELETE /chat 删除记忆（按轮或整只）。
   // 记忆唯一读写方是 host（memory.json），浏览器与桌面天然共享同一份。
@@ -81,7 +95,7 @@ export async function handleChatRoutes(deps: PetRouteDeps, input: RouteInput): P
         return okResult({ ok: true, messages, rounds });
       }
       if (method === 'DELETE') return okResult(await deps.deleteHistory(petId, tsList));
-      return await postChat(deps, petId, body);
+      return await postChat(deps, petId, body, input.signal);
     } catch (e) {
       // 配置已由 readAllConfig 保证正确（不再有 config-error 分支）；其余（IO/LLM）→ generate-error
       return failResult('generate-error', e instanceof Error ? e.message : String(e));
@@ -109,27 +123,89 @@ function parseTsList(raws: readonly string[]): number[] | null {
 }
 
 /**
+ * 解析并校验 POST /chat 与 POST /chat/stream 共用的请求体。
+ */
+async function parseChatPost(
+  deps: PetRouteDeps,
+  body: string | undefined,
+): Promise<
+  | { readonly ok: true; readonly text: string; readonly ref?: PetImageRef }
+  | { readonly ok: false; readonly res: RouteResult }
+> {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = (JSON.parse(body ?? 'null') as Record<string, unknown> | null) ?? {};
+  } catch {
+    return { ok: false, res: invalidJson() };
+  }
+  const text = typeof parsed.text === 'string' ? parsed.text.trim() : '';
+  if (!text) return { ok: false, res: failResult('bad-request', '消息为空') };
+  if (text.length > 2000) return { ok: false, res: failResult('bad-request', '消息过长（限 2000 字）') };
+  const admitted = await admitImage(deps, parsed.attachment);
+  if (!admitted.ok) return { ok: false, res: admitted.res };
+  return { ok: true, text, ...(admitted.ref === undefined ? {} : { ref: admitted.ref }) };
+}
+
+/**
  * POST /chat：解析文本与可选图片，交给对话层生成回复。
  *
  * @param deps - 路由依赖。
  * @param petId - 已校验存在的宠物 id。
  * @param body - 请求体原文；不是合法 JSON 时回 400。
+ * @param signal - 可选客户端断连信号。
  * @returns 与加入图片前同形的应答：成功只带 `text`（配图时另有 `image`）。
  */
-async function postChat(deps: PetRouteDeps, petId: string, body: string | undefined): Promise<RouteResult> {
-  let parsed: Record<string, unknown>;
-  try {
-    parsed = (JSON.parse(body ?? 'null') as Record<string, unknown> | null) ?? {};
-  } catch {
-    return invalidJson();
-  }
-  const text = typeof parsed.text === 'string' ? parsed.text.trim() : '';
-  if (!text) return failResult('bad-request', '消息为空');
-  if (text.length > 2000) return failResult('bad-request', '消息过长（限 2000 字）');
-  // 图片缺省时直接返回空结论，下面的调用与加入图片前逐字一致（回归测试钉的就是这条）
-  const admitted = await admitImage(deps, parsed.attachment);
-  if (!admitted.ok) return admitted.res;
-  return okResult(await deps.chatWithPet(petId, text, admitted.ref));
+async function postChat(
+  deps: PetRouteDeps,
+  petId: string,
+  body: string | undefined,
+  signal?: AbortSignal,
+): Promise<RouteResult> {
+  const parsed = await parseChatPost(deps, body);
+  if (!parsed.ok) return parsed.res;
+  // 图片与信号缺省时走三参调用，与既有回归测试桩保持逐字一致。
+  const result =
+    signal === undefined
+      ? await deps.chatWithPet(petId, parsed.text, parsed.ref)
+      : await deps.chatWithPet(petId, parsed.text, parsed.ref, { signal });
+  return okResult(result);
+}
+
+/**
+ * POST /chat/stream：SSE 增量流式对话端点。
+ */
+async function postChatStream(deps: PetRouteDeps, petId: string, body: string | undefined): Promise<RouteResult> {
+  const parsed = await parseChatPost(deps, body);
+  if (!parsed.ok) return parsed.res;
+  return {
+    kind: 'sse',
+    run: async (emit, signal) => {
+      emit('status', { phase: 'thinking' });
+      try {
+        const result = await deps.chatWithPet(petId, parsed.text, parsed.ref, {
+          signal,
+          callbacks: {
+            onDelta: (delta, text) => emit('delta', { delta, text }),
+            onStatus: (status) => emit('status', status),
+          },
+        });
+        if (!result.ok) {
+          emit('error', { ok: false, reason: result.reason, message: result.message ?? result.reason });
+          return;
+        }
+        emit('done', {
+          ok: true,
+          text: result.text,
+          ts: result.ts ?? Date.now(),
+          ...(result.image === undefined ? {} : { image: result.image }),
+          ...(result.action === undefined ? {} : { action: result.action }),
+          ...(parsed.ref === undefined ? {} : { userImage: parsed.ref }),
+        });
+      } catch (e) {
+        emit('error', { ok: false, reason: 'generate-error', message: e instanceof Error ? e.message : String(e) });
+      }
+    },
+  };
 }
 
 /**

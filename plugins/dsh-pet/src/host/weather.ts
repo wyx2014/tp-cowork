@@ -17,8 +17,12 @@ export interface QueryWeatherDeps {
   readonly sleep?: (ms: number) => Promise<void>;
   /** 注入的时钟（ms）；缺省 `Date.now`，用于缓存判定。 */
   readonly now?: () => number;
-  /** 跳过坐标与天气两级缓存的读取强制重查；成功后照旧覆盖缓存，失败不动旧值。 */
+  /** 跳过坐标与天气两级缓存（含失败负缓存）强制重查；成功后照旧覆盖缓存，失败不动旧值。 */
   readonly force?: boolean;
+  /** 单次请求超时（ms）；后台预取传更短超时。 */
+  readonly timeoutMs?: number;
+  /** 失败重试次数；后台预取传 0。 */
+  readonly retries?: number;
 }
 
 /** 当前天气快照，字段全部来自 Open-Meteo 的 `current` 段。 */
@@ -45,6 +49,8 @@ export interface WeatherSnapshot {
 const GEO_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** 天气缓存有效期（ms）：1 小时——闲聊里不必拿"实时"换每次请求。 */
 const WEATHER_TTL_MS = 60 * 60 * 1000;
+/** 失败负缓存有效期（ms）：内网不可达 Open-Meteo 时避免反复超时；force 可绕过。 */
+const FAILURE_TTL_MS = 15 * 60 * 1000;
 /** 坐标缓存条目上限：对话里出现的城市数有限，32 条足够。 */
 const GEO_CACHE_MAX = 32;
 
@@ -70,13 +76,47 @@ interface Place {
 /** 城市名 → 地点，带写入时刻。 */
 const geoCache = new Map<string, { readonly place: Place; readonly at: number }>();
 
+/** 城市名 → 地名解析失败时刻（负缓存）。 */
+const geoFailedCache = new Map<string, number>();
+
 /** 最近一次天气结果；键是坐标，坐标变了就重查。 */
 let weatherCache: { readonly key: string; readonly value: WeatherSnapshot; readonly at: number } | null = null;
 
-/** 清空两级缓存。 @internal 仅测试使用。 */
+/** 最近一次天气查询失败记录（负缓存）。 */
+let weatherFailedCache: { readonly key: string; readonly at: number } | null = null;
+
+/** 清空两级缓存与失败负缓存。 @internal 仅测试使用。 */
 export function resetWeatherCache(): void {
   geoCache.clear();
+  geoFailedCache.clear();
   weatherCache = null;
+  weatherFailedCache = null;
+}
+
+/** 同步读取城市天气内存缓存（0ms、不发网络请求），并告知是否处于失败负缓存冷却期。 */
+export function peekCachedWeather(
+  city: string,
+  opts: { readonly now?: () => number } = {},
+): { readonly hit: boolean; readonly value: WeatherSnapshot | null; readonly negative: boolean } {
+  const name = city.trim();
+  if (name === '') return { hit: false, value: null, negative: false };
+  const now = (opts.now ?? Date.now)();
+  const geo = geoCache.get(name);
+  if (geo !== undefined && now - geo.at < GEO_TTL_MS) {
+    const key = geo.place.latitude.toFixed(4) + ',' + geo.place.longitude.toFixed(4);
+    if (weatherCache !== null && weatherCache.key === key && now - weatherCache.at < WEATHER_TTL_MS) {
+      return { hit: true, value: weatherCache.value, negative: false };
+    }
+    if (weatherFailedCache !== null && weatherFailedCache.key === key && now - weatherFailedCache.at < FAILURE_TTL_MS) {
+      return { hit: false, value: null, negative: true };
+    }
+    return { hit: false, value: null, negative: false };
+  }
+  const failedAt = geoFailedCache.get(name);
+  if (failedAt !== undefined && now - failedAt < FAILURE_TTL_MS) {
+    return { hit: false, value: null, negative: true };
+  }
+  return { hit: false, value: null, negative: false };
 }
 
 /**
@@ -93,16 +133,25 @@ export async function queryWeather(city: string, deps: QueryWeatherDeps = {}): P
   if (place === null) return null;
   const key = place.latitude.toFixed(4) + ',' + place.longitude.toFixed(4);
   const now = deps.now ?? Date.now;
-  if (
-    deps.force !== true &&
-    weatherCache !== null &&
-    weatherCache.key === key &&
-    now() - weatherCache.at < WEATHER_TTL_MS
-  ) {
-    return weatherCache.value;
+  if (deps.force !== true) {
+    if (weatherCache !== null && weatherCache.key === key && now() - weatherCache.at < WEATHER_TTL_MS) {
+      return weatherCache.value;
+    }
+    if (
+      weatherFailedCache !== null &&
+      weatherFailedCache.key === key &&
+      now() - weatherFailedCache.at < FAILURE_TTL_MS
+    ) {
+      return null;
+    }
   }
   const snapshot = await fetchCurrent(place, deps);
-  if (snapshot !== null) weatherCache = { key, value: snapshot, at: now() };
+  if (snapshot !== null) {
+    weatherCache = { key, value: snapshot, at: now() };
+    if (weatherFailedCache?.key === key) weatherFailedCache = null;
+  } else {
+    weatherFailedCache = { key, at: now() };
+  }
   return snapshot;
 }
 
@@ -110,12 +159,24 @@ export async function queryWeather(city: string, deps: QueryWeatherDeps = {}): P
 async function geocode(city: string, deps: QueryWeatherDeps): Promise<Place | null> {
   const now = deps.now ?? Date.now;
   const hit = geoCache.get(city);
-  if (deps.force !== true && hit !== undefined && now() - hit.at < GEO_TTL_MS) return hit.place;
+  if (deps.force !== true) {
+    if (hit !== undefined && now() - hit.at < GEO_TTL_MS) return hit.place;
+    const failedAt = geoFailedCache.get(city);
+    if (failedAt !== undefined && now() - failedAt < FAILURE_TTL_MS) return null;
+  }
   // 上游对同一地名的两种写法命中情况不一致：实测「扬州」零命中而「扬州市」命中，
   // 「南京市」零命中而「南京」命中——IP 定位给的名字带不带后缀都有可能，两个方向都得试
   const alternate = alternateCityName(city);
   const place = (await searchPlace(city, deps)) ?? (alternate === null ? null : await searchPlace(alternate, deps));
-  if (place === null) return null;
+  if (place === null) {
+    if (geoFailedCache.size >= GEO_CACHE_MAX && !geoFailedCache.has(city)) {
+      const first = geoFailedCache.keys().next().value;
+      if (first !== undefined) geoFailedCache.delete(first);
+    }
+    geoFailedCache.set(city, now());
+    return null;
+  }
+  geoFailedCache.delete(city);
   rememberPlace(city, place, now());
   return place;
 }
@@ -141,6 +202,8 @@ async function searchPlace(name: string, deps: QueryWeatherDeps): Promise<Place 
         label: 'open-meteo-geocoding',
         fetchImpl: deps.fetchImpl,
         sleep: deps.sleep,
+        ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
+        ...(deps.retries === undefined ? {} : { retries: deps.retries }),
       }),
     );
   } catch {
@@ -169,7 +232,13 @@ async function fetchCurrent(place: Place, deps: QueryWeatherDeps): Promise<Weath
   let body: Record<string, unknown> | undefined;
   try {
     body = recordOf(
-      await fetchJson(url, { label: 'open-meteo-forecast', fetchImpl: deps.fetchImpl, sleep: deps.sleep }),
+      await fetchJson(url, {
+        label: 'open-meteo-forecast',
+        fetchImpl: deps.fetchImpl,
+        sleep: deps.sleep,
+        ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
+        ...(deps.retries === undefined ? {} : { retries: deps.retries }),
+      }),
     );
   } catch {
     return null;

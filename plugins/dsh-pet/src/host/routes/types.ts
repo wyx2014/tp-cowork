@@ -14,6 +14,7 @@ import type { PetImageRef } from '../image-attachment.ts';
 import type { LockStore } from '../lock.ts';
 import type { FileLogger } from '../log-file.ts';
 import type { MenuRegistry } from '../menu.ts';
+import type { PetChatStreamCallbacks } from '../pet-agent.ts';
 import type { PlaybackStore } from '../playback.ts';
 import type { PoseStore } from '../pose.ts';
 import type { SleepStore } from '../sleep.ts';
@@ -40,7 +41,7 @@ export interface RouteInput {
 
 /** 碎碎念与对话共用的生成结果。 */
 export type GeneratedReply =
-  | { ok: true; text: string; image?: string }
+  | { ok: true; text: string; ts?: number; image?: string; action?: string }
   | {
       ok: false;
       reason: 'provider-missing' | 'generate-error' | 'unknown-pet' | 'unknown-image';
@@ -146,8 +147,13 @@ export interface PetRouteDeps {
   readonly memoryPath: string;
   /** 单次对话保留的轮数。 */
   readonly memoryRounds: (conf: Record<string, unknown>) => number;
-  /** 与本机宠物对话；image 缺省 = 纯文本，数据路径与加入图片前一致。 */
-  readonly chatWithPet: (petId: string, text: string, image?: PetImageRef) => Promise<GeneratedReply>;
+  /** 与本机宠物对话；image 缺省 = 纯文本，options 可选提供流式回调与取消信号。 */
+  readonly chatWithPet: (
+    petId: string,
+    text: string,
+    image?: PetImageRef,
+    options?: { readonly callbacks?: PetChatStreamCallbacks; readonly signal?: AbortSignal },
+  ) => Promise<GeneratedReply>;
   /** 删除该宠物的对话记忆：ts 缺省 = 清空全部，否则只删命中的轮（成对）。 */
   readonly deleteHistory: (
     petId: string,

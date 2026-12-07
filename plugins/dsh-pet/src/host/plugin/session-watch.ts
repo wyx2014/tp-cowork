@@ -4,6 +4,7 @@
  * 不决定通知文案与档位（归 notify-events 与 shared/work-status），只做事件到判定的转接。
  * @module dsh-pet/src/host/plugin/session-watch
  */
+import { isPetSessionId } from '../pet-session-id.ts';
 import { GOAL_UPDATE_TOOL, currentTaskFromTodo, goalUpdateAction, reduceWorkStatus } from '../work-status.ts';
 import { toolDetailFromEvent } from '../tool-detail.ts';
 import {
@@ -160,6 +161,8 @@ export function registerSessionWatch(deps: SessionWatchInput): void {
           (session as { id?: unknown } | null)?.id ??
           'unknown',
       );
+      // 桌宠自有 Agent 会话不进入工作状态聚合，避免桌宠自己对话/调工具时弹出工作气泡顶掉回复。
+      if (isPetSessionId(sessionId)) return;
       if (type === 'todo/write') {
         // 任务详情文案只写该会话的条目（state/task 同源，不可能串会话）。会话没有活动条目
         // （已空闲/已清理）→ 不动：不会被展示，写进去只会成为一条幽灵文案。
@@ -298,6 +301,7 @@ export function registerSessionWatch(deps: SessionWatchInput): void {
       'agent/error',
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- agent/error 载荷无公开类型，且低版本 DSH 可能不带 error 字段，只能 any 后按可选链取 payload?.error
       (payload: any) => {
+        if (isPetSessionId(payload?.agent?.id)) return;
         pushNotifyFrame(agentErrorFrame(payload?.error));
       },
     );

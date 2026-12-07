@@ -16,9 +16,11 @@ import {
   groupRounds,
   memeUrl,
   memoryBoundaryIndex,
+  parseSseFrame,
   personaText,
   playAction,
   roundsToRevealMemory,
+  sendMessageStream,
   toChatMessages,
 } from './api.ts';
 
@@ -332,5 +334,70 @@ describe('personaText —— 面板显示哪一份人设', () => {
   test('非字符串的脏值 → 按没写处理，不把对象显示给用户', () => {
     assert.equal(personaText({ text: '对象' }, '条目人设'), '条目人设');
     assert.equal(personaText(undefined, 42), '');
+  });
+});
+
+describe('sendMessageStream & parseSseFrame —— 流式对话客户端（Issue #24 B）', () => {
+  test('parseSseFrame 正确解析 event / data 并跳过注释帧', () => {
+    assert.equal(parseSseFrame(': keepalive'), null);
+    assert.deepEqual(parseSseFrame('event: delta\ndata: {"delta":"你","text":"你"}'), {
+      event: 'delta',
+      data: '{"delta":"你","text":"你"}',
+    });
+  });
+
+  test('消费 SSE status / delta / done 事件并返回终态字段', async () => {
+    const encoder = new TextEncoder();
+    const chunks = [
+      'event: status\ndata: {"phase":"tool","toolName":"call","text":"正在调用 call..."}\n\n',
+      'event: delta\ndata: {"delta":"已拨打","text":"已拨打"}\n\n',
+      'event: done\ndata: {"ok":true,"text":"已拨打张三","ts":999,"action":"挥手"}\n\n',
+    ];
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const c of chunks) controller.enqueue(encoder.encode(c));
+        controller.close();
+      },
+    });
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+      })) as typeof fetch;
+
+    const deltas: string[] = [];
+    const statuses: string[] = [];
+    try {
+      const res = await sendMessageStream('main', '拨打张三', undefined, {
+        onDelta: (_d, full) => deltas.push(full),
+        onStatus: (s) => statuses.push(s.text ?? s.phase),
+      });
+      assert.deepEqual(statuses, ['正在调用 call...']);
+      assert.deepEqual(deltas, ['已拨打']);
+      assert.deepEqual(res, { ok: true, text: '已拨打张三', ts: 999, action: '挥手' });
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  test('旧宿主返回 404 时自动降级回非流式 POST /chat', async () => {
+    const urls: string[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes('/chat/stream')) return new Response('Not Found', { status: 404 });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      const res = await sendMessageStream('main', '在吗');
+      assert.deepEqual(res, { ok: true, fallback: true });
+      assert.equal(urls.length, 2);
+      assert.ok(urls[0]?.includes('/chat/stream'));
+      assert.ok(urls[1]?.includes('/chat?pet=main'));
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 });

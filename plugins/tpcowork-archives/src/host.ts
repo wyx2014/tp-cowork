@@ -23,7 +23,7 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { archivesContribution, type ArchivedSession, type RemoveResult } from './remote.ts'
-import { hiddenSessions, restoreSessions, type RemovalFacts } from './workspace-removals.ts'
+import { hiddenSessions, PET_SESSION_PREFIX, restoreSessions, type RemovalFacts } from './workspace-removals.ts'
 
 declare module '@deepseek-ai/cordis' { interface Context { archiveManager: ArchiveManager } }
 
@@ -60,7 +60,7 @@ export interface ActivityRow { sessionId: string; updatedAt: number; running: bo
 export function autoArchiveCandidates(rows: readonly ActivityRow[], state: { archived: readonly string[]; pinned: readonly string[] }, cutoff: number): string[] {
   const skip = new Set([...state.archived, ...state.pinned])
   return rows.filter(row => row.updatedAt < cutoff && !skip.has(row.sessionId) && !row.running && !row.agentAvailable
-    && !row.blank && row.origin !== 'subagent').map(row => row.sessionId)
+    && !row.blank && row.origin !== 'subagent' && !row.sessionId.startsWith(PET_SESSION_PREFIX)).map(row => row.sessionId)
 }
 
 /** Stored Session facts the deletion needs: identity, creation time, and the subagent parent link. */

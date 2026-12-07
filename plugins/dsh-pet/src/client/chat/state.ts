@@ -29,6 +29,7 @@ const INITIAL: PanelData = {
   pets: [],
   petId: '',
   messages: [],
+  streaming: null,
   draft: '',
   attachment: undefined,
   busy: false,
@@ -67,6 +68,8 @@ export function createPetChatState(rt: ChatPanelRuntime): () => ChatPanelState {
     const ime = (imeRef.current ??= createCompositionWatch());
     /** 已贴到底的那条消息（`ts`）：只有它变化时才自动滚到底。 */
     const newestTs = useRef(0);
+    /** 本面板刚经 SSE 原地落盘的一句回复：用于在短窗口内去重同一拍 `/state` `say` 触发的历史重拉。 */
+    const lastCommitted = useRef<{ petId: string; text: string; at: number } | null>(null);
 
     const patch = (next: Partial<PanelData>): void => setData((prev) => ({ ...prev, ...next }));
     const fail = (error: unknown): void => patch({ error: error instanceof Error ? error.message : String(error) });
@@ -81,9 +84,18 @@ export function createPetChatState(rt: ChatPanelRuntime): () => ChatPanelState {
       }
     };
 
-    useChatEffects({ data, patch, fail, reload, listRef, draftRef, newestTs });
+    useChatEffects({ data, patch, fail, reload, listRef, draftRef, newestTs, lastCommitted });
 
-    const ports = { read: () => data, patch, fail, reload };
+    const ports = {
+      read: () => data,
+      patch,
+      update: setData,
+      fail,
+      reload,
+      onStreamCommitted: (petId: string, text: string) => {
+        lastCommitted.current = { petId, text, at: Date.now() };
+      },
+    };
     const history = createHistoryActions(ports);
     const shell = createShellActions({ ports, history, listRef, pageRounds: PAGE_ROUNDS });
     const sendActions = createSendActions(ports);

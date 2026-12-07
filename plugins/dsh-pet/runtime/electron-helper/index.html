@@ -166,10 +166,10 @@
           filter: blur(7px);
         }
       }
-      /* 碎碎念变体：与浏览器 overlay 一致 —— 字号缩到余额气泡的 0.75、宽度下限更窄（0.10 → 2.1978），
-         上限与余额气泡相同；宽度取宽/折行规则继承 .pet-bubble，高度随行数自然增长 */
+      /* 碎碎念 / 对话变体：与浏览器 overlay 一致 —— 按 0.7473 派生并守住 ≥ 13.5px 可读下限，
+         宽度下限更窄（0.10 → 2.1978），上限与余额气泡相同；折行规则继承 .pet-bubble，高度随行数自然增长 */
       .pet-bubble.is-whisper {
-        font-size: calc(var(--f) * 0.7473);
+        font-size: max(13.5px, calc(var(--f) * 0.7473));
         min-width: calc(var(--f) * 2.1978);
         max-width: min(calc(var(--f) * 10.989), 100%);
       }

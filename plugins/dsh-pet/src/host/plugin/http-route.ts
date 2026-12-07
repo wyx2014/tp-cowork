@@ -93,6 +93,29 @@ export function registerHttpRoute(ctx: HostContext, handlePetRoute: HttpRouteHan
             const readsBody = req.method === 'PUT' || req.method === 'POST' || req.method === 'PATCH';
             const body = readsBody ? await readBody(req) : undefined;
             const result = await handlePetRoute(req.url ?? '/', req.method ?? 'GET', body, abort.signal);
+            if (result.kind === 'sse') {
+              if (!res.destroyed && !res.writableEnded) {
+                res.writeHead(200, {
+                  'content-type': 'text/event-stream; charset=utf-8',
+                  'cache-control': 'no-cache, no-transform',
+                  connection: 'keep-alive',
+                  'x-accel-buffering': 'no',
+                });
+                const emit = (event: string, data: unknown): void => {
+                  if (res.destroyed || res.writableEnded || abort.signal.aborted) return;
+                  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+                };
+                try {
+                  await result.run(emit, abort.signal);
+                } finally {
+                  res.off('close', onClose);
+                  if (!res.destroyed && !res.writableEnded) res.end();
+                }
+              } else {
+                res.off('close', onClose);
+              }
+              return;
+            }
             res.off('close', onClose);
             if (result.kind === 'json') sendJson(res, result.status, result.obj, result.headers);
             else if (result.kind === 'text') sendText(res, result.status, result.body);

@@ -108,6 +108,8 @@ it('boots layout without Host config through the browser Loader and retracts the
   expect(slotsService.entriesOfSlot('settings.launcher')[0].locale).toBe('tpcowork')
   expect(document.body.hasAttribute('data-tpcowork-ui')).toBe(true)
   expect(document.head.querySelectorAll('[data-plugin="@tpcowork/dsh-ui"]')).toHaveLength(1)
+  expect(document.head.querySelector('[data-plugin="@tpcowork/dsh-ui"]')?.textContent).toContain('[data-row-key^="session:dsh-pet-"]')
+  expect(document.head.querySelector('[data-plugin="@tpcowork/dsh-ui"]')?.textContent).toContain('workspace:tpcowork:pet-sessions')
   expect(theme.getTheme().active.tokens['--dsw-static-neutral-75']).toBe('rgb(248, 248, 248)')
   expect(theme.getTheme().active.tokens['--dsh-sidebar-brand-mark-display']).toBe('none')
   const nativeEntry = slotsService.register({ name: 'sidebar.panellist', id: 'schedules', locale: 'schedule.manager' }, () => null)

@@ -34,12 +34,15 @@ export const FONT_PRESETS: FontPreset[] = [
 export const FONT_SIZE_MIN = 4;
 export const FONT_SIZE_MAX = 200;
 
-/** font 段默认值（与内置 config.jsonc 的 font 段一致）：462 宽宠物的气泡 21px，且随宠物大小缩放。
- *  不含 font 字段的配置因此仍按既有观感渲染。 */
+/** 基准配置字号（px）：BUBBLE_FONT_BASE_PX / TIP_FONT_BASE_PX 的历史锚点。 */
+export const FONT_SIZE_BASE = 21;
+
+/** font 段默认值（与内置 config.jsonc 的 font 段一致）：适配 300px 默认宠物的清晰可读字号，
+ *  不随小尺寸宠物过度缩水（说话气泡约 14.2px，贴近主界面 14px 正文）。 */
 export const DEFAULT_FONT: FontConfig = {
   family: 'noto',
-  size: 21,
-  followPet: true,
+  size: 19,
+  followPet: false,
 };
 
 /** 按 id 取字体栈；id 非法或缺失回退清单首项（思源黑体），渲染层不再自行兜底。 */
@@ -47,8 +50,18 @@ export function fontStackOf(id: string): string {
   return (FONT_PRESETS.find((p) => p.id === id) ?? FONT_PRESETS[0]).stack;
 }
 
-/** 基准宠物宽度（px）：字号换算的锚点，等于内置配置的默认 size，也是既有 CSS 系数的设计基准。 */
+/** 基准宠物宽度（px）：上游字号换算与既有 CSS 系数的设计基准。 */
 export const FONT_REF_SIZE = 462;
+
+/** followPet=true 时的最小等效宠物宽度（px）：为旧配置升级用户、窄窗口与小宠物兜底，
+ *  保证默认 21 字号下气泡基字号 ≥ 18.1px、说话气泡 ≥ 13.5px，不出现 10px/8px/6px 极小字。 */
+export const FONT_FOLLOW_MIN_SIZE = 398;
+
+/** 说话 / 对话气泡相对气泡基字号 `--f` 的缩放系数（与两端 CSS `.dsh-pet-whisper` / `.is-whisper` 同源）。 */
+export const WHISPER_FONT_SCALE = 0.7473;
+
+/** 说话 / 对话气泡的可读字号下限（px）：两端 CSS 与 `bubbleMaxHeightPx` 共用同一底线。 */
+export const WHISPER_FONT_MIN_PX = 13.5;
 
 /** 基准宽度下的气泡正文字号（px）＝ 0.0455 × 462 ≈ 21.02。 */
 export const BUBBLE_FONT_BASE_PX = 0.0455 * FONT_REF_SIZE;
@@ -57,17 +70,17 @@ export const BUBBLE_FONT_BASE_PX = 0.0455 * FONT_REF_SIZE;
 export const TIP_FONT_BASE_PX = 0.026 * FONT_REF_SIZE;
 
 /** 气泡与悬浮提示的最终字号（px），两端共用同一份换算以免漂移。
- *  字号 = 基准 px × (font.size ÷ 默认字号) × (followPet ? 宠物宽 ÷ 462 : 1)。
- *  followPet=false 时退化为固定在 462 宽的字号；配置被手改坏则按默认口径处理，绝不产出 NaN 或 0。
+ *  字号 = 基准 px × (font.size ÷ 21) × (followPet ? max(398, 宠物宽) ÷ 462 : 1)。
+ *  followPet=false 时恒定为 font.size 对应的 px，不随宠物尺寸缩小；配置缺失或手改坏按 DEFAULT_FONT 兜底。
  *  @param font - 该宠物的 font 配置，缺失按 DEFAULT_FONT。
  *  @param size - 该宠物的宽度 px。 */
 export function resolveFontPx(font: FontConfig | undefined, size: number): { bubble: number; tip: number } {
   const own = Number(font?.size);
-  // 用户层字号相对默认字号的倍率（默认字号 = DEFAULT_FONT.size）
-  const ratio = Number.isFinite(own) && own > 0 ? own / DEFAULT_FONT.size : 1;
+  const effectiveSize = Number.isFinite(own) && own > 0 ? own : DEFAULT_FONT.size;
+  const ratio = effectiveSize / FONT_SIZE_BASE;
   const w = Number(size);
-  const follow = font?.followPet !== false;
-  const scale = follow && Number.isFinite(w) && w > 0 ? w / FONT_REF_SIZE : 1;
+  const follow = typeof font?.followPet === 'boolean' ? font.followPet : DEFAULT_FONT.followPet;
+  const scale = follow && Number.isFinite(w) && w > 0 ? Math.max(FONT_FOLLOW_MIN_SIZE, w) / FONT_REF_SIZE : 1;
   return {
     bubble: BUBBLE_FONT_BASE_PX * ratio * scale,
     tip: TIP_FONT_BASE_PX * ratio * scale,
@@ -91,9 +104,10 @@ export const BUBBLE_METRICS = {
   imgMaxRatio: 1,
 } as const;
 
-/** 气泡最大高度（px）：两行文本（余额气泡的主行 + 次要行）加一张配图。桌面端据此定窗口上边距。 */
+/** 气泡最大高度（px）：两行文本（余额气泡的主行 + 次要行）加一张配图。桌面端据此定窗口上边距。
+ *  同时按说话气泡下限（WHISPER_FONT_MIN_PX / WHISPER_FONT_SCALE）取上界，防止小字号兜底后被透明窗裁顶。 */
 export function bubbleMaxHeightPx(font: FontConfig | undefined, size: number): number {
-  const f = resolveFontPx(font, size).bubble;
+  const f = Math.max(resolveFontPx(font, size).bubble, WHISPER_FONT_MIN_PX / WHISPER_FONT_SCALE);
   const m = BUBBLE_METRICS;
   return (
     m.padY * 2 * f + m.lineHeight * f + m.lineHeight * m.subScale * f + m.imgWidth * m.imgMaxRatio * f + m.imgMargin * f

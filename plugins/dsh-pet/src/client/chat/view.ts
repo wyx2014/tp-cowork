@@ -8,7 +8,7 @@ import { HISTORY_ROUNDS, memoryBoundaryIndex, MEMORY_LINE_ATTR } from './api.ts'
 import type { ChatPanelRuntime } from './runtime.ts';
 import type { ChatPanelState } from './types.ts';
 import { composerNode, confirmNode, orphansNode, personaNode, toolsNode } from './view-node.ts';
-import { roundNode } from './view-message.ts';
+import { roundNode, streamingRoundNode } from './view-message.ts';
 
 /** 宠物标签条：点击切换对话。 */
 function tabsNode(h: ChatPanelRuntime['h'], state: ChatPanelState): unknown {
@@ -71,16 +71,23 @@ function memoryLineNode(h: ChatPanelRuntime['h'], t: ChatPanelRuntime['t'], roun
   });
 }
 
-/** 消息列表：加载更早 + 记忆边界 + 空态提示或按轮渲染。 */
+/** 消息列表：加载更早 + 记忆边界 + 空态提示或按轮渲染（含当前流式生成轮）。 */
 function listNode(rt: ChatPanelRuntime, state: ChatPanelState): unknown {
+  const streaming =
+    state.streaming !== null && state.streaming !== undefined && state.streaming.petId === state.petId
+      ? state.streaming
+      : null;
   const emptyText = state.loading ? rt.t('loading') : state.petId === '' ? rt.t('emptyNoPet') : rt.t('emptyNoChat');
   const body =
-    state.rounds.length === 0
+    state.rounds.length === 0 && streaming === null
       ? [rt.h('div', { key: 'empty', className: 'pet-chat-hint', children: emptyText })]
       : state.rounds.map((round) => roundNode(rt, state, round));
   const cut = memoryBoundaryIndex(state.rounds.length, state.memoryRounds);
   if (cut !== null && state.memoryRounds !== undefined) {
     body.splice(cut, 0, memoryLineNode(rt.h, rt.t, state.memoryRounds));
+  }
+  if (streaming !== null) {
+    body.push(streamingRoundNode(rt, state, streaming));
   }
   return rt.h('div', {
     className: 'pet-chat-list',
@@ -141,7 +148,9 @@ export function buildPanel(rt: ChatPanelRuntime, state: ChatPanelState): unknown
                 'aria-hidden': 'true',
                 children: [0, 1, 2].map((index) => h('span', { key: index })),
               }),
-              rt.t('composerSending'),
+              state.streaming?.petId === state.petId && state.streaming.statusText !== ''
+                ? state.streaming.statusText
+                : rt.t('composerSending'),
             ]
           : null,
       }),

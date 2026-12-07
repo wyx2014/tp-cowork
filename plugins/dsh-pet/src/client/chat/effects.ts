@@ -20,7 +20,12 @@ export interface ChatEffectsInput {
   readonly draftRef: { current: HTMLTextAreaElement | null };
   /** 已贴到底的那条消息 `ts`：只有它变化时才自动滚底。 */
   readonly newestTs: { current: number };
+  /** 本面板刚经 SSE 原地落盘的一句回复：用于在 5s 内跳过同一拍 `say` 触发的冗余 `GET /chat?rounds=200`。 */
+  readonly lastCommitted: { current: { petId: string; text: string; at: number } | null };
 }
+
+/** 同一句回复触发的 `/state` 去重窗口（ms）。 */
+const SELF_COMMIT_DEDUP_MS = 5_000;
 
 /**
  * 造副作用 hook。
@@ -29,10 +34,12 @@ export interface ChatEffectsInput {
  * @returns 接收状态与句柄的 hook；没有返回值。
  */
 export function createChatEffects(rt: ChatPanelRuntime): (input: ChatEffectsInput) => void {
-  const { useEffect } = rt;
+  const { useEffect, useRef } = rt;
 
   return function useChatEffects(input: ChatEffectsInput): void {
-    const { data, fail, listRef, draftRef, newestTs, patch, reload } = input;
+    const { data, fail, listRef, draftRef, newestTs, lastCommitted, patch, reload } = input;
+    const busyRef = useRef(false);
+    busyRef.current = data.busy;
 
     // 首次装配：宠物列表 + 孤儿提示 + 第一只宠物的历史。只跑一次，所以依赖留空。
     useEffect(() => {
@@ -71,6 +78,14 @@ export function createChatEffects(rt: ChatPanelRuntime): (input: ChatEffectsInpu
       // eslint-disable-next-line react-hooks/exhaustive-deps -- 依赖见上一行
     }, [data.messages]);
 
+    // 流式生成过程中持续贴底，让首字、工具状态与增量文本始终在视野内
+    useEffect(() => {
+      const el = listRef.current;
+      if (el === null || data.streaming === null) return;
+      el.scrollTop = el.scrollHeight;
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- listRef 是稳定引用
+    }, [data.streaming?.ts, data.streaming?.replyText, data.streaming?.statusText]);
+
     // 输入框随内容长高：先归零再加回 scrollHeight，否则删字时高度不会缩回去
     useEffect(() => {
       const el = draftRef.current;
@@ -81,15 +96,28 @@ export function createChatEffects(rt: ChatPanelRuntime): (input: ChatEffectsInpu
     }, [data.draft]);
 
     // 桌宠在自己那边说完话也会写 pets.<id>.say：跟着这一拍刷新历史，
-    // 否则面板开着时看不到新对话。只认 counter 变化，避免每拍都重读文件。
+    // 否则面板开着时看不到新对话。流式中间帧、本面板发流中或刚原地落盘的同一句跳过，避免多余 GET /chat?rounds=200。
     useEffect(() => {
       const petId = data.petId;
       if (petId === '') return;
       let last = getStateSnapshot()?.pets[petId]?.say?.counter ?? 0;
       return subscribeStateSnapshot((snapshot) => {
-        const counter = snapshot.pets[petId]?.say?.counter ?? 0;
+        const leaf = snapshot.pets[petId]?.say;
+        const counter = leaf?.counter ?? 0;
         if (counter === last) return;
         last = counter;
+        const payload = leaf?.data as { streaming?: unknown; text?: unknown } | null | undefined;
+        if (payload?.streaming === true || busyRef.current) return;
+        const committed = lastCommitted.current;
+        if (
+          committed !== null &&
+          committed.petId === petId &&
+          payload?.text === committed.text &&
+          Date.now() - committed.at <= SELF_COMMIT_DEDUP_MS
+        ) {
+          lastCommitted.current = null;
+          return;
+        }
         void reload(petId);
       });
       // 只在切换宠物时重订阅；reload 每次渲染重建，不该进依赖

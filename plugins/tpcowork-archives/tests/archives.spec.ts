@@ -74,11 +74,12 @@ it('defers a loaded session to the next start and deletes it then, unless it was
   expect(JSON.parse(await readFile(file, 'utf8'))).toEqual([])
 })
 
-it('auto-archives only idle, unpinned, stopped, unloaded, non-blank top-level sessions', () => {
+it('auto-archives only idle, unpinned, stopped, unloaded, non-blank top-level sessions (excluding dsh-pet-*)', () => {
   const row = (sessionId: string, updatedAt: number, extra: object = {}) => ({ sessionId, updatedAt, running: false, agentAvailable: false, blank: false, ...extra })
   const rows = [
     row('old', 10), row('recent', 500), row('pinned', 10), row('archived', 10), row('running', 10, { running: true }),
-    row('open', 10, { agentAvailable: true }), row('blank', 10, { blank: true }), row('child', 10, { origin: 'subagent' }), row('edge', 100),
+    row('open', 10, { agentAvailable: true }), row('blank', 10, { blank: true }), row('child', 10, { origin: 'subagent' }),
+    row('dsh-pet-main', 10), row('edge', 100),
   ]
   expect(autoArchiveCandidates(rows, { archived: ['archived'], pinned: ['pinned'] }, 100)).toEqual(['old'])
 })

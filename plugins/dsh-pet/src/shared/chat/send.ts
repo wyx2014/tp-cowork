@@ -15,8 +15,8 @@ export type ChatSendState =
   | { ok: true }
   | { ok: false; reason: 'provider-missing' | 'generate-error' | 'config-error' | 'bad-request'; message?: string };
 
-/** 对话要等 LLM 生成回复，比碎碎念（30s）放宽一倍 */
-const SEND_TIMEOUT_MS = 60_000;
+/** 对话可能包含工具/技能调用，超时放宽到 120s（首字已由流式通道实时推送） */
+const SEND_TIMEOUT_MS = 120_000;
 
 /**
  * 发送一句对话（携带记忆去宿主生成回复并写入记忆）。
