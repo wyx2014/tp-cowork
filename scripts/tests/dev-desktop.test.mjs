@@ -45,7 +45,8 @@ async function readyFixture(t) {
   await touch(join(options.product, 'node_modules/pnpm/package.json'))
   for (const file of ['apps/desktop/lib/main.js', 'apps/desktop/lib/types/project-manager.js',
     'apps/desktop-host/lib/index.js', 'apps/cli/lib/bin.js', 'apps/web/dist/index.html',
-    'apps/desktop/lib/tpcowork-browser/desktop.js', 'apps/desktop/node_modules/electron/dist/electron']) {
+    'apps/desktop/lib/tpcowork-browser/desktop.js', 'apps/desktop/lib/tpcoworkhub/desktop.js',
+    'apps/desktop/node_modules/electron/dist/electron']) {
     await touch(join(options.harness, file))
   }
   await writeFile(join(options.harness, 'apps/desktop/node_modules/electron/path.txt'), 'electron')
@@ -89,8 +90,8 @@ test('one command builds, initializes, installs and launches in order, preservin
   const launch = find('run', 'start:desktop')
   assert.ok(brand >= 0 && build > brand && init > build && install > init && launch > install)
   assert.equal(launch, calls.length - 1)
-  for (const name of ['core', 'ui', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'diagnostics', 'experts']) assert.ok(find(join(options.product, `plugins/tpcowork-${name}/build.mjs`)) > build)
-  assert.ok(find(join(options.product, 'plugins/tpcowork-browser/build.mjs'), '--install-native') > build)
+  for (const name of ['core', 'ui', 'automation', 'memory', 'archives', 'usage', 'diagnostics', 'experts']) assert.ok(find(join(options.product, `plugins/tpcowork-${name}/build.mjs`)) > build)
+  for (const name of ['browser', 'toolbox']) assert.ok(find(join(options.product, `plugins/tpcowork-${name}/build.mjs`), '--install-native') > build)
   const petSteps = calls.filter(call => call.cwd === join(options.product, 'plugins/dsh-pet'))
   assert.deepEqual(petSteps.map(call => call.args), [['install', '--frozen-lockfile', '--ignore-scripts'], ['run', 'build']])
   assert.ok(calls.indexOf(petSteps[1]) < install)
@@ -136,11 +137,16 @@ test('a ready checkout launches without installing, compiling, preparing twice, 
 
 test('plugin changes and missing plugin output rebuild plugins without compiling the harness or reinstalling links', async t => {
   const options = await readyFixture(t)
-  for (const explicit of [true, false]) {
-    if (!explicit) await rm(join(options.product, 'plugins/tpcowork-experts/lib/host.js'))
-    const { steps } = desktopPlan({ ...options, plugins: explicit })
+  for (const scenario of ['explicit', 'missing-host', 'missing-hub-native']) {
+    if (scenario === 'missing-host') await rm(join(options.product, 'plugins/tpcowork-experts/lib/host.js'))
+    if (scenario === 'missing-hub-native') {
+      await writeFile(join(options.product, 'plugins/tpcowork-experts/lib/host.js'), '')
+      await rm(join(options.harness, 'apps/desktop/lib/tpcoworkhub/desktop.js'))
+    }
+    const { steps } = desktopPlan({ ...options, plugins: scenario === 'explicit' })
     assert.ok(steps.some(step => runsScript(step.args, 'tpcowork-experts/build.mjs')))
-    assert.ok(steps.some(step => step.args.includes('--install-native')))
+    assert.ok(steps.some(step => runsScript(step.args, 'tpcowork-browser/build.mjs') && step.args.includes('--install-native')))
+    assert.ok(steps.some(step => runsScript(step.args, 'tpcowork-toolbox/build.mjs') && step.args.includes('--install-native')))
     assert.ok(!steps.some(step => step.cwd === options.harness && (step.args.includes('build') || step.args.includes('build:desktop'))))
     assert.ok(!steps.some(step => step.args.includes('install')))
     assert.equal(steps.at(-1).args.at(-1), 'start:desktop')
@@ -287,7 +293,8 @@ test('the public preview command lists the complete flow without starting the de
   const output = await runCommand(process.execPath, [join(productRoot, 'scripts/dev-desktop.mjs'), '--rebuild', '--plan'], { capture: true })
   const steps = JSON.parse(output)
   assert.equal(steps.at(-1).label, '启动 TP Cowork')
-  assert.ok(steps.some(step => step.args.includes('--install-native')))
+  assert.ok(steps.some(step => runsScript(step.args, 'tpcowork-browser/build.mjs') && step.args.includes('--install-native')))
+  assert.ok(steps.some(step => runsScript(step.args, 'tpcowork-toolbox/build.mjs') && step.args.includes('--install-native')))
 })
 
 test('forwards root package.json version as TPCOWORK_APP_VERSION and rebuilds plugins when package.json changes', async t => {

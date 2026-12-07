@@ -1,14 +1,29 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createTpcoworkHubClient, DesktopTpcoworkHub } from '../native/tpcoworkhub-desktop.ts'
+import {
+  createDesktopTpcoworkHub,
+  createTpcoworkHubClient,
+  DesktopTpcoworkHub,
+  type DesktopAuthLogEntry,
+  type DesktopOwnerAlwaysOnTopLevel,
+  type DesktopOwnerWindow,
+  type TpcoworkHubAccountState,
+} from '../native/tpcoworkhub-desktop.ts'
 
-const native = vi.hoisted(() => ({ open: vi.fn<(url: string) => Promise<void>>() }))
-vi.mock('electron', () => ({ shell: { openExternal: native.open } }))
+const native = vi.hoisted(() => ({
+  open: vi.fn<(url: string) => Promise<void>>(),
+  appFocus: vi.fn<(options?: { steal?: boolean }) => void>(),
+}))
+vi.mock('electron', () => ({
+  app: { focus: native.appFocus },
+  shell: { openExternal: native.open },
+}))
 
 const websiteToken = 'fixture-website-session'
 const user = { id: 'fixture-user', username: 'fixture', name: 'Fixture account' }
-const changed = vi.fn()
-const owner = { isDestroyed: () => false, isMinimized: () => false, show: vi.fn(), restore: vi.fn(), focus: vi.fn() }
+const changed = vi.fn<(state: TpcoworkHubAccountState) => void>()
+const owner: DesktopOwnerWindow = { isDestroyed: () => false, isMinimized: () => false, show: vi.fn(), restore: vi.fn(), focus: vi.fn() }
 let auth: DesktopTpcoworkHub
+const extraAuths: DesktopTpcoworkHub[] = []
 let loggedIn: boolean
 let invoke: ReturnType<typeof vi.fn<(method: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>>>
 
@@ -27,9 +42,12 @@ beforeEach(() => {
     }
     throw new Error('unexpected operation')
   })
-  auth = new DesktopTpcoworkHub(() => owner as never, invoke, changed)
+  auth = new DesktopTpcoworkHub(() => owner, invoke, changed)
 })
-afterEach(async () => { await auth.dispose() })
+afterEach(async () => {
+  await auth.dispose()
+  while (extraAuths.length > 0) await extraAuths.pop()!.dispose()
+})
 
 async function callback() {
   await vi.waitFor(() => { expect(native.open).toHaveBeenCalledOnce() })
@@ -155,4 +173,251 @@ it('uses authenticated Host RPC and rejects uncorrelated replies', async () => {
   expect(send.mock.calls[0]![1]).toMatchObject({ credentials: 'include', redirect: 'error' })
   invalid = true
   await expect(call('account', {})).rejects.toThrow('failed')
+})
+
+function createMockSend() {
+  return vi.fn(async (url: string, init: RequestInit) => {
+    const method = url.split('/').at(-1)!
+    const request = JSON.parse(String(init.body)) as { rpcId: string; payload: { args: Record<string, unknown> } }
+    const value = await invoke(method, request.payload.args, init.signal ?? undefined)
+    return Response.json({ type: 'server-response', rpcId: request.rpcId, result: { ok: true, value } })
+  })
+}
+
+async function completeSignIn(target: DesktopTpcoworkHub): Promise<TpcoworkHubAccountState> {
+  const pending = target.start()
+  const browser = await callback()
+  const response = await browser.post({ action: 'confirm', token: websiteToken })
+  expect(response.status).toBe(200)
+  return await pending
+}
+
+function createTrackedOwner(events: string[], config: {
+  destroyed?: () => boolean
+  minimized?: boolean
+  alwaysOnTop?: boolean
+  onMoveTop?: () => void
+  onFocus?: () => void
+} = {}) {
+  return {
+    isDestroyed: vi.fn(() => config.destroyed?.() ?? false),
+    isMinimized: vi.fn(() => config.minimized ?? false),
+    restore: vi.fn(() => { events.push('restore') }),
+    show: vi.fn(() => { events.push('show') }),
+    isAlwaysOnTop: vi.fn(() => config.alwaysOnTop ?? false),
+    setAlwaysOnTop: vi.fn((flag: boolean, level?: DesktopOwnerAlwaysOnTopLevel) => {
+      events.push(level === undefined ? `setAlwaysOnTop(${String(flag)})` : `setAlwaysOnTop(${String(flag)}, ${level})`)
+    }),
+    moveTop: vi.fn(() => {
+      events.push('moveTop')
+      config.onMoveTop?.()
+    }),
+    focus: vi.fn(() => {
+      events.push('focus')
+      config.onFocus?.()
+    }),
+  }
+}
+
+it('publishes signed_in state before focusing the window and raises minimized win32 windows via transient topmost', async () => {
+  const events: string[] = []
+  const winOwner = createTrackedOwner(events, { minimized: true, alwaysOnTop: false })
+  const onChanged = vi.fn((state: TpcoworkHubAccountState) => {
+    events.push(`publish:${state.status}:${state.phase}`)
+  })
+  const focusApp = vi.fn(() => { events.push('focusApp') })
+  const winAuth = createDesktopTpcoworkHub({
+    owner: () => winOwner,
+    hostUrl: () => 'http://127.0.0.1:4567',
+    send: createMockSend(),
+    changed: onChanged,
+    platform: 'win32',
+    focusApp,
+  })
+  extraAuths.push(winAuth)
+
+  const result = await completeSignIn(winAuth)
+  expect(result).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(events).toEqual([
+    'publish:signed_out:waiting',
+    'publish:signed_out:committing',
+    'publish:signed_in:idle',
+    'restore',
+    'show',
+    'setAlwaysOnTop(true, screen-saver)',
+    'moveTop',
+    'focus',
+    'setAlwaysOnTop(false)',
+  ])
+  expect(focusApp).not.toHaveBeenCalled()
+  expect(native.appFocus).not.toHaveBeenCalled()
+})
+
+it.each(['moveTop', 'focus'] as const)(
+  'always resets always-on-top on win32 when %s throws without blocking sign-in',
+  async (failingMethod) => {
+    const events: string[] = []
+    const logs: DesktopAuthLogEntry[] = []
+    const winOwner = createTrackedOwner(events, {
+      ...(failingMethod === 'moveTop' ? { onMoveTop: () => { throw new Error('moveTop failed') } } : {}),
+      ...(failingMethod === 'focus' ? { onFocus: () => { throw new Error('focus failed') } } : {}),
+    })
+    const winAuth = createDesktopTpcoworkHub({
+      owner: () => winOwner,
+      hostUrl: () => 'http://127.0.0.1:4567',
+      send: createMockSend(),
+      changed: (state) => { events.push(`publish:${state.status}:${state.phase}`) },
+      log: (entry) => { logs.push(entry) },
+      platform: 'win32',
+    })
+    extraAuths.push(winAuth)
+
+    const result = await completeSignIn(winAuth)
+    expect(result).toEqual({ status: 'signed_in', phase: 'idle', user })
+    expect(winOwner.setAlwaysOnTop.mock.calls).toEqual([[true, 'screen-saver'], [false]])
+    expect(events.at(-1)).toBe('setAlwaysOnTop(false)')
+    expect(logs).toContainEqual(expect.objectContaining({
+      level: 'warn',
+      module: 'auth',
+      event: 'auth.focus.failed',
+    }))
+  },
+)
+
+it('skips resetting always-on-top in win32 finally if the window was destroyed during focus', async () => {
+  let destroyed = false
+  const events: string[] = []
+  const winOwner = createTrackedOwner(events, {
+    destroyed: () => destroyed,
+    onFocus: () => { destroyed = true; throw new Error('window closed') },
+  })
+  const winAuth = new DesktopTpcoworkHub(() => winOwner, invoke, changed, undefined, () => {}, { platform: 'win32' })
+  extraAuths.push(winAuth)
+
+  const result = await completeSignIn(winAuth)
+  expect(result).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(winOwner.setAlwaysOnTop.mock.calls).toEqual([[true, 'screen-saver']])
+})
+
+it('preserves existing always-on-top windows on win32 without clearing topmost state', async () => {
+  const events: string[] = []
+  const winOwner = createTrackedOwner(events, { alwaysOnTop: true })
+  const winAuth = new DesktopTpcoworkHub(() => winOwner, invoke, changed, undefined, () => {}, { platform: 'win32' })
+  extraAuths.push(winAuth)
+
+  const result = await completeSignIn(winAuth)
+  expect(result).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(winOwner.setAlwaysOnTop).not.toHaveBeenCalled()
+  expect(events).toEqual(['show', 'moveTop', 'focus'])
+})
+
+it('supports minimal mock owner windows without optional win32 Z-order methods', async () => {
+  const events: string[] = []
+  const minimalOwner: DesktopOwnerWindow = {
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    restore: vi.fn(() => { events.push('restore') }),
+    show: vi.fn(() => { events.push('show') }),
+    focus: vi.fn(() => { events.push('focus') }),
+  }
+  const winAuth = new DesktopTpcoworkHub(() => minimalOwner, invoke, changed, undefined, () => {}, { platform: 'win32' })
+  extraAuths.push(winAuth)
+
+  const result = await completeSignIn(winAuth)
+  expect(result).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(events).toEqual(['show', 'focus'])
+})
+
+it.each(['win32', 'darwin', 'linux'] as const)(
+  'skips all window operations on %s when owner is destroyed',
+  async (platform) => {
+    const events: string[] = []
+    const destroyedOwner = createTrackedOwner(events, { destroyed: () => true, minimized: true })
+    const focusApp = vi.fn(() => { events.push('focusApp') })
+    const targetAuth = new DesktopTpcoworkHub(() => destroyedOwner, invoke, changed, undefined, () => {}, { platform, focusApp })
+    extraAuths.push(targetAuth)
+
+    const result = await completeSignIn(targetAuth)
+    expect(result).toEqual({ status: 'signed_in', phase: 'idle', user })
+    expect(destroyedOwner.isDestroyed).toHaveBeenCalledOnce()
+    expect(destroyedOwner.isMinimized).not.toHaveBeenCalled()
+    expect(destroyedOwner.restore).not.toHaveBeenCalled()
+    expect(destroyedOwner.show).not.toHaveBeenCalled()
+    expect(destroyedOwner.isAlwaysOnTop).not.toHaveBeenCalled()
+    expect(destroyedOwner.setAlwaysOnTop).not.toHaveBeenCalled()
+    expect(destroyedOwner.moveTop).not.toHaveBeenCalled()
+    expect(destroyedOwner.focus).not.toHaveBeenCalled()
+    expect(focusApp).not.toHaveBeenCalled()
+    expect(events).toEqual([])
+  },
+)
+
+it('uses focusApp and owner.focus on darwin without toggling always-on-top', async () => {
+  const events: string[] = []
+  const macOwner = createTrackedOwner(events)
+  const focusApp = vi.fn(() => { events.push('focusApp') })
+  const macAuth = createDesktopTpcoworkHub({
+    owner: () => macOwner,
+    hostUrl: () => 'http://127.0.0.1:4567',
+    send: createMockSend(),
+    changed: (state) => { events.push(`publish:${state.status}:${state.phase}`) },
+    platform: 'darwin',
+    focusApp,
+  })
+  extraAuths.push(macAuth)
+
+  const result = await completeSignIn(macAuth)
+  expect(result).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(events).toEqual([
+    'publish:signed_out:waiting',
+    'publish:signed_out:committing',
+    'publish:signed_in:idle',
+    'show',
+    'focusApp',
+    'focus',
+  ])
+  expect(macOwner.setAlwaysOnTop).not.toHaveBeenCalled()
+  expect(macOwner.moveTop).not.toHaveBeenCalled()
+  expect(native.appFocus).not.toHaveBeenCalled()
+
+  // Default darwin focusApp delegates to Electron app.focus({ steal: true }).
+  loggedIn = false
+  native.open.mockClear()
+  const defaultMacEvents: string[] = []
+  const defaultMacOwner = createTrackedOwner(defaultMacEvents)
+  const defaultMacAuth = new DesktopTpcoworkHub(() => defaultMacOwner, invoke, changed, undefined, () => {}, { platform: 'darwin' })
+  extraAuths.push(defaultMacAuth)
+  expect(await completeSignIn(defaultMacAuth)).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(native.appFocus).toHaveBeenCalledExactlyOnceWith({ steal: true })
+  expect(defaultMacOwner.setAlwaysOnTop).not.toHaveBeenCalled()
+  expect(defaultMacEvents).toEqual(['show', 'focus'])
+})
+
+it('uses show, moveTop and focus on linux without toggling always-on-top or calling focusApp', async () => {
+  const events: string[] = []
+  const linuxOwner = createTrackedOwner(events)
+  const focusApp = vi.fn(() => { events.push('focusApp') })
+  const linuxAuth = createDesktopTpcoworkHub({
+    owner: () => linuxOwner,
+    hostUrl: () => 'http://127.0.0.1:4567',
+    send: createMockSend(),
+    changed: (state) => { events.push(`publish:${state.status}:${state.phase}`) },
+    platform: 'linux',
+    focusApp,
+  })
+  extraAuths.push(linuxAuth)
+
+  const result = await completeSignIn(linuxAuth)
+  expect(result).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(events).toEqual([
+    'publish:signed_out:waiting',
+    'publish:signed_out:committing',
+    'publish:signed_in:idle',
+    'show',
+    'moveTop',
+    'focus',
+  ])
+  expect(linuxOwner.setAlwaysOnTop).not.toHaveBeenCalled()
+  expect(focusApp).not.toHaveBeenCalled()
+  expect(native.appFocus).not.toHaveBeenCalled()
 })

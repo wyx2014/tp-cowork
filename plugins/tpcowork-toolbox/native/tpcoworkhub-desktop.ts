@@ -31,13 +31,33 @@ export interface DesktopAuthLogEntry {
 
 export type DesktopAuthLogger = (entry: DesktopAuthLogEntry) => void
 
+export type DesktopOwnerAlwaysOnTopLevel = NonNullable<Parameters<BrowserWindow['setAlwaysOnTop']>[1]>
+
+/** Minimal BrowserWindow surface needed to raise and focus the desktop window after sign-in. */
+export interface DesktopOwnerWindow {
+  isDestroyed(): boolean
+  isMinimized(): boolean
+  restore(): void
+  show(): void
+  focus(): void
+  moveTop?(): void
+  isAlwaysOnTop?(): boolean
+  setAlwaysOnTop?(flag: boolean, level?: DesktopOwnerAlwaysOnTopLevel): void
+}
+
 /** Native dependencies supplied by the desktop shell's loader. */
 export interface DesktopTpcoworkHubOptions {
-  readonly owner: () => BrowserWindow | undefined
+  readonly owner: () => DesktopOwnerWindow | undefined
   readonly hostUrl: () => string | undefined
   readonly send: (url: string, init: RequestInit) => Promise<Response>
   readonly changed: (state: TpcoworkHubAccountState) => void
   readonly log?: DesktopAuthLogger
+  readonly platform?: NodeJS.Platform
+  readonly focusApp?: () => void
+}
+
+function defaultFocusApp(): void {
+  if (typeof app?.focus === 'function') app.focus({ steal: true })
 }
 
 function scrubSecretText(raw: string, secrets: readonly string[] = []): string {
@@ -145,14 +165,18 @@ export class DesktopTpcoworkHub {
   private disposed = false
   private readonly closeOwnedLogger: (() => void) | undefined
   private readonly authLog: DesktopAuthLogger
+  private readonly platform: NodeJS.Platform
+  private readonly focusApp: () => void
 
   /** @param owner - primary application window. @param invoke - private Host caller.
    * @param changed - safe state publisher. @param openBrowser - system website opener.
+   * @param log - optional structured auth logger. @param runtime - optional platform/app-focus hooks.
    */
-  constructor(private readonly owner: () => BrowserWindow | undefined, private readonly invoke: Invoke,
+  constructor(private readonly owner: () => DesktopOwnerWindow | undefined, private readonly invoke: Invoke,
     private readonly changed: (state: TpcoworkHubAccountState) => void,
     private readonly openBrowser: (url: string) => Promise<void> = url => shell.openExternal(url),
-    log?: DesktopAuthLogger) {
+    log?: DesktopAuthLogger,
+    runtime?: Pick<DesktopTpcoworkHubOptions, 'platform' | 'focusApp'>) {
     if (log) {
       this.authLog = log
     } else {
@@ -160,6 +184,8 @@ export class DesktopTpcoworkHub {
       this.authLog = owned.log
       this.closeOwnedLogger = owned.close
     }
+    this.platform = runtime?.platform ?? process.platform
+    this.focusApp = runtime?.focusApp ?? defaultFocusApp
   }
 
   private emitLog(
@@ -246,11 +272,12 @@ export class DesktopTpcoworkHub {
       const login = new URL(options.loginUrl)
       if (!allowedHubUrl(login)) throw new AuthenticationError('failed')
       const state = await this.browserSession(login, options.timeoutMs, attempt)
+      const published = this.publish(state)
       try { this.focusOwner() }
       catch (error) {
         this.emitLog('warn', 'auth.focus.failed', 'TP Cowork Hub signed in, but the application window could not be focused.', { error })
       }
-      return this.publish(state)
+      return published
     } catch (error) {
       const code = attempt.controller.signal.aborted ? 'cancelled' : error instanceof AuthenticationError ? error.code : 'failed'
       if (code !== 'cancelled') {
@@ -271,7 +298,31 @@ export class DesktopTpcoworkHub {
     const owner = this.owner()
     if (owner === undefined || owner.isDestroyed()) return
     if (owner.isMinimized()) owner.restore()
-    owner.show(); owner.focus()
+    owner.show()
+    if (this.platform === 'win32') {
+      // Windows foreground lock can keep the system browser above Electron when OAuth completes;
+      // briefly elevating always-on-top raises Z-order and always resets in finally.
+      if (!(owner.isAlwaysOnTop?.() ?? false) && typeof owner.setAlwaysOnTop === 'function') {
+        try {
+          owner.setAlwaysOnTop(true, 'screen-saver')
+          owner.moveTop?.()
+          owner.focus()
+        } finally {
+          if (!owner.isDestroyed()) owner.setAlwaysOnTop(false)
+        }
+        return
+      }
+      owner.moveTop?.()
+      owner.focus()
+      return
+    }
+    if (this.platform === 'darwin') {
+      this.focusApp()
+      owner.focus()
+      return
+    }
+    owner.moveTop?.()
+    owner.focus()
   }
 
   private async browserSession(login: URL, timeoutMs: number, attempt: AuthenticationAttempt): Promise<TpcoworkHubAccountState> {
@@ -442,5 +493,15 @@ export class DesktopTpcoworkHub {
 
 /** Factory consumed by the desktop shell's generic native-plugin loader. */
 export function createDesktopTpcoworkHub(options: DesktopTpcoworkHubOptions): DesktopTpcoworkHub {
-  return new DesktopTpcoworkHub(options.owner, createTpcoworkHubClient(options.hostUrl, options.send), options.changed, undefined, options.log)
+  return new DesktopTpcoworkHub(
+    options.owner,
+    createTpcoworkHubClient(options.hostUrl, options.send),
+    options.changed,
+    undefined,
+    options.log,
+    {
+      ...(options.platform === undefined ? {} : { platform: options.platform }),
+      ...(options.focusApp === undefined ? {} : { focusApp: options.focusApp }),
+    },
+  )
 }
