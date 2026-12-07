@@ -9,14 +9,14 @@ export const descriptionSchema = z.object({
     state: z.enum(['pending', 'running', 'ready', 'failed']),
     issues: z.array(z.object({ kind: z.enum(['skill', 'resources', 'mcp', 'settings']), resourceId: z.string(), code: z.string() }).strict()),
   }).strict(),
-  modules: z.object({ skills: z.boolean(), mcp: z.boolean(), teams: z.boolean(), installer: z.boolean(), tpcoworkhub: z.boolean() }).strict(),
+  modules: z.object({ skills: z.boolean(), mcp: z.boolean(), apiTools: z.boolean(), teams: z.boolean(), installer: z.boolean(), tpcoworkhub: z.boolean() }).strict(),
   defaultMcpIds: z.array(z.string()),
   userSkillsDirectory: z.string().optional(),
 }).strict()
 export const changeFrameSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready') }).strict(),
   z.object({ type: z.literal('changed'), change: z.object({
-    revision: z.number().int().positive(), domain: z.enum(['skills', 'mcp', 'teams', 'installer', 'tpcoworkhub', 'modules']), id: z.string().optional(),
+    revision: z.number().int().positive(), domain: z.enum(['skills', 'mcp', 'apiTools', 'teams', 'installer', 'tpcoworkhub', 'modules']), id: z.string().optional(),
   }).strict() }).strict(),
 ])
 const packageName = '@tpcowork/dsh-toolbox'

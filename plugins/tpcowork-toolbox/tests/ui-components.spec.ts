@@ -684,3 +684,29 @@ it('renders specific zh/en copy for resource-hash and consolidated incomplete-in
   expect(screen.getAllByRole('listitem')).toHaveLength(1)
   expect(screen.getByRole('alert').textContent).toContain(`${en.initializationResources}: bundled-skills — ${en.initializationInventory}`)
 })
+
+it('renders authorized TP Tools in the apiTools tab and filters by query', async () => {
+  const { ApiTools } = await import('../src/ui/ApiTools.tsx')
+  const { zh } = await import('../src/ui/locales.ts')
+  const tZh = (key: keyof typeof zh, params?: Record<string, unknown>) => zh[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
+  const load = {
+    loading: false,
+    failed: false,
+    value: {
+      revision: 2,
+      complete: true,
+      items: [
+        { id: 'example_api_tool', name: 'example_api_tool', displayName: 'Example API Tool', description: 'Search external docs', status: 'ready' as const },
+        { id: 'call', name: 'call', displayName: 'Conflict Tool', description: 'Collides with built-in', status: 'conflict' as const },
+      ],
+    },
+  }
+  const view = render(React.createElement(ApiTools, { load, available: true, t: tZh, query: '', actions: {} as never }))
+  expect(screen.getByText('Example API Tool')).toBeTruthy()
+  expect(screen.getByText('Conflict Tool')).toBeTruthy()
+  expect(screen.getByText(zh.apiToolConflict)).toBeTruthy()
+
+  view.rerender(React.createElement(ApiTools, { load, available: true, t: tZh, query: 'example', actions: {} as never }))
+  expect(screen.getByText('Example API Tool')).toBeTruthy()
+  expect(screen.queryByText('Conflict Tool')).toBeNull()
+})

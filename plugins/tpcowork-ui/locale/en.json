@@ -307,6 +307,26 @@
     "sessionSearchNext": "Next match",
     "sessionSearchClear": "Clear search",
     "sessionSearchClose": "Close search",
-    "sessionSearchNoResults": "No matches found"
+    "sessionSearchNoResults": "No matches found",
+    "updateToastAvailableTitle": "Update available (v{version})",
+    "updateToastAvailableBody": "A new version of TP Cowork is available. Update now?",
+    "updateToastDownloadingTitle": "Downloading v{version}",
+    "updateToastDownloadingPreparing": "Connecting to update server…",
+    "updateToastDownloadingBody": "Downloading update package ({percent}%). You will be asked to restart when ready.",
+    "updateToastVerifyingTitle": "Verifying v{version}",
+    "updateToastVerifyingBody": "Download complete. Verifying package integrity…",
+    "updateToastReadyTitle": "Update ready (v{version})",
+    "updateToastReadyBody": "The update has been downloaded. Restart to finish updating.",
+    "updateToastInstallingTitle": "Preparing to install v{version}",
+    "updateToastInstallingBody": "Closing workspace and launching the installer…",
+    "updateToastErrorTitle": "Update failed",
+    "updateToastErrorTitleVersion": "Update v{version} failed",
+    "updateToastErrorBody": "Could not download or install the update. Please try again.",
+    "updateToastUpdateNow": "Update now",
+    "updateToastRestart": "Restart to update",
+    "updateToastRetry": "Retry",
+    "updateToastHide": "Hide",
+    "updateToastLater": "Later",
+    "updateToastClose": "Dismiss update notice"
   }
 }

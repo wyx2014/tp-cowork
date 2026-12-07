@@ -307,6 +307,26 @@
     "sessionSearchNext": "下一个匹配项",
     "sessionSearchClear": "清空搜索词",
     "sessionSearchClose": "关闭搜索",
-    "sessionSearchNoResults": "未找到匹配内容"
+    "sessionSearchNoResults": "未找到匹配内容",
+    "updateToastAvailableTitle": "发现新版本 v{version}",
+    "updateToastAvailableBody": "TP Cowork 有新版本可用，是否立即更新？",
+    "updateToastDownloadingTitle": "正在下载 v{version}",
+    "updateToastDownloadingPreparing": "正在连接更新服务器并准备下载…",
+    "updateToastDownloadingBody": "正在下载更新包（{percent}%），完成后将提示重启。",
+    "updateToastVerifyingTitle": "正在校验 v{version}",
+    "updateToastVerifyingBody": "更新包已下载，正在校验文件完整性…",
+    "updateToastReadyTitle": "新版本 v{version} 已就绪",
+    "updateToastReadyBody": "更新包已下载完成，重启应用即可完成升级。",
+    "updateToastInstallingTitle": "正在准备安装 v{version}",
+    "updateToastInstallingBody": "正在保存状态并启动安装程序，请稍候…",
+    "updateToastErrorTitle": "更新失败",
+    "updateToastErrorTitleVersion": "更新 v{version} 失败",
+    "updateToastErrorBody": "下载或安装更新未能完成，请重试。",
+    "updateToastUpdateNow": "立即更新",
+    "updateToastRestart": "重启更新",
+    "updateToastRetry": "重试",
+    "updateToastHide": "后台下载",
+    "updateToastLater": "稍后提醒",
+    "updateToastClose": "关闭更新提醒"
   }
 }

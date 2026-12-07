@@ -35,8 +35,9 @@ import { apiBase, HUB_API, RelayAuthError, startRelay } from './relay.ts'
 import type {} from '@deepseek-ai/dsh-shell-env'
 import { bundledPythonPath } from '../../runtime-paths.ts'
 import { dialCisco, type CiscoContact, type CiscoEndpoints } from '../skills/cisco-call.ts'
-import { loadGatewayMcps, type GatewayMcpConnection } from '../mcp/gateway.ts'
+import { loadGatewayCapabilities, type GatewayApiToolDescriptor, type GatewayMcpConnection } from '../mcp/gateway.ts'
 import type {} from '../mcp/index.ts'
+import type { GatewayApiToolSession } from '../api-tools/index.ts'
 
 export const name = 'toolbox-tpcoworkhub'
 export const inject = ['credentials', 'skills', 'profileContext', 'typert', 'toolboxInstaller']
@@ -236,6 +237,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private gatewayLoading = false
   private lastFallbackRevision: string | null = null
   private lastLoggedIn = false
+  private gatewayApiTools: readonly GatewayApiToolDescriptor[] = []
+  private gatewayApiToolSession: (() => GatewayApiToolSession | undefined) | undefined
   private resetGatewaySession: (() => void) | undefined
   private readonly clientMetadata: ClientMetadata
   private readonly presence: PresenceController
@@ -282,7 +285,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     })
     ctx.on('credentials/record-updated', key => {
       if (key !== sessionKey) return
-      this.setGatewayMcps([])
+      this.clearGatewayCapabilities()
       this.authLifetime.abort(); this.authLifetime = new AbortController(); this.pages.clear(); this.changed()
       void this.syncPresence()
     })
@@ -333,6 +336,12 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         scope.toolboxMcpRuntime.setGatewayLoading?.(false)
       })
     })
+    ctx.inject(['toolboxApiToolsRuntime'], scope => {
+      scope.toolboxApiToolsRuntime.setGatewayApiTools(this.gatewayApiTools, this.gatewayApiToolSession)
+      scope.effect(() => () => {
+        scope.toolboxApiToolsRuntime.setGatewayApiTools([])
+      })
+    })
     // The Hub session stays owned by this module; the personal gateway key is used only in Host services.
     ctx.inject(['tpcoworkGateway'], scope => {
       let revision = 0
@@ -367,7 +376,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             fallbackRevision = null
             this.lastFallbackRevision = null
             this.lastLoggedIn = false
-            this.setGatewayMcps([])
+            this.clearGatewayCapabilities()
             finishGatewayLoading()
             scope.tpcoworkGateway.clear(record?.expired ? 'expired' : 'signed_out')
             return
@@ -379,7 +388,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             fallbackRevision = null
             this.lastFallbackRevision = null
             scope.tpcoworkGateway.clear('loading')
-            this.setGatewayMcps([])
+            this.clearGatewayCapabilities()
             this.setGatewayLoading(true)
           }
           const config = await this.request('/tpcoworkapi/client-config', { method: 'GET' }, active, await this.token(), false, record.endpoint)
@@ -411,7 +420,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           fallbackRevision = nextFallbackRevision
           this.lastFallbackRevision = nextFallbackRevision
           if (fallbackRevision !== null) {
-            this.setGatewayMcps([])
+            this.clearGatewayCapabilities()
             finishGatewayLoading()
             return
           }
@@ -419,8 +428,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           const key = connection && scope.tpcoworkGateway.readModelKey(connection.grantId)
           const mcpStartedAt = Date.now()
           try {
-            const mcps = connection && key && record.expiresAt !== undefined
-              ? await loadGatewayMcps(connection.baseURL, key, record.expiresAt, active, {
+            const capabilities = connection && key && record.expiresAt !== undefined
+              ? await loadGatewayCapabilities(connection.baseURL, key, record.expiresAt, active, {
                 skipped: (name, reason) => scope.logger.warn(`Personal gateway MCP '${name}' was skipped: ${reason}.`),
                 log: (level, event, msg, data, error) => {
                   emitDiagnosticLog(scope, {
@@ -433,12 +442,22 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
                     ...(error !== undefined ? { error } : {}),
                   })
                 },
-              }) : []
+              }) : { mcps: [], apiTools: [] }
             active.throwIfAborted()
-            if (current === revision) this.setGatewayMcps(mcps)
+            if (current === revision) {
+              const expiresAt = record.expiresAt
+              const sessionGetter = (): GatewayApiToolSession | undefined => {
+                const liveConnection = scope.tpcoworkGateway.modelConnection()
+                const liveKey = liveConnection && scope.tpcoworkGateway.readModelKey(liveConnection.grantId)
+                if (!liveConnection || !liveKey || expiresAt === undefined || Date.now() >= expiresAt) return undefined
+                return { baseURL: liveConnection.baseURL, apiKey: liveKey, expiresAt }
+              }
+              this.setGatewayMcps(capabilities.mcps)
+              this.setGatewayApiTools(capabilities.apiTools, sessionGetter)
+            }
           } catch (error) {
             if (current === revision && !active.aborted) {
-              this.setGatewayMcps([])
+              this.clearGatewayCapabilities()
               emitDiagnosticLog(scope, {
                 level: 'warn',
                 module: 'mcp',
@@ -482,7 +501,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           this.lastFallbackRevision = null
           const expired = error instanceof TpcoworkHubError && error.code === 'tpcoworkhub/session-expired'
           if (expired) this.lastLoggedIn = false
-          this.setGatewayMcps([])
+          this.clearGatewayCapabilities()
           finishGatewayLoading()
           scope.tpcoworkGateway.clear(expired ? 'expired' : 'unavailable')
           emitDiagnosticLog(scope, {
@@ -576,7 +595,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           checkController?.abort()
           checkController = undefined
           clearInterval(timer)
-          this.setGatewayMcps([])
+          this.clearGatewayCapabilities()
           this.setGatewayLoading(false)
           scope.tpcoworkGateway.clear()
         }
@@ -644,6 +663,15 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     if (this.gatewayLoading === loading) return
     this.gatewayLoading = loading
     this.ctx.get('toolboxMcpRuntime')?.setGatewayLoading?.(loading)
+  }
+  private setGatewayApiTools(tools: readonly GatewayApiToolDescriptor[], getSession?: () => GatewayApiToolSession | undefined): void {
+    this.gatewayApiTools = tools
+    this.gatewayApiToolSession = getSession
+    this.ctx.get('toolboxApiToolsRuntime')?.setGatewayApiTools(tools, getSession)
+  }
+  private clearGatewayCapabilities(): void {
+    this.setGatewayMcps([])
+    this.setGatewayApiTools([])
   }
   /** The relay allowlist: configured internal APIs, and the Hub itself as `hub` when it is configured. */
   private relayApis(): Map<string, string> {

@@ -47,6 +47,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
   const SettingsLauncher = createSettingsLauncher(React, primitives);
   const LoginGate = createLoginGate(React, primitives, brandIcon);
   const FirstRunGuide = createFirstRunGuide(React, primitives, appVersion, brandIcon);
+  const DesktopUpdateToast = createDesktopUpdateToast(React, primitives);
   const SettingsSidebarChrome = createSettingsSidebarChrome(React, ReactDOM, primitives, SettingsLauncher, classes.settings);
   const generalPreferences = createGeneralPreferences();
   const ShortcutSettings = createShortcutSettings(React, primitives);
@@ -96,6 +97,9 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
         get: readWork,
         chooseProcess: mode => { void chatForm.set('transcriptView', mode); },
       };
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay', id: 'tpcowork-desktop-update-toast', locale: 'tpcowork',
+      }, DesktopUpdateToast));
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay', id: 'tpcowork-first-run-guide', locale: 'tpcowork', inject: () => ({
           hooks: { guide: guide.source }, finish: guide.finish, preferences: generalPreferences,

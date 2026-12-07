@@ -8,7 +8,7 @@ import { mcpForm, parseMcp } from '../src/ui/mcp-form.ts'
 import type { FirstSubmissionRequest } from '../src/contracts/index.ts'
 
 const ok = <T>(value: T) => ({ ok: true as const, value })
-const description = { contractVersion: 1 as const, initialization: { state: 'ready' as const, issues: [] }, modules: { skills: true, mcp: true, teams: true, installer: true, tpcoworkhub: true }, defaultMcpIds: [] }
+const description = { contractVersion: 1 as const, initialization: { state: 'ready' as const, issues: [] }, modules: { skills: true, mcp: true, apiTools: true, teams: true, installer: true, tpcoworkhub: true }, defaultMcpIds: [] }
 function bench() {
   const current = catalog()
   const remote = {

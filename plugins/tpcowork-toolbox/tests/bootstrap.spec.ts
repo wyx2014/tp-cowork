@@ -70,7 +70,7 @@ async function fixture(initial: object = {}) {
 it('starts with an empty MCP list and preserves skill choices through restart and release upgrade', async () => {
   const { dir, start, skill } = await fixture()
   const ctx = await start()
-  expect((await ctx.toolbox.describe()).modules).toEqual({ skills: true, installer: true, mcp: true, teams: false, tpcoworkhub: true })
+  expect((await ctx.toolbox.describe()).modules).toEqual({ skills: true, installer: true, mcp: true, apiTools: true, teams: false, tpcoworkhub: true })
   expect(await ctx.toolboxTpcoworkHub.account()).toMatchObject({ configured: false, state: 'signed_out' })
   expect(await ctx.toolboxTpcoworkHub.browserAuth()).toMatchObject({ loginUrl: 'http://localhost:8080/tp-cowork/desktop/authorize' })
   const mcp = await ctx.toolboxMcp.inventory()

@@ -60,7 +60,7 @@ async function launchToolboxApp({ appearance = false, hubEndpoint = '' } = {}) {
   await expect.poll(async () => {
     for (const runtime of scaffold.ctx.registry.values()) for (const fiber of runtime.fibers) await fiber.await()
     return (await scaffold.ctx.toolbox.describe()).modules
-  }, { timeout: 30000 }).toEqual({ skills: true, installer: true, mcp: true, teams: true, tpcoworkhub: true })
+  }, { timeout: 30000 }).toEqual({ skills: true, installer: true, mcp: true, apiTools: true, teams: true, tpcoworkhub: true })
   expect((await scaffold.ctx.toolboxTeams.inventory()).items).toHaveLength(2)
   const { chromium } = requireToolbox('playwright')
   const runtime = JSON.parse(await readFile(join(toolbox, 'runtime/playwright.json'), 'utf8'))
@@ -105,7 +105,7 @@ async function launchToolboxApp({ appearance = false, hubEndpoint = '' } = {}) {
   const tabs = panel.getByRole('navigation', { name: '专家 · 技能 · 连接器' })
   expect(await tabs.getByRole('button').allTextContents()).toEqual(['专家团队', '技能', 'MCP', '技能商店'])
   await expect.poll(() => panel.locator('article').count()).toBe(2)
-  expect((await scaffold.ctx.toolbox.describe()).modules).toEqual({ skills: true, installer: true, mcp: true, teams: true, tpcoworkhub: true })
+  expect((await scaffold.ctx.toolbox.describe()).modules).toEqual({ skills: true, installer: true, mcp: true, apiTools: true, teams: true, tpcoworkhub: true })
   await page.screenshot({ path: join(artifacts, 'teams.png'), fullPage: true })
 
   return { scaffold, page, panel, tabs, adapter, errors, userRoot }

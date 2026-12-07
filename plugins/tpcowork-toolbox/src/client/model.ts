@@ -2,7 +2,7 @@
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionPromptRequest } from '@deepseek-ai/dsh-api-session-controller/types'
-import type { Catalog, Change, McpItem, SelectionCatalog, SelectionDraft, SkillItem, TaskContext, TeamItem, ToolboxDescription } from '../contracts/index.ts'
+import type { ApiToolItem, Catalog, Change, McpItem, SelectionCatalog, SelectionDraft, SkillItem, TaskContext, TeamItem, ToolboxDescription } from '../contracts/index.ts'
 import { matchesMcpPin } from '../task-context.ts'
 import type { SkillsClientApi } from './remote.ts'
 import { unwrap } from './remote.ts'
@@ -14,7 +14,7 @@ function refreshDesktopAccount(): Promise<unknown> {
   return typeof bridge?.state === 'function' ? bridge.state().catch(() => undefined) : Promise.resolve()
 }
 
-export type Tab = 'teams' | 'skills' | 'mcp' | 'tpcoworkhub'
+export type Tab = 'teams' | 'skills' | 'mcp' | 'apiTools' | 'tpcoworkhub'
 export interface Load<T> { value: T | null; loading: boolean; failed: boolean }
 export interface Choice {
   draft: SelectionDraft
@@ -29,12 +29,13 @@ export interface ToolboxState {
   description: ToolboxDescription | null
   skills: Load<Catalog<SkillItem>>
   mcp: Load<Catalog<McpItem>>
+  apiTools: Load<Catalog<ApiToolItem>>
   teams: Load<Catalog<TeamItem>>
   choices: Record<string, Choice>
   connection: 'connecting' | 'live' | 'interrupted'
   failed: boolean
 }
-type Remote = Pick<TypertClientRemote, 'toolbox' | 'toolboxSkills' | 'toolboxInstaller' | 'toolboxMcp' | 'toolboxTeams' | 'toolboxTpcoworkHub' | 'toolboxTasks'>
+type Remote = Pick<TypertClientRemote, 'toolbox' | 'toolboxSkills' | 'toolboxInstaller' | 'toolboxMcp' | 'toolboxTeams' | 'toolboxTpcoworkHub' | 'toolboxTasks'> & Partial<Pick<TypertClientRemote, 'toolboxApiTools'>>
 const emptyLoad = <T>(): Load<T> => ({ value: null, loading: false, failed: false })
 const emptyChoice = (): Choice => ({ draft: { expectedRevision: 0, team: null, skillIds: [], mcpIds: [] }, catalog: null, phase: 'draft', context: null, unavailable: false })
 export const hasSelection = (draft: SelectionDraft): boolean => Boolean(draft.team || draft.skillIds.length || draft.mcpIds.length)
@@ -73,9 +74,9 @@ export const needsToolboxAdmission = (choice: Choice | undefined): boolean => Bo
   || choice.context?.team || choice.context?.skills.length || choice.context?.mcp.length))
 
 export class ToolboxModel {
-  readonly state = createSnapshotStore<ToolboxState>({ epoch: 0, tab: 'teams', description: null, skills: emptyLoad(), mcp: emptyLoad(), teams: emptyLoad(), choices: {}, connection: 'connecting', failed: false })
+  readonly state = createSnapshotStore<ToolboxState>({ epoch: 0, tab: 'teams', description: null, skills: emptyLoad(), mcp: emptyLoad(), apiTools: emptyLoad(), teams: emptyLoad(), choices: {}, connection: 'connecting', failed: false })
   private generation = 0
-  private readonly catalogGeneration = { skills: 0, mcp: 0, teams: 0 }
+  private readonly catalogGeneration = { skills: 0, mcp: 0, apiTools: 0, teams: 0 }
   private readonly refreshes = new Map<Change['domain'], Promise<void>>()
   private readonly refreshAgain = new Set<Change['domain']>()
   private readonly choiceGeneration = new Map<string, number>()
@@ -92,7 +93,7 @@ export class ToolboxModel {
     for (const [id, generation] of this.choiceGeneration) this.choiceGeneration.set(id, generation + 1)
     if (!this.disposed) this.state.update(s => {
       s.connection = 'interrupted'
-      for (const key of ['skills', 'mcp', 'teams'] as const) { s[key].failed = true; s[key].loading = false }
+      for (const key of ['skills', 'mcp', 'apiTools', 'teams'] as const) { s[key].failed = true; s[key].loading = false }
       for (const choice of Object.values(s.choices)) choice.unavailable = true
     })
   }
@@ -129,6 +130,10 @@ export class ToolboxModel {
       return
     }
     const key = domain === 'installer' ? 'skills' : domain
+    if (key === 'apiTools') {
+      await this.loadCatalog('apiTools')
+      return
+    }
     await Promise.all([this.loadCatalog(key), this.refreshChoices()])
   }
 
@@ -141,7 +146,7 @@ export class ToolboxModel {
       .map(([id]) => this.loadChoice(id)))
   }
 
-  private async loadCatalog<K extends 'skills' | 'mcp' | 'teams'>(key: K): Promise<void> {
+  private async loadCatalog<K extends 'skills' | 'mcp' | 'apiTools' | 'teams'>(key: K): Promise<void> {
     const generation = this.generation
     const reading = ++this.catalogGeneration[key]
     this.state.update(s => { s[key].loading = true })
@@ -149,7 +154,9 @@ export class ToolboxModel {
       const description = this.state.getSnapshot().description
       const value = description?.modules[key] === false ? null : await (
         key === 'skills' ? unwrap(this.remote.toolboxSkills.inventory({})) :
-        key === 'mcp' ? unwrap(this.remote.toolboxMcp.inventory()) : unwrap(this.remote.toolboxTeams.inventory()))
+        key === 'mcp' ? unwrap(this.remote.toolboxMcp.inventory()) :
+        key === 'apiTools' ? (this.remote.toolboxApiTools ? unwrap(this.remote.toolboxApiTools.inventory()) : null) :
+        unwrap(this.remote.toolboxTeams.inventory()))
       if (generation !== this.generation || reading !== this.catalogGeneration[key] || this.disposed) return
       this.state.update(s => { s[key] = { value, loading: false, failed: false } as ToolboxState[K] })
     } catch (error) {
@@ -159,17 +166,17 @@ export class ToolboxModel {
 
   private async refreshAll(): Promise<void> {
     const generation = ++this.generation
-    this.state.update(s => { s.failed = false; for (const key of ['skills', 'mcp', 'teams'] as const) s[key].loading = true })
+    this.state.update(s => { s.failed = false; for (const key of ['skills', 'mcp', 'apiTools', 'teams'] as const) s[key].loading = true })
     try {
       const description = await unwrap(this.remote.toolbox.describe())
       if (generation !== this.generation || this.disposed) return
       this.state.update(s => { s.description = description; s.epoch++ })
       await Promise.all([
-        this.loadCatalog('skills'), this.loadCatalog('mcp'), this.loadCatalog('teams'),
+        this.loadCatalog('skills'), this.loadCatalog('mcp'), this.loadCatalog('apiTools'), this.loadCatalog('teams'),
         ...Object.keys(this.state.getSnapshot().choices).map(id => this.loadChoice(id)),
       ])
     } catch (error) {
-      if (generation === this.generation && !this.disposed) this.state.update(s => { s.failed = true; for (const key of ['skills', 'mcp', 'teams'] as const) { s[key].loading = false; s[key].failed = true } })
+      if (generation === this.generation && !this.disposed) this.state.update(s => { s.failed = true; for (const key of ['skills', 'mcp', 'apiTools', 'teams'] as const) { s[key].loading = false; s[key].failed = true } })
     }
   }
 

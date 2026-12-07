@@ -4,7 +4,9 @@ import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = await realpath(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
-const harness = resolve(root, '../deepseek-harness');
+const harness = process.env.TPCOWORK_HARNESS_ROOT?.trim()
+  ? await realpath(process.env.TPCOWORK_HARNESS_ROOT.trim())
+  : resolve(root, '../deepseek-harness');
 const inside = path => [root, harness].some(directory => {
   const offset = relative(directory, path);
   return offset !== '..' && !offset.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && !isAbsolute(offset);
