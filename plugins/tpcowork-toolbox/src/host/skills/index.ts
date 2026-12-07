@@ -119,9 +119,16 @@ export class ToolboxSkills extends TypertRemoteService implements SkillsApi {
           let version = hash.slice(0, 12)
           let managed = false
           let hubSkillId: string | undefined
+          let authStatus: SkillItem['authStatus']
           if (candidate.resourceBase?.kind === 'directory') {
             try {
-              const marker = JSON.parse(await readFile(join(candidate.resourceBase.path, markerName), 'utf8')) as { owner?: string; source?: string; version?: string; fingerprint?: string }
+              const marker = JSON.parse(await readFile(join(candidate.resourceBase.path, markerName), 'utf8')) as {
+                owner?: string
+                source?: string
+                version?: string
+                fingerprint?: string
+                authGrant?: { authGrantStatus?: unknown; versionId?: unknown; fingerprint?: unknown }
+              }
               if (marker.source?.startsWith('bundled:')) origin = 'bundled'
               if (marker.source?.startsWith('tpcoworkhub:')) {
                 origin = 'tpcoworkhub'
@@ -129,12 +136,31 @@ export class ToolboxSkills extends TypertRemoteService implements SkillsApi {
               }
               if (typeof marker.version === 'string') version = marker.version
               managed = marker.owner === 'tpcowork-toolbox' && marker.fingerprint === hash
+              if (origin === 'tpcoworkhub') {
+                const hub = this.ctx.get('toolboxTpcoworkHub') as { isSkillVersionRevoked?(versionId: string): boolean } | undefined
+                if (!managed) {
+                  authStatus = 'modified'
+                } else if ((typeof marker.version === 'string' && hub?.isSkillVersionRevoked?.(marker.version))
+                  || marker.authGrant?.authGrantStatus === 'revoked') {
+                  authStatus = 'revoked'
+                } else if (marker.authGrant?.authGrantStatus === 'approved'
+                  && marker.authGrant.versionId === marker.version
+                  && marker.authGrant.fingerprint === marker.fingerprint) {
+                  authStatus = 'approved'
+                } else if (marker.authGrant?.authGrantStatus === 'pending') {
+                  authStatus = 'pending'
+                } else {
+                  authStatus = 'none'
+                }
+              } else if (origin === 'bundled' && !managed) {
+                authStatus = 'modified'
+              }
             } catch { /* Unmanaged skills have no ownership marker. */ }
           }
           const ready = await readiness(this.ctx, files, options, this.config.python, this.config, this.pythonChecks)
           if (!files.length) { ready.state = 'unknown'; ready.reasons.push({ code: 'opaque-resources', message: '该提供方未公开可验证的技能资源，请使用原生管理入口。' }) }
           if (!entry.selected) { ready.state = 'blocked'; ready.reasons.push({ code: 'shadowed', message: '同名技能由更高优先级来源提供。' }) }
-          items.push({ id, name: candidate.name, description: candidate.description, origin, provider: candidate.provider, version, fingerprint: hash, installed: true, enabled: entry.enabled, invocation: { ...candidate.invocation }, readiness: ready, resources: files.map(file => file.path).sort(), ...(candidate.path ? { path: candidate.path } : {}), managed, ...(hubSkillId ? { hubSkillId } : {}) })
+          items.push({ id, name: candidate.name, description: candidate.description, origin, provider: candidate.provider, version, fingerprint: hash, installed: true, enabled: entry.enabled, invocation: { ...candidate.invocation }, readiness: ready, resources: files.map(file => file.path).sort(), ...(candidate.path ? { path: candidate.path } : {}), managed, ...(hubSkillId ? { hubSkillId } : {}), ...(authStatus ? { authStatus } : {}) })
         } catch (error) {
           emitDiagnosticLog(this.ctx, {
             level: 'warn', module: 'skillhub', event: 'skills.inventory.item_failed',

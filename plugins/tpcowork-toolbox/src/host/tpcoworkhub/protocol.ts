@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import type { TpcoworkHubSkill } from '../../contracts/tpcoworkhub.ts'
-import { fingerprint } from '../installer/files.ts'
+import { fingerprint, type InstallAuthGrant } from '../installer/files.ts'
 import { TpcoworkHubError } from './errors.ts'
 import { fileSchema } from './remote.ts'
+import { parseSkillAuthManifest } from './skill-auth-policy.ts'
 
 const rawSkill = z.object({
   id: z.string().optional(), _id: z.string().optional(), slug: z.string().nullish(), name: z.string().nullish(), displayName: z.string().nullish(),
@@ -62,10 +63,23 @@ export function page(value: unknown) {
     next: raw.isDone === true ? null : raw.continueCursor || null,
   }
 }
+const authGrantStatusSchema = z.enum(['none', 'pending', 'approved', 'revoked'])
+const optionalTimestamp = z.union([z.number(), z.string().regex(/^\d{1,16}$/).transform(Number)]).pipe(z.number().int().nonnegative().safe()).nullish()
+
 export function detail(value: unknown, id: string, allowUnversioned = false) {
   const raw = decode(z.object({
     skill: rawSkill,
-    latestVersion: z.object({ id: z.string().min(1).max(200), version: z.string(), skillName: z.string().nullish() }).nullish(),
+    latestVersion: z.object({
+      id: z.string().min(1).max(200),
+      version: z.string(),
+      skillName: z.string().nullish(),
+      fingerprint: z.string().nullish(),
+      authManifest: z.unknown().nullish(),
+      authGrantStatus: authGrantStatusSchema.nullish(),
+      authApprovedBy: z.string().nullish(),
+      authApprovedAt: optionalTimestamp,
+      authAttestation: z.string().nullish(),
+    }).nullish(),
     ownerHandle: z.string().nullish(),
     owner: z.object({ username: z.string().nullish() }).nullish(),
     files: z.array(remoteFile),
@@ -85,7 +99,29 @@ export function detail(value: unknown, id: string, allowUnversioned = false) {
   } else if (!raw.files.length) {
     throw new TpcoworkHubError('invalid-package')
   }
-  return { skill: item, files: raw.files, fingerprint: fingerprint(raw.files.map(file => ({ ...file, bytes: new Uint8Array() }))) }
+  const fp = fingerprint(raw.files.map(file => ({ ...file, bytes: new Uint8Array() })))
+  let authGrant: InstallAuthGrant | undefined
+  if (raw.latestVersion) {
+    const manifest = parseSkillAuthManifest(raw.latestVersion.authManifest)
+    const status = raw.latestVersion.authGrantStatus ?? undefined
+    const approvedBy = nonEmpty(raw.latestVersion.authApprovedBy)
+    const approvedAt = typeof raw.latestVersion.authApprovedAt === 'number' ? raw.latestVersion.authApprovedAt : undefined
+    const attestation = nonEmpty(raw.latestVersion.authAttestation)
+    const hubFingerprint = nonEmpty(raw.latestVersion.fingerprint)
+    if (status !== undefined || manifest !== undefined || attestation !== undefined) {
+      authGrant = {
+        versionId: raw.latestVersion.id,
+        fingerprint: fp,
+        ...(hubFingerprint ? { hubFingerprint } : {}),
+        authGrantStatus: status ?? 'none',
+        ...(manifest ? { authManifest: manifest } : {}),
+        ...(approvedBy ? { authApprovedBy: approvedBy } : {}),
+        ...(approvedAt !== undefined ? { authApprovedAt: approvedAt } : {}),
+        ...(attestation ? { authAttestation: attestation } : {}),
+      }
+    }
+  }
+  return { skill: item, files: raw.files, fingerprint: fp, ...(authGrant ? { authGrant } : {}) }
 }
 const userIdSchema = z.union([z.string().min(1).max(200), z.number().int().nonnegative().safe().transform(String)])
 export const websiteUserSchema = z.object({

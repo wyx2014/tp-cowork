@@ -7,6 +7,23 @@ import { parseSkillFrontmatter, parseSkillInvocationPolicy } from '@deepseek-ai/
 import { z } from 'zod'
 
 export const markerName = '.toolbox-install.json'
+export type AuthGrantStatus = 'none' | 'pending' | 'approved' | 'revoked'
+export const installAuthGrantSchema = z.object({
+  versionId: z.string().min(1),
+  fingerprint: z.string().min(1),
+  hubFingerprint: z.string().min(1).optional(),
+  authManifest: z.object({
+    mode: z.literal('hub-token'),
+    targets: z.array(z.string().min(1)).min(1),
+    inject: z.array(z.enum(['header', 'query', 'jsonBody'])).min(1).optional(),
+    reason: z.string().max(500).optional(),
+  }).optional(),
+  authGrantStatus: z.enum(['none', 'pending', 'approved', 'revoked']),
+  authApprovedBy: z.string().min(1).optional(),
+  authApprovedAt: z.number().int().nonnegative().optional(),
+  authAttestation: z.string().min(1).optional(),
+})
+export type InstallAuthGrant = z.infer<typeof installAuthGrantSchema>
 const ignoredEntryNames = new Set(['__pycache__', '.ds_store', 'thumbs.db', 'desktop.ini'])
 const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const windowsIllegalChars = /[\u0000-\u001f<>:"|?*]/

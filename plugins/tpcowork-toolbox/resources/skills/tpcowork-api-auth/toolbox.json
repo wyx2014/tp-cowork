@@ -6,10 +6,10 @@
     "scripts/whoami.py"
   ],
   "checksums": {
-    "SKILL.md": "a3728d710e86ad5cdce96304eeeb626d8c2569ed7641f7658adb71c7ecbee61b",
-    "references/auth-guide.md": "bb50afdaa66d77de1f4e699ff020b3aa09e793a056ed86a980d9ece59b2e62df",
-    "scripts/tpcowork_api.py": "45d3e17ea6326269ef30077a509cb636116ea4eae23b53a700fd518874036cc8",
-    "scripts/whoami.py": "c34e69392d2d5aa8442997d9d1c263fdc956659b7f41ea93091c80ad28699f92"
+    "SKILL.md": "92b9cf50902c25449cc6d416cfca8411106b667fb69e82421452cb62031ff317",
+    "references/auth-guide.md": "2d5f6da5e83fff735f4c20a1de911a70eef228dfbf6d0cbe07646269d4349cfd",
+    "scripts/tpcowork_api.py": "a3e14d84dc97117447579c24b8f2df8e5f072ed0faa4fb4e4da065dfaaee9ad2",
+    "scripts/whoami.py": "2be3be21ef5749e44ea6fc21f9adb696747d137df34ac8e1c99414ad0f068e70"
   },
   "tools": [],
   "pythonModules": [],

@@ -1,158 +1,134 @@
-# 技能调用内部接口指南：以当前登录用户的身份
+# 技能调用内部接口指南（Relay v2 + 占位符注入 + `tp_auth_fetch`）
 
-用户在 TP Cowork 左下角点击「连接使用」登录后，技能脚本调用内部接口时会**自动带上该用户的登录**。接口因此知道是谁在请求，并按此人的权限返回数据、记录操作。技能脚本**拿不到登录令牌**，也不需要处理账号密码。
+用户在 TP Cowork 左下角点击「连接使用」登录后，技能可在**零明文 Token 暴露**的前提下，以当前登录用户的身份安全访问企业内网接口。真实 Token 仅驻留在 Host 后台私有凭证库中，永不进入模型上下文、子进程环境变量、会话日志（`session.v4.jsonl`）或诊断上报包。
 
-内置技能「接口登录示例」（`tpcowork-api-auth`）就是按本指南编写的完整范例，可以直接复制。
+内置技能「接口登录示例」（`plugins/tpcowork-toolbox/resources/skills/tpcowork-api-auth`）是按本指南编写的可直接运行与复制的完整范本。
 
-## 一、它是怎么工作的
+## 一、核心架构与双接入路径
 
+```text
+纯 Markdown Skill ──▶ Host 原生工具 tp_auth_fetch
+                       (模板占位符 {{BEARER_TOKEN}} / {{RAW_TOKEN}})
+                                              │
+Python / Shell 脚本 ──▶ 本机环回 Relay v2     ▼
+   127.0.0.1:<port>/forward           TP Cowork Host (SkillAuthGatekeeper)
+   X-TPCowork-Key +                   1. 实时读取登录态（午夜/登出/401 失效）
+   X-TPCowork-Target-Url +            2. 校验 SkillHub 下发的企业白名单（禁 userinfo/路径穿越/3xx 重定向）
+   $DSH_TPCOWORK_*_PLACEHOLDER        3. 评估活跃 Skill 信任等级 + 实时磁盘 SHA-256 指纹校验
+                                         - bundled / 审核未篡改商店 Skill：自动放行
+                                         - 本地自建 / 本地已修改 / 未审核 / 混用会话：应用内确认弹窗
+                                      4. 出站瞬间替换占位符（Header / Query / JSON Body）
+                                      5. 响应与错误反向扫描脱敏 ([REDACTED])
+                                              │
+                                              ▼
+                                        企业内网服务
 ```
-技能脚本                        TP Cowork（用户电脑上）                     内部接口
-────────                        ──────────────────────                     ────────
-GET $DSH_TPCOWORK_API_URL/crm/customers?mine=1
-    X-TPCowork-Key: …      ──▶  1. 核对 Key（确认请求来自本应用的技能命令）
-                                2. 在白名单中查 crm → https://crm.intra/api
-                                3. 去掉 Key，加上
-                                   Authorization: Bearer <用户的登录令牌>
-                                4. GET https://crm.intra/api/customers?mine=1 ──▶ 验证令牌 → 用户 zhangsan
-                                                                                  按其权限查询、记录日志
-                                                                             ◀── 200 [zhangsan 的客户…]
-    ◀────────────────────────── 5. 原样返回接口的响应
-```
 
-- 脚本只需要发**一次**请求，拿到的就是接口返回的数据，不存在“先换令牌再调用”的步骤。
-- `DSH_TPCOWORK_API_KEY` 不是登录令牌，只是本机转发服务的口令（每次启动 TP Cowork 随机生成，只在本机 `127.0.0.1` 有效）。内部接口看不到它。
-- 登录令牌只保存在 TP Cowork 的后台进程中，不会出现在脚本环境、模型对话或日志里。
-
-TP Cowork 为技能执行的每条命令提供三个环境变量：
+Host 在每次 `bash` / `pwsh` 命令执行时签发**单次执行租约（Execution-Scoped Lease）**，自动注入以下 5 个环境变量（前台命令结束即吊销，退出登录/过期立即全量吊销）：
 
 | 变量 | 含义 |
 |---|---|
-| `DSH_TPCOWORK_API_URL` | 本机转发地址，例如 `http://127.0.0.1:53817`。路径第一段是接口名：`/crm/...` 表示登记为 `crm` 的接口 |
-| `DSH_TPCOWORK_API_KEY` | 转发口令，放在请求头 `X-TPCowork-Key` 中 |
-| `DSH_TPCOWORK_PYTHON` | TP Cowork 自带的 Python，运行脚本用 `"$DSH_TPCOWORK_PYTHON" script.py`，用户电脑无需安装 Python |
+| `DSH_TPCOWORK_API_URL` | 本机环回转发地址（如 `http://127.0.0.1:53817`），同时支持 Relay v2 `/forward` 与旧别名 `/<api>/<path>` |
+| `DSH_TPCOWORK_API_KEY` | 本次命令的本机转发租约口令，放在请求头 `X-TPCowork-Key` 中；**不是登录令牌**，转发前剥离 |
+| `DSH_TPCOWORK_TOKEN_PLACEHOLDER` | 本次命令随机生成的裸 Token 占位符（`__TPCOWORK_TOKEN_<24hex>__`） |
+| `DSH_TPCOWORK_BEARER_PLACEHOLDER` | 本次命令随机生成的 Bearer 占位符（`__TPCOWORK_BEARER_<24hex>__`，替换为 `Bearer <token>`） |
+| `DSH_TPCOWORK_PYTHON` | TP Cowork 自带 Python，已预装零依赖标准库模块 `tpcowork_auth` |
 
-## 二、三方各自要做什么
+## 二、三种接入方式
 
-### 1. 管理员：登记接口
+### 1. 纯 Markdown 零脚本技能（推荐）：`metadata.auth` + `tp_auth_fetch`
 
-只有登记过的接口才会收到用户登录，其他地址一律拒绝。在发行配置（`cordis.patch.yml`）中给 `tpcowork-toolbox` 增加 `tpcoworkhub.apis`，键是技能中使用的接口名，值是接口的基础地址：
+在 `SKILL.md` frontmatter 中声明 `metadata.auth`：
 
 ```yaml
-- id: tpcowork-toolbox
-  config:
-    tpcoworkhub:
-      apis:
-        crm: https://crm.intra.example.com/api
-        report: http://10.1.2.3:8000/report     # 内网开发可用 http
+---
+name: oa-leave-query
+description: 以当前登录用户身份查询企业 OA 请假与待办审批
+metadata:
+  auth:
+    mode: hub-token
+    targets:
+      - https://isp.tpasset.com/api/oa/
+    inject:
+      - header
+      - jsonBody
+    reason: 调用企业 OA 接口查询本人待办与请假记录
+---
 ```
 
-- `hub` 始终指向 TP Cowork Hub 本身，无需登记。桌面连接测试环境 `http://isptest.tpasset.com:54905` 或生产环境 `https://isp.tpasset.com` 时，会在发往 Hub 的 API 请求前加一层 `/tpcoworkapi` 供网关转发。技能脚本继续使用 `/hub/tpcoworkapi/…`。
-- 地址不能包含账号、`?` 查询参数或 `#`。
-- 脚本访问的路径只能在该地址之下，例如 `crm` 只能访问 `https://crm.intra.example.com/api/...`。
+模型直接调用 Host 原生工具 `tp_auth_fetch`（支持 `{{BEARER_TOKEN}}` 与 `{{RAW_TOKEN}}`）：
+- **默认自动 Header 注入**（`injectAuth: "auto"`，未写占位符时自动附加 `Authorization: Bearer <token>`）；
+- **Query 注入**（`query: { token: "{{RAW_TOKEN}}" }`, `injectAuth: "template"`）；
+- **JSON / JSON-RPC Body 注入**（`body: { jsonrpc: "2.0", params: { authorization: "{{BEARER_TOKEN}}" } }`, `injectAuth: "template"`；Host 先 `JSON.parse` 后递归替换字符串节点，再 `JSON.stringify`，免疫 JSON 注入）。
 
-### 2. 接口开发者：识别用户
+### 2. Python 脚本技能：预装 `tpcowork_auth` 或原生 `/forward`
 
-接口会收到标准的 `Authorization: Bearer <令牌>` 请求头。用这个令牌向 TP Cowork Hub 询问用户身份，得到用户 id、用户名和姓名，再据此做权限判断和审计：
+`"$DSH_TPCOWORK_PYTHON"` 的 `site-packages` 已预装 `tpcowork_auth.py`（仅使用 Python 标准库），无需复制文件或配置 `PYTHONPATH`：
 
 ```python
-# 示例：FastAPI 依赖，校验每个请求的用户
-import httpx
-from fastapi import Header, HTTPException
+from tpcowork_auth import get, post, BEARER_PLACEHOLDER, TOKEN_PLACEHOLDER, LoginRequired, RelayError
 
-HUB = "https://hub.intra.example.com"
+# 1) 标准 Bearer Header（auto 自动注入）
+resp = get("https://isp.tpasset.com/api/oa/leaves", params={"status": "open"})
 
-async def current_user(authorization: str = Header(...)):
-    async with httpx.AsyncClient(timeout=10) as client:
-        r = await client.post(f"{HUB}/tpcoworkapi/convex/query",
-                              json={"path": "users:me", "args": {}},
-                              headers={"Authorization": authorization})
-    if r.status_code != 200:
-        raise HTTPException(401, "TP Cowork 登录无效或已过期")
-    user = r.json()          # {"_id": "...", "username": "zhangsan", "name": "张三"}
-    return user
+# 2) JSON Body 占位符替换
+rpc = post(
+    "https://isp.tpasset.com/api/oa/mcp",
+    json={"jsonrpc": "2.0", "id": 1, "params": {"auth": BEARER_PLACEHOLDER}},
+    auth_mode="placeholder-only",
+)
 ```
 
-- 请把验证结果缓存几分钟，避免每个请求都询问 Hub。
-- 令牌无效时返回 401；有身份但无权限时返回 403。TP Cowork 会把这些状态原样交给脚本。
-- 如果 Hub 的令牌是签名的 JWT，也可以直接验证签名，不必回调 Hub（需向 Hub 团队确认签名方式）。
+存量 `requests` 脚本也可仅改 3 行直连 `$DSH_TPCOWORK_API_URL/forward`（携带 `X-TPCowork-Key`、`X-TPCowork-Target-Url` 与可选 `X-TPCowork-Auth-Mode`）。
 
-### 3. 技能作者：编写技能
+### 3. Shell / `curl` 脚本
 
-目录结构（以 `customer-report` 为例）：
-
-```
-customer-report/
-├── SKILL.md
-└── scripts/
-    ├── tpcowork_api.py     ← 从「接口登录示例」技能复制，不要修改
-    └── report.py
+```bash
+curl -sS -X POST "$DSH_TPCOWORK_API_URL/forward" \
+  -H "X-TPCowork-Key: $DSH_TPCOWORK_API_KEY" \
+  -H "X-TPCowork-Target-Url: https://isp.tpasset.com/api/oa/mcp" \
+  -H "X-TPCowork-Auth-Mode: placeholder-only" \
+  -H "Content-Type: application/json" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"params\":{\"authorization\":\"$DSH_TPCOWORK_BEARER_PLACEHOLDER\"}}"
 ```
 
-`scripts/report.py`：
+### 4. 向后兼容旧别名路由（`/<api>/<path>`）
 
-```python
-import json, os, sys
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from tpcowork_api import call, LoginRequired, RelayError
+`hub` 别名（如 `/hub/tpcoworkapi/convex/query`）及 `cordis.patch.yml` 中静态配置的 `tpcoworkhub.apis` 别名路由保持 100% 向后兼容；内置 `tpcowork-api-auth/scripts/tpcowork_api.py` 同时提供 `call()` 与 `forward()`。
 
-try:
-    status, data = call("crm", "/customers", params={"mine": 1})
-except LoginRequired as error:
-    print(json.dumps({"signedIn": False, "message": str(error)}, ensure_ascii=False)); sys.exit(2)
-except RelayError as error:
-    print(json.dumps({"error": error.code, "message": str(error)}, ensure_ascii=False)); sys.exit(1)
+## 三、动态企业白名单与分级信任治理
 
-if status == 403:
-    print(json.dumps({"error": "forbidden", "message": "当前账号无权查看客户数据"}, ensure_ascii=False)); sys.exit(1)
-print(json.dumps(data, ensure_ascii=False))
-```
+### 1. 企业白名单（`client-config.skillAuth`）
 
-`call(接口名, 路径, method="GET", params=None, json=None, headers=None)` 返回 `(状态码, 数据)`：
-- 数据是 JSON 时自动解析，否则返回文本。
-- 接口自己的错误状态（403、404、500 等）照常返回。
-- 用户未登录或登录过期时抛出 `LoginRequired`；转发服务拒绝时抛出 `RelayError`。
+登录 SkillHub 后，Host 通过 `GET /tpcoworkapi/client-config` 同步 `skillAuth`（含 `targets` 规则与 `revokedVersionIds`），并在登出、午夜到期、账号切换或 401 时立即清空：
+- `hostPattern` 仅允许精确域名/IP 或至少两级后缀的子域通配符（如 `*.tpasset.com`，严禁 `*`、`*.com`）。
+- 明文 `http` 仅允许回环地址、RFC1918 私网 IP（`10/8`、`172.16/12`、`192.168/16`）或当前配置的非 HTTPS 测试 Hub 主机。
+- 拒绝 `userinfo`（`user:pass@`）、路径穿越（`..`、`%2e`、`%2f`、`\`）；非白名单地址直接 `403` 拒绝，即使用户也不可放行。
 
-`SKILL.md` 里告诉模型如何运行脚本、如何处理结果：
+### 2. 活跃 Skill 追踪与分级信任
 
-```markdown
----
-name: customer-report
-description: 以当前登录用户的身份查询其客户并生成报告。
----
+Host 注册只读 `SessionProjection`（`tpcowork-toolbox/active-skills`）追踪会话中加载的全部技能（`/skill`、`skill` 工具、PTC `skill`、工具箱选择与父子智能体上下文），每次请求实时校验磁盘 SHA-256 指纹：
+- **自动放行**：会话中活跃技能数 >= 1 且**全部**为未修改的 `bundled` 技能，或经 SkillHub 审核通过（`authGrantStatus: 'approved'`）、未在 `revokedVersionIds` 中、来源 Hub 一致且磁盘指纹未变的 `tpcoworkhub` 技能（并受其 `metadata.auth.targets` 与 `inject` 交集约束）。
+- **应用内确认弹窗**：存在本地自建/导入（`user`/`project`）、本地改过任意字节（`managed: false`）、未审核/已撤销商店技能、或未加载技能的自由对话时，通过 Host 独立挂起队列弹出应用内 `tp-confirm-dialog` Modal（默认焦点「拒绝」，60 秒超时 fail-closed）。「始终允许此版本」持久化到 `<profileDir>/skill-auth-grants.json`（`0o600`），绑定 `hubEndpoint + accountId + skillName:fingerprint + targetRuleId`，任意文件修改或切换账号自动失效。
 
-1. 运行 `"$DSH_TPCOWORK_PYTHON" "<skill-directory>/scripts/report.py"`（PowerShell：`& $env:DSH_TPCOWORK_PYTHON ...`）。
-2. 输出 `"signedIn": false` 时，请用户点击左下角「连接使用」登录后重试。
-3. 输出 `error` 时如实转述 message，不要猜测或编造数据。
-4. 不要打印 `DSH_TPCOWORK_API_KEY` 或任何 Authorization 内容。
-```
-
-其他语言也可以直接发 HTTP 请求，只要满足两点：地址为 `$DSH_TPCOWORK_API_URL/<接口名>/<路径>`，请求头带 `X-TPCowork-Key: $DSH_TPCOWORK_API_KEY`。
-
-## 三、错误与排查
-
-转发服务自己拒绝的请求，响应头会带 `X-TPCowork-Relay-Error`，以区别于接口本身的错误：
+## 四、常见错误码（`X-TPCowork-Relay-Error`）
 
 | 代码 | 状态 | 原因与处理 |
 |---|---|---|
-| `login-required` | 401 | 用户未登录。请用户点击「连接使用」 |
-| `login-expired` | 401 | 登录已过期。请用户重新「连接使用」 |
-| `unknown-api` | 404 | 接口名未登记，或路径写成了 `/../` 之类越界路径。检查 `tpcoworkhub.apis` |
-| `bad-key` | 403 | 没带或带错 `X-TPCowork-Key`；只能在 TP Cowork 执行的命令中使用 |
-| `upstream-unreachable` | 502 | 接口连不上或超时（默认 30 秒，`tpcoworkhub.requestTimeoutMs`） |
-| `too-large` | 413 | 请求或响应超过 `tpcoworkhub.maxResponseBytes`（默认 96 MB） |
+| `login-required` / `login-expired` | 401 | 用户未登录或登录已过期，请引导用户点击「连接使用」 |
+| `target-not-allowed` / `http-not-allowed` | 403 | 目标未命中企业 `skillAuth` 白名单或违反私网 HTTP 约束 |
+| `declared-target-mismatch` | 403 | 目标超出活跃技能 `metadata.auth.targets` 声明范围 |
+| `consent-denied` / `consent-timeout` / `consent-no-client` | 403 | 用户拒绝授权、确认超时（60s）或无已连接桌面窗口 |
+| `inject-mode-denied` / `token-form-denied` | 403 | 目标规则或技能声明不允许该注入位置或 Token 形态 |
+| `invalid-json-body` / `placeholder-required` | 400 | 含占位符的请求体不是合法 JSON，或 `placeholder-only` 模式未提供占位符 |
+| `bad-key` / `bad-url` / `bad-auth-mode` | 403/400 | 租约口令无效/已回收，或请求头格式不合法 |
+| `too-large` | 413 | `/forward` 与 `tp_auth_fetch` 请求体上限 2 MiB，或响应体超出上限 |
+| `upstream-unreachable` | 502 | 目标接口无法连接或请求超时 |
 | `not-configured` | 503 | 未配置 TP Cowork Hub 地址 |
 
-没有 `X-TPCowork-Relay-Error` 的 401/403 来自接口本身：Hub 返回 401 时 TP Cowork 会把该登录标记为过期；其他接口的 401/403 直接交给脚本处理。
+## 五、安全须知与源码位置
 
-调试建议：
-- 先运行内置「接口登录示例」技能（对话中输入“我现在以谁的身份登录？”），确认登录与转发正常。
-- 脚本必须在 TP Cowork 中由模型执行（三个环境变量只存在于这些命令中）。在终端单独运行会得到 `no-relay` 错误。
-
-## 四、安全须知
-
-- 接口地址重定向（3xx）会原样交给脚本，TP Cowork 不会带着用户登录跟随跳转到其他地址。
-- 脚本的 Cookie 和 `X-TPCowork-Key` 不会转发给接口；接口返回的 `Set-Cookie` 也不会交给脚本。
-- 用户退出登录后，转发立即停止；下次启动 TP Cowork 会生成新的转发口令。
-- 已知局限：模型执行的命令与 TP Cowork 以同一系统用户运行。转发机制可以防止令牌被意外打印到对话或日志中，但不能阻止刻意读取本机凭据文件的程序。请只安装可信来源的技能。
-- 实现位于 `plugins/tpcowork-toolbox/src/host/tpcoworkhub/relay.ts`；端到端测试见 `scripts/tests/skill-api-auth.spec.mjs`。
+- 强制 `redirect: 'manual'`，绝不带 Token 跟随 3xx 重定向；剥离入站 Cookie / Key / 非占位符 Authorization 与响应 `Set-Cookie`。
+- 响应体与错误信息中的真实 Token 原文及 URL 编码形式会自动替换为 `[REDACTED]`；诊断日志仅记录脱敏审计事件（`skill-auth.allow` / `skill-auth.deny` / `skill-auth.consent`）。
+- 源码实现：`plugins/tpcowork-toolbox/src/host/tpcoworkhub/{skill-auth-policy,active-skills,auth-injector,skill-auth-consent,relay,index}.ts`、`plugins/tpcowork-toolbox/src/host/skills/auth-fetch.ts`、`plugins/tpcowork-toolbox/src/ui/SkillAuthConsentModal.tsx`、`plugins/tpcowork-toolbox/resources/python/tpcowork_auth.py`。
+- 测试套件：`plugins/tpcowork-toolbox/tests/{skill-auth-policy,auth-injector,relay-v2-and-auth-fetch,skill-api-relay}.spec.ts` 与 `scripts/tests/skill-api-auth.spec.mjs`。

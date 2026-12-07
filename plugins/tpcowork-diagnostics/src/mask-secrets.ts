@@ -20,9 +20,9 @@ const TEXT_AUTH_RAW = /((?:^|[{,\s])(?:Authorization|Proxy-Authorization)\s*:\s*
 const STANDALONE_BEARER = /\b(Bearer)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/giu
 const STANDALONE_BASIC = /\b(Basic)\s+(?!\[REDACTED\])[A-Za-z0-9+/]+=*/giu
 
-const JSON_HEADER_SECRET = /("(?:cookie|set-cookie|x-api-key|x_api_key|x-tpcowork-key|x_tpcowork_key)"\s*:\s*")(?:[^"\\]|\\.)*"/giu
-const TEXT_HEADER_SECRET = /((?:^|[\r\n])\s*(?:Set-Cookie|Cookie|x-api-key|x-tpcowork-key)\s*:\s*)(?!\[REDACTED\])(\S[^\r\n\\]*)/gimu
-const INLINE_HEADER_SECRET = /(\b(?:Set-Cookie|Cookie|x-api-key|x-tpcowork-key)\s*[:=]\s*)(?!\[REDACTED\])([^\s"',}\])\\][^\r\n"',}\])\\]*)/giu
+const JSON_HEADER_SECRET = /("(?:cookie|set-cookie|x-api-key|x_api_key|x-tpcowork-key|x_tpcowork_key|x-tpcowork-lease-key|x_tpcowork_lease_key)"\s*:\s*")(?:[^"\\]|\\.)*"/giu
+const TEXT_HEADER_SECRET = /((?:^|[\r\n])\s*(?:Set-Cookie|Cookie|x-api-key|x-tpcowork-key|x-tpcowork-lease-key)\s*:\s*)(?!\[REDACTED\])(\S[^\r\n\\]*)/gimu
+const INLINE_HEADER_SECRET = /(\b(?:Set-Cookie|Cookie|x-api-key|x-tpcowork-key|x-tpcowork-lease-key)\s*[:=]\s*)(?!\[REDACTED\])([^\s"',}\])\\][^\r\n"',}\])\\]*)/giu
 
 const ANY_URL_USERINFO = /\b([a-z][a-z0-9+.-]*):\/\/([^/\s@?#"'<>()\\]+)@/giu
 const URL_SENSITIVE_QUERY = /([?&](?:token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|key|secret|client[_-]?secret|password|passwd|signature|sig|auth|auth[_-]?token|bearer[_-]?token|id[_-]?token|session[_-]?token|management[_-]?token|private[_-]?key|jwt|credential)=)(?!\[REDACTED\])([^&#\s"'<>)\[\]\\]*)/giu
@@ -37,7 +37,7 @@ const SKILLHUB_TOKEN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}\b/gu
 
 // Explicitly excludes `code`, `errCode`, `osCode`, `status`, `httpStatus`, `session`, `sessionId`,
 // `session_id`, `turnId`, `requestId`, `traceId`, `runId`, `taskId`, `deviceId`.
-const SECRET_KEY_SUFFIX = String.raw`api[_-]?key|apikey|tpcowork[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|management[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|password|passwd|secret|token|credential|authorization|proxy[_-]authorization|signature`
+const SECRET_KEY_SUFFIX = String.raw`api[_-]?key|apikey|tpcowork[_-]?key|relay[_-]?key|lease[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|management[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|password|passwd|secret|token|credential|authorization|proxy[_-]authorization|signature`
 const PREFIXED_SECRET_KEY = String.raw`(?:[A-Za-z0-9_]*[_-])?(?:${SECRET_KEY_SUFFIX})`
 
 const JSON_NAMED_SECRET = new RegExp(
@@ -54,10 +54,10 @@ const KV_UNQUOTED_SECRET = new RegExp(
 )
 
 const SENSITIVE_OBJECT_KEY = new RegExp(
-  String.raw`^(?:${PREFIXED_SECRET_KEY}|cookie|set[_-]cookie|x[_-]api[_-]?key|x[_-]tpcowork[_-]key)$`,
+  String.raw`^(?:${PREFIXED_SECRET_KEY}|cookie|set[_-]cookie|x[_-]api[_-]?key|x[_-]tpcowork[_-]key|x[_-]tpcowork[_-]lease[_-]key)$`,
   'iu',
 )
-const CAMEL_SENSITIVE_KEY = /(?:ApiKey|AccessToken|RefreshToken|IdToken|ManagementToken|AuthToken|BearerToken|SessionToken|ClientSecret|PrivateKey|SecretKey|Password|Passwd|Secret|Token|Credential|Authorization|Signature)$/u
+const CAMEL_SENSITIVE_KEY = /(?:ApiKey|RelayKey|LeaseKey|AccessToken|RefreshToken|IdToken|ManagementToken|AuthToken|BearerToken|SessionToken|ClientSecret|PrivateKey|SecretKey|Password|Passwd|Secret|Token|Credential|Authorization|Signature)$/u
 
 /** Return whether a structured object property name holds a secret credential. */
 export function isSensitiveObjectKey(key: string): boolean {

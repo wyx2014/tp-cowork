@@ -55,6 +55,34 @@ export const feedbackIssuePage = z.object({
 })
 export const hubSkillSchema = z.object({ id, name: z.string(), description: z.string(), versionId: z.string(), version: z.string(), displayName: z.string().optional(), ownerHandle: z.string().optional(), skillName: z.string().optional(), tags: z.array(z.string()).optional(), visibility: z.string().optional(), approvalStatus: z.string().optional() }).strict()
 export const fileSchema = z.object({ path: z.string().min(1).max(1000), size: z.number().int().nonnegative(), sha256: hash, contentType: z.string().max(200) })
+export const skillAuthConsentSkillSchema = z.object({
+  name: z.string().min(1).max(200),
+  origin: z.enum(['bundled', 'user', 'project', 'tpcoworkhub', 'none']),
+  status: z.enum(['local', 'modified', 'pending', 'revoked', 'unapproved', 'unattributed']),
+  fingerprint: z.string().max(128),
+}).strict()
+export const skillAuthConsentRequestSchema = z.object({
+  id: z.string().min(1).max(200),
+  sessionId: z.string().min(1).max(200).optional(),
+  skills: z.array(skillAuthConsentSkillSchema).max(64),
+  targetRuleId: z.string().min(1).max(120),
+  targetLabel: z.string().min(1).max(200),
+  targetOrigin: z.string().min(1).max(512),
+  targetPathPrefix: z.string().min(1).max(1024),
+  targetUrl: z.string().min(1).max(2048),
+  injectModes: z.array(z.enum(['header', 'query', 'jsonBody'])).max(3),
+  canAllowAlways: z.boolean(),
+  createdAt: z.number().int().nonnegative(),
+  expiresAt: z.number().int().nonnegative(),
+}).strict()
+export const skillAuthConsentFrameSchema = z.object({
+  type: z.literal('snapshot'),
+  requests: z.array(skillAuthConsentRequestSchema).max(64),
+}).strict()
+export const resolveSkillAuthConsentSchema = z.object({
+  id: z.string().min(1).max(200),
+  decision: z.enum(['deny', 'allow-session', 'allow-always']),
+}).strict()
 const installResult = z.object({ operationId: z.string(), state: z.enum(['installed', 'unchanged', 'failed', 'cancelled']), skillId: z.string().optional(), fingerprint: z.string().optional(), error: z.object({ code: z.string(), message: z.string() }).optional() }).strict()
 // The service's publication fingerprint is opaque; install fingerprints use T2's documented algorithm.
 export const publishResultSchema = z.object({ skillId: id, versionId: id, fingerprint: z.string().min(1).max(256), fileCount: z.number().int().positive() }).strict()
@@ -66,7 +94,7 @@ function descriptor(method: string, input: z.ZodType | undefined, output: z.ZodT
     result: { mode: 'strict', typeSymbol: `${packageName}#${method}-result`, create: () => output },
   }
 }
-export const descriptors = [
+export const descriptors: InvocationDescriptor[] = [
   descriptor('browserAuth', undefined, z.object({ loginUrl: z.string(), timeoutMs: z.number().positive() }).strict()),
   descriptor('selectLoginChannel', loginChannelSchema, loginChannelSchema),
   descriptor('acceptBrowserSession', browserSessionSchema, z.object({ configured: z.boolean() }).strict(), true),
@@ -79,6 +107,18 @@ export const descriptors = [
   descriptor('list', listSchema, z.object({ items: z.array(hubSkillSchema), cursor: z.string().optional() }).strict(), true),
   descriptor('detail', detailSchema, z.object({ skill: hubSkillSchema, fingerprint: hash, files: z.array(fileSchema), content: z.string().optional() }).strict(), true),
   descriptor('install', hubInstallSchema, installResult, true), descriptor('publish', publishSchema, publishResultSchema, true),
+  descriptor('resolveSkillAuthConsent', resolveSkillAuthConsentSchema, z.object({ resolved: z.boolean() }).strict()),
+  {
+    id: `${packageName}#toolboxTpcoworkHub/watchSkillAuthConsents`,
+    service: 'toolboxTpcoworkHub',
+    namespace: 'toolboxTpcoworkHub',
+    method: 'watchSkillAuthConsents',
+    invocation: { kind: 'direct' },
+    mode: 'stream',
+    parameters: [],
+    cancellation: { parameter: 'signal' },
+    result: { mode: 'strict', typeSymbol: `${packageName}#watchSkillAuthConsents-result`, create: () => skillAuthConsentFrameSchema },
+  },
 ]
 export const remoteContribution: TypertRemoteContribution = { package: packageName, descriptors }
 export const hostContribution: TypertContribution = { package: packageName, face: 'host', invocations: descriptors, schemas: [], model: { services: [], objects: [], events: [] } }
