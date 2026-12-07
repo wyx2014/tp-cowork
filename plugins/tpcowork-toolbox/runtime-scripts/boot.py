@@ -10,6 +10,9 @@ manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
 if manifest["python"] != list(sys.version_info[:2]) or manifest["platform"] != sys.platform or manifest["machine"] != platform.machine():
     raise SystemExit("toolbox/python-needs-configuration: incompatible deployment interpreter")
 sys.path.insert(0, str(root / "site-packages"))
+bundled_helpers = root.parent.parent / "resources" / "python"
+if bundled_helpers.is_dir():
+    sys.path.insert(1, str(bundled_helpers))
 sys.executable = str(root / "python")
 args = sys.argv[1:]
 if args and args[0] == "-I":

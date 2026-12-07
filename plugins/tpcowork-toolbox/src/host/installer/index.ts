@@ -7,7 +7,7 @@ import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { InstallRequest, InstallResult, InstallSource, InstallerApi } from '../../contracts/index.ts'
-import { collectTree, contained, fingerprint, markerName, normalizeSkillPackage, parseSkill, readTree, sha256, validateFileSafety, validateFiles, type SkillFile } from './files.ts'
+import { collectTree, contained, fingerprint, installAuthGrantSchema, markerName, normalizeSkillPackage, parseSkill, readTree, sha256, validateFileSafety, validateFiles, type InstallAuthGrant, type SkillFile } from './files.ts'
 import { readPackage, readZip } from './archive.ts'
 
 const markerSchema = z.object({
@@ -18,6 +18,7 @@ const markerSchema = z.object({
   version: z.string(),
   hubEndpoint: z.string().min(1).optional(),
   slug: z.string().min(1).optional(),
+  authGrant: installAuthGrantSchema.optional(),
 })
 type InstallMarker = z.infer<typeof markerSchema>
 export interface InstallerOptions { root: string; userRoot?: string; bundledRoot: string; maxBytes: number; maxFiles: number }
@@ -29,6 +30,7 @@ export interface ResolvedSourcePackage {
   versionId?: string
   description?: string
   displayName?: string
+  authGrant?: InstallAuthGrant
 }
 /** Trusted Host source adapter supplying downloaded skill files; runs outside the installer's disk write lock. */
 export type SourceResolver = (source: InstallSource, signal: AbortSignal, opId?: string) => Promise<readonly SkillFile[] | ResolvedSourcePackage>
@@ -117,7 +119,7 @@ export class SkillInstaller extends TypertRemoteService implements InstallerApi 
           name: string
           hash: string
           version: string
-          markerMeta: Pick<InstallMarker, 'hubEndpoint' | 'slug'>
+          markerMeta: Pick<InstallMarker, 'hubEndpoint' | 'slug' | 'authGrant'>
         } | undefined
 
         if (request.source.kind === 'tpcoworkhub') {
@@ -126,7 +128,7 @@ export class SkillInstaller extends TypertRemoteService implements InstallerApi 
           const resolved = await resolver(request.source, signal, opId)
           signal.throwIfAborted()
           stage = 'validate'
-          const markerMeta: Pick<InstallMarker, 'hubEndpoint' | 'slug'> = {}
+          const markerMeta: Pick<InstallMarker, 'hubEndpoint' | 'slug' | 'authGrant'> = {}
           let rawFiles: readonly SkillFile[]
           let pkgVersionId: string | undefined
           let hint: { slug?: string; name?: string; description?: string } | undefined
@@ -137,6 +139,7 @@ export class SkillInstaller extends TypertRemoteService implements InstallerApi 
             rawFiles = pkg.files
             if (pkg.hubEndpoint) markerMeta.hubEndpoint = pkg.hubEndpoint
             if (pkg.slug) markerMeta.slug = pkg.slug
+            if (pkg.authGrant) markerMeta.authGrant = pkg.authGrant
             pkgVersionId = pkg.versionId
             hint = {
               ...(pkg.slug ? { slug: pkg.slug } : {}),
@@ -168,7 +171,7 @@ export class SkillInstaller extends TypertRemoteService implements InstallerApi 
           let skillName: string
           let hash: string
           let version: string
-          let markerMeta: Pick<InstallMarker, 'hubEndpoint' | 'slug'> = {}
+          let markerMeta: Pick<InstallMarker, 'hubEndpoint' | 'slug' | 'authGrant'> = {}
 
           if (preparedHub) {
             files = preparedHub.files
@@ -240,7 +243,7 @@ export class SkillInstaller extends TypertRemoteService implements InstallerApi 
             if (!replaceUser) {
               const previous = await this.owned(target)
               if (previous.source !== source) throw new SkillError('skills/source-mismatch')
-              if (previous.fingerprint === hash) {
+              if (previous.fingerprint === hash && JSON.stringify(previous.authGrant ?? null) === JSON.stringify(markerMeta.authGrant ?? null)) {
                 this.ctx.logger.info(`[skill-installer] install-ok op=${opId} source=${sourceLabel} skill=${skillName} state=unchanged files=${files.length} durationMs=${Date.now() - startedAt}`)
                 return { operationId, state: 'unchanged', skillId: skillId(target), fingerprint: hash }
               }
@@ -248,7 +251,8 @@ export class SkillInstaller extends TypertRemoteService implements InstallerApi 
             } else {
               await this.assertReplaceableUserDirectory(target, userReplaceRoot)
               const previous = await this.tryOwned(target)
-              if (previous && previous.source === source && previous.fingerprint === hash) {
+              if (previous && previous.source === source && previous.fingerprint === hash
+                && JSON.stringify(previous.authGrant ?? null) === JSON.stringify(markerMeta.authGrant ?? null)) {
                 this.ctx.logger.info(`[skill-installer] install-ok op=${opId} source=${sourceLabel} skill=${skillName} state=unchanged files=${files.length} durationMs=${Date.now() - startedAt}`)
                 return { operationId, state: 'unchanged', skillId: skillId(target), fingerprint: hash }
               }

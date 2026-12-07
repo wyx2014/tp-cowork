@@ -21,6 +21,7 @@ export async function prepareToolboxWindowsPython(source, destination, online) {
     '--require-hashes', '--dest', wheels, '-r', requirements])
   await runCommand(python, ['-I', '-B', '-m', 'pip', 'install', '--no-index', '--find-links', wheels, '--only-binary=:all:',
     '--require-hashes', '--no-deps', '--no-compile', '--target', join(destination, 'Lib/site-packages'), '-r', requirements])
+  await cp(join(productRoot, 'plugins/tpcowork-toolbox/resources/python/tpcowork_auth.py'), join(destination, 'Lib/site-packages/tpcowork_auth.py'))
   await writeFile(join(destination, 'manifest.json'), JSON.stringify(identity, null, 2) + '\n')
-  await runCommand(python, ['-I', '-B', '-c', 'import pptx,docx,PIL,yaml; print("Packaged Windows Python dependencies ready")'])
+  await runCommand(python, ['-I', '-B', '-c', 'import pptx,docx,PIL,yaml,tpcowork_auth; print("Packaged Windows Python dependencies ready")'])
 }

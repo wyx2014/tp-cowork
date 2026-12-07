@@ -42,8 +42,9 @@ const requirements = 'runtime-scripts/requirements-macos-x64-py313.txt'
 if (online) await run(python, ['-m', 'pip', 'download', '--no-cache-dir', '--only-binary=:all:', '--dest', resolve(py, 'wheels'), '--require-hashes', '-r', requirements])
 await run(python, ['-m', 'pip', 'install', '--no-cache-dir', '--no-index', '--find-links', resolve(py, 'wheels'), '--target', resolve(py, 'site-packages'), '--upgrade', '--no-compile', '--only-binary=:all:', '--require-hashes', '-r', requirements])
 for (const file of ['python', 'boot.py']) await cp(resolve(root, 'runtime-scripts', file), resolve(py, file))
+await cp(resolve(root, 'resources/python/tpcowork_auth.py'), resolve(py, 'site-packages/tpcowork_auth.py'))
 await chmod(resolve(py, 'python'), 0o755)
 await writeFile(resolve(py, 'manifest.json'), JSON.stringify(identity, null, 2) + '\n')
-await run(resolve(py, 'python'), ['-I', '-c', 'import pptx,docx,PIL,yaml;print("Packaged Python dependencies ready")'])
+await run(resolve(py, 'python'), ['-I', '-c', 'import pptx,docx,PIL,yaml,tpcowork_auth;print("Packaged Python dependencies ready")'])
 }
 console.log('Prepared pinned Playwright and Python offline runtime for this platform.')

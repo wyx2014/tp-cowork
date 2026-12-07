@@ -157,5 +157,16 @@ ${mcpStyles}
 .tp-skill-heading,.tp-capability-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .tp-skill-heading img,.tp-capability-heading img { width: 32px; height: 32px; object-fit: contain; flex: none; }
 .tp-capability-detail-icon { width: 56px; height: 56px; object-fit: contain; flex: none; }
+.tp-skill-auth-consent-body { display:flex; flex-direction:column; gap:12px; }
+.tp-skill-auth-consent-facts { display:flex; flex-direction:column; gap:10px; margin:0; padding:12px; border:.5px solid var(--dsw-alias-border-l3); border-radius:var(--dsw-radius-md); background:var(--dsw-specific-sidebar-fill); }
+.tp-skill-auth-consent-facts dt { font-size:12px; color:var(--dsw-alias-label-tertiary); line-height:18px; }
+.tp-skill-auth-consent-facts dd { margin:3px 0 0; font-size:13px; color:var(--dsw-alias-label-primary); overflow-wrap:anywhere; }
+.tp-skill-auth-skill-list { list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:6px; }
+.tp-skill-auth-skill-list li { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.tp-skill-auth-skill-name { font-weight:500; }
+.tp-skill-auth-target-label { font-weight:500; }
+.tp-skill-auth-target-url { display:block; margin-top:2px; font-size:12px; color:var(--dsw-alias-label-secondary); overflow-wrap:anywhere; user-select:text; }
+.tp-skill-auth-consent-note { margin:0; font-size:12px; line-height:18px; color:var(--dsw-alias-label-secondary); }
+.tp-skill-auth-consent-queue { margin:0; font-size:12px; line-height:18px; color:var(--dsw-alias-label-tertiary); }
 ${floatingToastStyles}
 `

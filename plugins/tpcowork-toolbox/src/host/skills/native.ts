@@ -13,6 +13,7 @@ import { activeCallSettings, directoryExtension, directoryTable, phoneEndpoint }
 import { ciscoEndpoints, type CiscoDeployment } from './cisco-call.ts'
 import { SkillError } from '../installer/errors.ts'
 import { TpcoworkHubError } from '../tpcoworkhub/errors.ts'
+import { applyAuthFetchTool } from './auth-fetch.ts'
 export interface NativeOptions extends CiscoDeployment {
   requestTimeoutMs: number; imageMaxBytes: number; visionMaxTokens: number
   callUsernameRef: string; callPasswordRef: string; visionKeyRef: string
@@ -180,4 +181,5 @@ export function applyNativeTools(ctx: Context, config: NativeOptions): void {
       return extractImage(ctx, args, exec.signal, config, cwd)
     },
   }))
+  applyAuthFetchTool(ctx)
 }

@@ -246,6 +246,8 @@ it('enforces v2 slim redaction rules: masks env-prefixed keys, provider tokens, 
   expect(maskSecrets('Proxy-Authorization: Basic dXNlcjpwYXNz')).toBe('Proxy-Authorization: Basic [REDACTED]')
   expect(maskSecrets('x-api-key: my-secret-api-key')).toBe('x-api-key: [REDACTED]')
   expect(maskSecrets('x-tpcowork-key: 3f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c')).toBe('x-tpcowork-key: [REDACTED]')
+  expect(maskSecrets('x-tpcowork-lease-key: 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d')).toBe('x-tpcowork-lease-key: [REDACTED]')
+  expect(maskSecrets('relay_key=abcdef1234567890 lease_key=0123456789abcdef')).toBe('relay_key=[REDACTED] lease_key=[REDACTED]')
   expect(maskSecrets('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig123456789')).toBe('Authorization: Bearer [REDACTED]')
   expect(maskSecrets('-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----')).toBe('[REDACTED]')
 

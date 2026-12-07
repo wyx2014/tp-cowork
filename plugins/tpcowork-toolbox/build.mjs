@@ -106,6 +106,16 @@ await cp(resolve(harness, 'LICENSE'), resolve(output, 'licenses/deepseek-harness
 await cp(resolve(root, 'src/ui/suggestions/assets/LICENSE.txt'), resolve(output, 'licenses/task-suggestion-icons.txt'))
 await cp(resolve(root, 'src/ui/suggestions/assets/NOTICE.md'), resolve(output, 'licenses/task-suggestion-icons-notice.md'))
 await cp(resolve(root, 'runtime-scripts/playwright-launcher.mjs'), resolve(output, 'playwright-launcher.mjs'))
+await cp(resolve(root, 'resources/python/tpcowork_auth.py'), resolve(output, 'tpcowork_auth.py'))
+for (const sitePackages of ['runtime/python/site-packages', 'runtime/python/Lib/site-packages', 'runtime/python/lib/python3.12/site-packages']) {
+  const dir = resolve(root, sitePackages)
+  try {
+    await access(dir)
+    await cp(resolve(root, 'resources/python/tpcowork_auth.py'), resolve(dir, 'tpcowork_auth.py'))
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+}
 await writeFile(resolve(output, 'optional-modules.json'), JSON.stringify({ schemaVersion: 1, artifacts: Object.keys(optionalEntries) }, null, 2) + '\n')
 // The desktop shell only ever dynamically imports this one file through a thin, generic loader
 // (DesktopTpcoworkHubPlugin); no TP Cowork Hub logic lives in the shell itself.

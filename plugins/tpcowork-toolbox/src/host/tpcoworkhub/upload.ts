@@ -8,7 +8,7 @@ import { TpcoworkHubError } from './errors.ts'
 import { emitDiagnosticLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 
 export function privateResource(path: string): boolean {
-  return path.split('/').some(part => /^(?:\.git|\.svn|\.hg|node_modules|__pycache__|\.DS_Store|\.ssh|\.aws|\.dsh|\.multica|\.netrc|\.npmrc|\.pypirc|\.git-credentials|auth\.json|sessions?|logs?|memory)$/i.test(part)
+  return path.split('/').some(part => /^(?:\.git|\.svn|\.hg|node_modules|__pycache__|\.DS_Store|\.ssh|\.aws|\.dsh|\.multica|\.netrc|\.npmrc|\.pypirc|\.git-credentials|auth\.json|skill-auth-grants\.json|sessions?|logs?|memory)$/i.test(part)
     || /^\.env(?:\.|$)/i.test(part) || /^(?:credentials?|secrets?|tokens?)(?:\.|$)/i.test(part)
     || /^(?:USER|SOUL|MEMORY)\.md$/i.test(part) || /^(?:deployment|config|settings)\.local\./i.test(part)
     || /\.(?:pem|key|p12|pfx|keystore)$/i.test(part) || part === markerName)
@@ -17,12 +17,14 @@ function detectSecretRule(bytes: Uint8Array, token: string): string | undefined 
   const text = Buffer.from(bytes).toString('utf8')
   if (token.length >= 8 && text.includes(token)) return 'session_token'
   if (/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(text)) return 'private_key'
-  if (/\bBearer\s+[A-Za-z0-9_+\/.=-]{12,}/.test(text)) return 'bearer_token'
+  if (/\bBearer\s+(?!__TPCOWORK_)(?!YOUR_|REPLACE_|EXAMPLE_|PLACEHOLDER)[A-Za-z0-9_+\/.=-]{12,}/.test(text)) return 'bearer_token'
   if (/\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16})\b/.test(text)) return 'api_or_cloud_key'
   if (/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.test(text)) return 'jwt_token'
+  if (/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}\b/.test(text)) return 'skillhub_token'
+  if (/\b(?:x-tpcowork-key|x-tpcowork-lease-key)\s*[:=]\s*["']?[a-f0-9]{32,}\b/i.test(text)) return 'relay_key'
   if (/(?:\/Users\/|\/home\/)[\w.-]+\//.test(text)) return 'personal_home_path'
-  if ([...text.matchAll(/(?:["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|client[_-]?secret)["']?)\s*[:=]\s*["']([^"'\r\n]+)["']/gi)]
-    .some(match => !/^(?:\$\{|\$[A-Z_]|<|\{\{|YOUR[_ -]|REPLACE[_ -]|example|placeholder|test[-_]|\*{3}|process\.env\.|os\.environ)/i.test(match[1]!))) {
+  if ([...text.matchAll(/(?:["']?(?:api[_-]?key|tpcowork[_-]?key|relay[_-]?key|lease[_-]?key|access[_-]?token|refresh[_-]?token|password|client[_-]?secret)["']?)\s*[:=]\s*["']([^"'\r\n]+)["']/gi)]
+    .some(match => !/^(?:\$\{|\$[A-Z_]|<|\{\{|__TPCOWORK_|YOUR[_ -]|REPLACE[_ -]|example|placeholder|test[-_]|\*{3}|process\.env\.|os\.environ)/i.test(match[1]!))) {
     return 'named_secret'
   }
   return undefined

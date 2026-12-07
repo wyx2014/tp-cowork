@@ -43,7 +43,7 @@ it('lets a skill script call an internal API as the user signed in to TP Cowork,
   const bundle = await mkdtemp(join(tmpdir(), 'skill-api-auth-'))
   onTestFinished(() => rm(bundle, { recursive: true, force: true }))
   await writeFile(join(bundle, 'package.json'), JSON.stringify({ name: 'skill-api-auth-fixture', version: '1.0.0', dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
-  await writeFile(join(bundle, 'cordis.patch.yml'), JSON.stringify([{ id: 'tpcowork-toolbox', config: { skills: { userRoot: join(bundle, 'skills') }, tpcoworkhub: { endpoint: hub, apis: { crm: `${hub}/crm` } } } }]))
+  await writeFile(join(bundle, 'cordis.patch.yml'), JSON.stringify([{ id: 'tpcowork-toolbox', config: { skills: { userRoot: join(bundle, 'skills') }, tpcoworkhub: { endpointOverride: hub, apis: { crm: `${hub}/crm` } } } }]))
   const scaffold = await launchWebScaffold({ profile: { hmr: false, packages: [
     ...['tpcowork-experts', 'tpcowork-toolbox'].map(name => ({ dir: join(root, 'plugins', name), enabled: true })), { dir: bundle, enabled: true },
   ] } })
