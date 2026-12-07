@@ -171,7 +171,12 @@ export class GatewayModels extends Service {
   }
 
   async configure(value: unknown, expiresAt = Infinity): Promise<void> {
-    const rejectConfig = (reason: string, msg: string, data: Record<string, unknown> = {}, errorMessage = 'Invalid model configuration'): never => {
+    const rejectConfig: (
+      reason: string,
+      msg: string,
+      data?: Record<string, unknown>,
+      errorMessage?: string,
+    ) => never = (reason, msg, data = {}, errorMessage = 'Invalid model configuration') => {
       this.clear()
       emitDiagnosticLog(this.ctx, { level: 'warn', module: 'model-config', event: 'model_config.configure.rejected', msg, data: { reason, ...data } })
       throw new Error(errorMessage)
@@ -239,7 +244,7 @@ export class GatewayModels extends Service {
         data: {
           previousFallbackRevision, nextFallbackRevision,
           fallbackActive: nextFallbackRevision !== null,
-          baseOrigin: sanitizeUrlForLog(config.baseURL), defaultModel: preferred, modelCount: models.length,
+          baseOrigin: sanitizeUrlForLog(url), defaultModel: preferred, modelCount: models.length,
         },
       })
     }

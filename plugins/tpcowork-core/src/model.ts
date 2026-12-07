@@ -152,7 +152,7 @@ export function apply(ctx: Context, config: ModelConfig): void {
               level: 'warn', module: 'model-config', event: 'model_config.sync_route.failed',
               msg: `Static model route sync failed for provider '${provider}'; keeping built-in model list.`,
               durationMs: Date.now() - startedAt,
-              data: { provider, baseOrigin: sanitizeUrlForLog(profile.baseURL) },
+              data: { provider, ...(profile.baseURL ? { baseOrigin: sanitizeUrlForLog(profile.baseURL) } : {}) },
               error,
             })
           }
