@@ -27,6 +27,8 @@ from typing import Any, Mapping, Optional, Union
 
 TOKEN_PLACEHOLDER: str = os.environ.get("DSH_TPCOWORK_TOKEN_PLACEHOLDER", "")
 BEARER_PLACEHOLDER: str = os.environ.get("DSH_TPCOWORK_BEARER_PLACEHOLDER", "")
+# Exceeds the 60s Host SkillAuthConsentModal timeout so interactive user approval does not prematurely time out.
+DEFAULT_TIMEOUT: float = 75
 
 __all__ = [
     "TOKEN_PLACEHOLDER",
@@ -128,7 +130,7 @@ def request(
     json: Any = None,
     data: Optional[Union[bytes, bytearray, str]] = None,
     auth_mode: str = "auto",
-    timeout: float = 30,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     """Send an HTTP request through TP Cowork Relay v2 (`ANY /forward`).
 
@@ -198,7 +200,7 @@ def get(
     headers: Optional[Mapping[str, str]] = None,
     params: Optional[Mapping[str, Any]] = None,
     auth_mode: str = "auto",
-    timeout: float = 30,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     return request("GET", url, headers=headers, params=params, auth_mode=auth_mode, timeout=timeout)
 
@@ -211,7 +213,7 @@ def post(
     json: Any = None,
     data: Optional[Union[bytes, bytearray, str]] = None,
     auth_mode: str = "auto",
-    timeout: float = 30,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     return request("POST", url, headers=headers, params=params, json=json, data=data, auth_mode=auth_mode, timeout=timeout)
 
@@ -224,7 +226,7 @@ def put(
     json: Any = None,
     data: Optional[Union[bytes, bytearray, str]] = None,
     auth_mode: str = "auto",
-    timeout: float = 30,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     return request("PUT", url, headers=headers, params=params, json=json, data=data, auth_mode=auth_mode, timeout=timeout)
 
@@ -237,7 +239,7 @@ def patch(
     json: Any = None,
     data: Optional[Union[bytes, bytearray, str]] = None,
     auth_mode: str = "auto",
-    timeout: float = 30,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     return request("PATCH", url, headers=headers, params=params, json=json, data=data, auth_mode=auth_mode, timeout=timeout)
 
@@ -250,6 +252,6 @@ def delete(
     json: Any = None,
     data: Optional[Union[bytes, bytearray, str]] = None,
     auth_mode: str = "auto",
-    timeout: float = 30,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     return request("DELETE", url, headers=headers, params=params, json=json, data=data, auth_mode=auth_mode, timeout=timeout)

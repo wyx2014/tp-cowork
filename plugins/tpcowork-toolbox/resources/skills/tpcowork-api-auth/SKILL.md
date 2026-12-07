@@ -147,7 +147,7 @@ resp = requests.post(
         "X-TPCowork-Auth-Mode": "placeholder-only",
     },
     json={"token": os.environ["DSH_TPCOWORK_BEARER_PLACEHOLDER"]},
-    timeout=30,
+    timeout=75,
 )
 ```
 

@@ -138,6 +138,7 @@ export interface RelayForwardRequest {
   headers: IncomingMessage['headers']
   body?: Buffer
   placeholders: AuthPlaceholders
+  signal?: AbortSignal
 }
 
 export interface RelayHandle {
@@ -335,6 +336,11 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
       fail(response, 'too-large')
       return
     }
+    const disconnectController = new AbortController()
+    const onDisconnect = () => {
+      if (!response.writableEnded) disconnectController.abort()
+    }
+    response.once('close', onDisconnect)
     try {
       const forwardFn = options.forward ?? defaultForward
       const executed = await forwardFn({
@@ -345,20 +351,27 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
         headers: request.headers,
         ...(body !== undefined ? { body } : {}),
         placeholders: { raw: lease.tokenPlaceholder, bearer: lease.bearerPlaceholder },
+        signal: disconnectController.signal,
       })
       if (executed.status >= 400) {
         options.log?.('warn', 'skillhub.relay.forward_upstream_error', `Skill API relay /forward upstream returned HTTP ${String(executed.status)}.`, {
           method, upstreamStatus: executed.status, durationMs: Date.now() - startedAt,
         })
       }
-      response.writeHead(executed.status, executed.headers)
-      response.end(executed.rawBytes)
+      if (!response.writableEnded && !response.destroyed) {
+        response.writeHead(executed.status, executed.headers)
+        response.end(executed.rawBytes)
+      }
     } catch (error) {
-      const mapped = mapForwardError(error)
-      options.log?.('warn', 'skillhub.relay.forward_failed', `Skill API relay /forward failed: ${mapped.code}.`, {
-        code: mapped.code, method, durationMs: Date.now() - startedAt,
-      }, error)
-      fail(response, mapped.code, mapped.message)
+      if (!response.writableEnded && !response.destroyed) {
+        const mapped = mapForwardError(error)
+        options.log?.('warn', 'skillhub.relay.forward_failed', `Skill API relay /forward failed: ${mapped.code}.`, {
+          code: mapped.code, method, durationMs: Date.now() - startedAt,
+        }, error)
+        fail(response, mapped.code, mapped.message)
+      }
+    } finally {
+      response.off('close', onDisconnect)
     }
   }
 

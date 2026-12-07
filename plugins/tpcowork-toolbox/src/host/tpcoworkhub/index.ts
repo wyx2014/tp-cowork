@@ -712,6 +712,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             mode: request.authMode,
             timeoutMs: config.requestTimeoutMs,
             maxResponseBytes: config.maxResponseBytes,
+            ...(request.signal ? { signal: request.signal } : {}),
             sessionId: request.lease.sessionId,
             source: 'relay-forward',
           }),

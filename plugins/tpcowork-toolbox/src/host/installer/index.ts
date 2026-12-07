@@ -155,6 +155,10 @@ export class SkillInstaller extends TypertRemoteService implements InstallerApi 
             this.ctx.logger.warn(`[skill-installer] normalized op=${opId} source=${sourceLabel} skill=${normalized.name} actions=${normalizedActions.join(',')}`)
           }
           const hash = fingerprint(normalized.files)
+          if (markerMeta.authGrant) {
+            // Bind `authGrant.fingerprint` to the normalized local directory hash while preserving `hubFingerprint` for server verification.
+            markerMeta.authGrant = { ...markerMeta.authGrant, fingerprint: hash }
+          }
           preparedHub = {
             files: normalized.files,
             name: normalized.name,

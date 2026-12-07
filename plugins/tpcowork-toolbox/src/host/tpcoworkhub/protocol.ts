@@ -73,6 +73,7 @@ export function detail(value: unknown, id: string, allowUnversioned = false) {
       id: z.string().min(1).max(200),
       version: z.string(),
       skillName: z.string().nullish(),
+      fingerprint: z.string().nullish(),
       authManifest: z.unknown().nullish(),
       authGrantStatus: authGrantStatusSchema.nullish(),
       authApprovedBy: z.string().nullish(),
@@ -106,10 +107,12 @@ export function detail(value: unknown, id: string, allowUnversioned = false) {
     const approvedBy = nonEmpty(raw.latestVersion.authApprovedBy)
     const approvedAt = typeof raw.latestVersion.authApprovedAt === 'number' ? raw.latestVersion.authApprovedAt : undefined
     const attestation = nonEmpty(raw.latestVersion.authAttestation)
+    const hubFingerprint = nonEmpty(raw.latestVersion.fingerprint)
     if (status !== undefined || manifest !== undefined || attestation !== undefined) {
       authGrant = {
         versionId: raw.latestVersion.id,
         fingerprint: fp,
+        ...(hubFingerprint ? { hubFingerprint } : {}),
         authGrantStatus: status ?? 'none',
         ...(manifest ? { authManifest: manifest } : {}),
         ...(approvedBy ? { authApprovedBy: approvedBy } : {}),

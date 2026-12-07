@@ -11,6 +11,7 @@ export type AuthGrantStatus = 'none' | 'pending' | 'approved' | 'revoked'
 export const installAuthGrantSchema = z.object({
   versionId: z.string().min(1),
   fingerprint: z.string().min(1),
+  hubFingerprint: z.string().min(1).optional(),
   authManifest: z.object({
     mode: z.literal('hub-token'),
     targets: z.array(z.string().min(1)).min(1),

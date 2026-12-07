@@ -456,7 +456,8 @@ export async function resolveSessionTrust(
       && (manifest !== undefined || marker?.authGrant?.authManifest !== undefined)
 
     if (needsVerify && marker?.version) {
-      toVerify.push({ versionId: marker.version, fingerprint: diskFingerprint })
+      const verifyFingerprint = marker.authGrant?.hubFingerprint ?? marker.fingerprint ?? diskFingerprint
+      toVerify.push({ versionId: marker.version, fingerprint: verifyFingerprint })
     }
 
     inspections.push({

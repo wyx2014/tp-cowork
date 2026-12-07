@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it, onTestFinished } from 'vitest'
@@ -99,7 +99,10 @@ async function fullRelayFixture() {
   ]
   let revokedVersionIds: string[] = []
   let verifyResponse: Record<string, { versionId: string; authGrantStatus: string; valid: boolean; fingerprintMatch: boolean; authManifest?: unknown }> = {}
+  let verifyHandler: ((versions: { versionId: string; fingerprint: string }[]) => unknown) | undefined
+  const verifyRequests: { versionId: string; fingerprint: string }[] = []
   let detailAuthGrant: {
+    fingerprint?: string
     authManifest?: unknown
     authGrantStatus?: string
     authApprovedBy?: string
@@ -135,12 +138,15 @@ async function fullRelayFixture() {
         return true
       }
       const parsed = JSON.parse(bytes.toString('utf8')) as { versions: { versionId: string; fingerprint: string }[] }
-      const results = parsed.versions.map(v => verifyResponse[v.versionId] ?? {
-        versionId: v.versionId,
-        authGrantStatus: revokedVersionIds.includes(v.versionId) ? 'revoked' : 'approved',
-        valid: !revokedVersionIds.includes(v.versionId),
-        fingerprintMatch: true,
-      })
+      verifyRequests.push(...parsed.versions)
+      const results = verifyHandler
+        ? verifyHandler(parsed.versions)
+        : parsed.versions.map(v => verifyResponse[v.versionId] ?? {
+          versionId: v.versionId,
+          authGrantStatus: revokedVersionIds.includes(v.versionId) ? 'revoked' : 'approved',
+          valid: !revokedVersionIds.includes(v.versionId),
+          fingerprintMatch: true,
+        })
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify({ code: 200, message: 'ok', data: { results } }))
       return true
@@ -221,6 +227,8 @@ async function fullRelayFixture() {
     setPolicyTargets: (next: typeof policyTargets) => { policyTargets = next; hub.service.getSkillAuthPolicyStore().clear() },
     setRevokedVersionIds: (next: string[]) => { revokedVersionIds = next; hub.service.getSkillAuthPolicyStore().clear() },
     setVerifyResponse: (next: typeof verifyResponse) => { verifyResponse = next },
+    setVerifyHandler: (next: typeof verifyHandler) => { verifyHandler = next },
+    verifyRequests,
     setDetailAuthGrant: (next: typeof detailAuthGrant) => { detailAuthGrant = next },
   }
 }
@@ -695,6 +703,161 @@ describe('Relay v2, SkillAuthGatekeeper, tp_auth_fetch, consent modal, and tpcow
       expect(timedOut).toEqual({ allowed: false, reason: 'timeout' })
     } finally {
       queue.dispose()
+    }
+  })
+
+  it('sends SkillHub hubFingerprint (distinct from local marker.fingerprint) to /skill-auth/verify, auto-allows unmodified installs, and downgrades on 1-byte disk edit', async () => {
+    const fx = await fullRelayFixture()
+    const files = makeHubSkillFiles('oa-hub-skill', `${fx.intranet.base}/api/oa/`)
+    const localFp = fingerprint(files)
+    // Mirror real SkillHub server fingerprint algorithm: SHA-256(sorted "<path>:<sha256>\n")
+    const serverVersionFingerprint = sha256(
+      [...files].sort((a, b) => a.path.localeCompare(b.path)).map(file => `${file.path}:${file.sha256}\n`).join(''),
+    )
+    expect(serverVersionFingerprint).not.toBe(localFp)
+
+    fx.state.files = files
+    fx.state.versionId = 'ver-oa-separate-fp'
+    const authManifest = {
+      mode: 'hub-token' as const,
+      targets: [`${fx.intranet.base}/api/oa/`],
+      inject: ['header' as const, 'query' as const, 'jsonBody' as const],
+      reason: 'Access OA leaves',
+    }
+    fx.setDetailAuthGrant({
+      fingerprint: serverVersionFingerprint,
+      authManifest,
+      authGrantStatus: 'approved',
+      authApprovedBy: 'admin-1',
+      authApprovedAt: Date.now(),
+      authAttestation: 'signed-attestation-separate-fp',
+    })
+    // Mirror SkillHub's exact SkillsServiceImpl.verifySkillAuthVersions map response and strict fingerprint match check.
+    fx.setVerifyHandler(versions => Object.fromEntries(versions.map(item => {
+      const fingerprintMatches = item.fingerprint === serverVersionFingerprint
+      const valid = fingerprintMatches && item.versionId === 'ver-oa-separate-fp'
+      return [item.versionId, {
+        valid,
+        authGrantStatus: 'approved',
+        authManifest,
+        fingerprintMatches,
+        skillApproved: true,
+        authAttestation: valid ? 'signed-attestation-separate-fp' : null,
+      }]
+    })))
+
+    const installed = await fx.service.install(fx.installRequest('req-install-separate-fp', localFp))
+    expect(installed.state).toBe('installed')
+
+    const markerPath = join(fx.userRoot, 'oa-hub-skill', '.toolbox-install.json')
+    const marker = JSON.parse(await readFile(markerPath, 'utf8')) as {
+      fingerprint: string
+      authGrant?: { versionId: string; fingerprint: string; hubFingerprint?: string }
+    }
+    expect(marker.fingerprint).toBe(localFp)
+    expect(marker.authGrant?.fingerprint).toBe(localFp)
+    expect(marker.authGrant?.hubFingerprint).toBe(serverVersionFingerprint)
+
+    const { agent } = await fx.createAgentWithSkill(['oa-hub-skill'])
+    const consentQueue = fx.service.getSkillAuthConsentQueue()
+    let promptCount = 0
+    let lastStatus = ''
+    const unsub = consentQueue.subscribe(() => {
+      const pending = consentQueue.pendingSnapshots()[0]
+      if (pending) {
+        promptCount++
+        lastStatus = pending.skills[0]?.status ?? ''
+        void consentQueue.resolve(pending.id, 'deny')
+      }
+    })
+    try {
+      // 1. Unmodified installed store skill -> sends serverVersionFingerprint and auto-allows with ZERO consent prompts!
+      const ok = await fx.ctx.tools.execute({
+        callId: ToolCallId('hub-separate-fp-ok'),
+        name: TP_AUTH_FETCH_TOOL_NAME,
+        arguments: { url: `${fx.intranet.base}/api/oa/leaves`, method: 'GET' },
+        agent,
+        signal: new AbortController().signal,
+      })
+      expect(ok.isError).toBe(false)
+      expect(promptCount).toBe(0)
+      expect(fx.verifyRequests).toContainEqual({
+        versionId: 'ver-oa-separate-fp',
+        fingerprint: serverVersionFingerprint,
+      })
+
+      // 2. Edit 1 byte on disk -> local marker.fingerprint mismatch immediately downgrades to `modified` and prompts!
+      const skillMdPath = join(fx.userRoot, 'oa-hub-skill', 'SKILL.md')
+      await writeFile(skillMdPath, Buffer.concat([files[0]!.bytes, Buffer.from('!')]))
+      const afterTamper = await fx.ctx.tools.execute({
+        callId: ToolCallId('hub-separate-fp-tampered'),
+        name: TP_AUTH_FETCH_TOOL_NAME,
+        arguments: { url: `${fx.intranet.base}/api/oa/leaves`, method: 'GET' },
+        agent,
+        signal: new AbortController().signal,
+      })
+      expect(afterTamper.isError).toBe(true)
+      expect(promptCount).toBe(1)
+      expect(lastStatus).toBe('modified')
+    } finally {
+      unsub()
+    }
+  })
+
+  it('aligns Python helper default timeouts to 75s and starts tp_auth_fetch upstream timeoutMs after user consent completes', async () => {
+    // 1. Verify Python helper default timeouts are 75s (> 60s Host consent modal timeout)
+    const pythonHelperDir = resolve(import.meta.dirname, '../resources/python')
+    const apiAuthScriptsDir = resolve(import.meta.dirname, '../resources/skills/tpcowork-api-auth/scripts')
+    const { stdout } = await execFileAsync('python3', [
+      '-c',
+      [
+        'import inspect, json, sys',
+        `sys.path.insert(0, ${JSON.stringify(pythonHelperDir)})`,
+        `sys.path.insert(0, ${JSON.stringify(apiAuthScriptsDir)})`,
+        'import tpcowork_auth, tpcowork_api',
+        'out = {',
+        '  "auth": {fn: inspect.signature(getattr(tpcowork_auth, fn)).parameters["timeout"].default for fn in ("request", "get", "post", "put", "patch", "delete")},',
+        '  "api": {fn: inspect.signature(getattr(tpcowork_api, fn)).parameters["timeout"].default for fn in ("call", "forward")},',
+        '}',
+        'print(json.dumps(out))',
+      ].join('\n'),
+    ])
+    expect(JSON.parse(stdout)).toEqual({
+      auth: { request: 75, get: 75, post: 75, put: 75, patch: 75, delete: 75 },
+      api: { call: 75, forward: 75 },
+    })
+
+    // 2. Verify tp_auth_fetch upstream timeoutMs (1000ms) does NOT expire while waiting 1150ms for user consent click!
+    const fx = await fullRelayFixture()
+    const localDir = join(fx.userRoot, 'local-slow-consent')
+    await mkdir(localDir, { recursive: true })
+    await writeFile(join(localDir, 'SKILL.md'), '---\nname: local-slow-consent\ndescription: Slow consent test\n---\nBody\n')
+    const { agent } = await fx.createAgentWithSkill(['local-slow-consent'])
+    const consentQueue = fx.service.getSkillAuthConsentQueue()
+
+    let scheduled = false
+    const unsub = consentQueue.subscribe(() => {
+      const pending = consentQueue.pendingSnapshots()[0]
+      if (pending && !scheduled) {
+        scheduled = true
+        setTimeout(() => { void consentQueue.resolve(pending.id, 'allow-session') }, 1150)
+      }
+    })
+    try {
+      const result = await fx.ctx.tools.execute({
+        callId: ToolCallId('slow-consent-timeout-test'),
+        name: TP_AUTH_FETCH_TOOL_NAME,
+        arguments: { url: `${fx.intranet.base}/api/oa/leaves`, method: 'GET', timeoutMs: 1000 },
+        agent,
+        signal: new AbortController().signal,
+      })
+      expect(result.isError).toBe(false)
+      expect(scheduled).toBe(true)
+      const parsed = JSON.parse((result.content[0] as { text: string }).text) as { status: number; ok: boolean }
+      expect(parsed.status).toBe(200)
+      expect(parsed.ok).toBe(true)
+    } finally {
+      unsub()
     }
   })
 })

@@ -186,7 +186,7 @@ export function applyAuthFetchTool(ctx: Context): void {
       query: { type: 'object', additionalProperties: true, description: 'Optional URL query parameters; values may include {{BEARER_TOKEN}} or {{RAW_TOKEN}}.' },
       body: { type: 'json', description: 'Optional request body (JSON object/array or string); JSON string values may include {{BEARER_TOKEN}} or {{RAW_TOKEN}}.' },
       injectAuth: { type: 'string', enum: ['auto', 'header', 'template'], description: 'Token injection mode: "auto" (substitute placeholders or inject Authorization: Bearer), "header" (inject Authorization: Bearer header), or "template" (substitute explicit placeholders only).' },
-      timeoutMs: { type: 'integer', description: 'Request timeout in milliseconds (default 30000, max 120000).' },
+      timeoutMs: { type: 'integer', description: 'Upstream HTTP request timeout in milliseconds (default 30000, max 120000); starts after any user consent confirmation.' },
     },
     output: {
       schema: {

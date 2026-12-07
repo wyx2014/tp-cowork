@@ -37,7 +37,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirectHandler)
 
 
-def call(api, path, method="GET", params=None, json=None, headers=None, timeout=60):
+def call(api, path, method="GET", params=None, json=None, headers=None, timeout=75):
     """Call `path` on the API registered as `api` (for example "hub" or "crm"), as the signed-in user.
 
     Returns (status, data): data is parsed JSON when the API answers with JSON, otherwise text.
@@ -60,7 +60,7 @@ def call(api, path, method="GET", params=None, json=None, headers=None, timeout=
     return _send(request, timeout)
 
 
-def forward(method, target_url, params=None, json=None, data=None, headers=None, auth_mode="auto", timeout=60):
+def forward(method, target_url, params=None, json=None, data=None, headers=None, auth_mode="auto", timeout=75):
     """Forward an HTTP request to an enterprise-allowlisted `target_url` via Relay v2 (`/forward`).
 
     Placeholders (`BEARER_PLACEHOLDER` / `TOKEN_PLACEHOLDER`) may appear in `headers`, `params`,
