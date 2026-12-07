@@ -16,8 +16,12 @@ export interface LocateCityDeps {
   readonly sleep?: (ms: number) => Promise<void>;
   /** 注入的时钟（ms）；缺省 `Date.now`，用于缓存判定。 */
   readonly now?: () => number;
-  /** 跳过缓存读取强制重查；成功后照旧覆盖缓存，失败不动旧值。 */
+  /** 跳过缓存读取（含失败负缓存）强制重查；成功后照旧覆盖缓存，失败不动旧值。 */
   readonly force?: boolean;
+  /** 单次请求超时（ms）；后台预取传更短超时。 */
+  readonly timeoutMs?: number;
+  /** 失败重试次数；后台预取传 0。 */
+  readonly retries?: number;
 }
 
 /** 定位结果：只有 IP 库给出的大致位置。 */
@@ -33,6 +37,9 @@ export interface CityLocation {
 /** 缓存有效期（ms）：IP 与城市的对应关系变得很慢。 */
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
+/** 失败负缓存有效期（ms）：内网不可达公网定位接口时避免每轮重复超时；force 可绕过。 */
+const FAILURE_TTL_MS = 15 * 60 * 1000;
+
 /** 首选端点：免费、免 key、中文地名；代价是只能走明文 HTTP。 */
 const IP_API_URL = 'http://ip-api.com/json/?lang=zh-CN&fields=status,city,regionName,country';
 
@@ -42,13 +49,33 @@ const IP_WHO_URL = 'https://ipwho.is/';
 /** 最近一次成功结果；进程内单条，键就是“这台机器当前出口”。 */
 let cached: { readonly value: CityLocation; readonly at: number } | null = null;
 
+/** 最近一次全部端点失败的时刻（负缓存）。 */
+let failedAt: number | null = null;
+
 /** 进行中的请求；并发调用共享它，避免同时打两个端点。 */
 let inFlight: Promise<CityLocation | null> | null = null;
 
 /** 清空缓存与进行中的请求。 @internal 仅测试使用。 */
 export function resetCityCache(): void {
   cached = null;
+  failedAt = null;
   inFlight = null;
+}
+
+/** 同步读取 IP 定位缓存（0ms、不发网络请求），并告知是否处于失败负缓存冷却期。 */
+export function peekCachedCity(opts: { readonly now?: () => number } = {}): {
+  readonly hit: boolean;
+  readonly value: CityLocation | null;
+  readonly negative: boolean;
+} {
+  const now = (opts.now ?? Date.now)();
+  if (cached !== null && now - cached.at < CACHE_TTL_MS) {
+    return { hit: true, value: cached.value, negative: false };
+  }
+  if (failedAt !== null && now - failedAt < FAILURE_TTL_MS) {
+    return { hit: false, value: null, negative: true };
+  }
+  return { hit: false, value: null, negative: false };
 }
 
 /**
@@ -59,7 +86,10 @@ export function resetCityCache(): void {
  */
 export async function locateCity(deps: LocateCityDeps = {}): Promise<CityLocation | null> {
   const now = deps.now ?? Date.now;
-  if (deps.force !== true && cached !== null && now() - cached.at < CACHE_TTL_MS) return cached.value;
+  if (deps.force !== true) {
+    if (cached !== null && now() - cached.at < CACHE_TTL_MS) return cached.value;
+    if (failedAt !== null && now() - failedAt < FAILURE_TTL_MS) return null;
+  }
   if (inFlight !== null) return inFlight;
   const pending = locateFresh(deps).finally(() => {
     inFlight = null;
@@ -68,11 +98,16 @@ export async function locateCity(deps: LocateCityDeps = {}): Promise<CityLocatio
   return pending;
 }
 
-/** 依次问两个端点，任一成功即写缓存。 */
+/** 依次问两个端点，任一成功即写缓存；都失败则写负缓存。 */
 async function locateFresh(deps: LocateCityDeps): Promise<CityLocation | null> {
   const now = deps.now ?? Date.now;
   const value = (await askIpApi(deps)) ?? (await askIpWho(deps));
-  if (value !== null) cached = { value, at: now() };
+  if (value !== null) {
+    cached = { value, at: now() };
+    failedAt = null;
+  } else {
+    failedAt = now();
+  }
   return value;
 }
 
@@ -80,7 +115,13 @@ async function locateFresh(deps: LocateCityDeps): Promise<CityLocation | null> {
 async function askIpApi(deps: LocateCityDeps): Promise<CityLocation | null> {
   try {
     const body = recordOf(
-      await fetchJson(IP_API_URL, { label: 'ip-api', fetchImpl: deps.fetchImpl, sleep: deps.sleep }),
+      await fetchJson(IP_API_URL, {
+        label: 'ip-api',
+        fetchImpl: deps.fetchImpl,
+        sleep: deps.sleep,
+        ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
+        ...(deps.retries === undefined ? {} : { retries: deps.retries }),
+      }),
     );
     if (body === undefined || body.status !== 'success') return null;
     const city = textOf(body.city);
@@ -95,7 +136,13 @@ async function askIpApi(deps: LocateCityDeps): Promise<CityLocation | null> {
 async function askIpWho(deps: LocateCityDeps): Promise<CityLocation | null> {
   try {
     const body = recordOf(
-      await fetchJson(IP_WHO_URL, { label: 'ipwho.is', fetchImpl: deps.fetchImpl, sleep: deps.sleep }),
+      await fetchJson(IP_WHO_URL, {
+        label: 'ipwho.is',
+        fetchImpl: deps.fetchImpl,
+        sleep: deps.sleep,
+        ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
+        ...(deps.retries === undefined ? {} : { retries: deps.retries }),
+      }),
     );
     if (body === undefined || body.success !== true) return null;
     const city = textOf(body.city);

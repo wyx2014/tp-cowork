@@ -165,6 +165,31 @@ test('对话面板只在等待回复时显示状态文案和三点动效', () =>
   assert.equal((dots?.props.children as unknown[]).length, 3);
 });
 
+test('流式生成轮次立刻渲染用户消息、工具调用状态与实时增量回复', () => {
+  const rt = { h, t } as ChatPanelRuntime;
+  const panel = buildPanel(
+    rt,
+    stateOf({
+      busy: true,
+      streaming: {
+        petId: 'main',
+        ts: 12345,
+        userText: '拨打张三',
+        replyText: '正在帮主人拨号',
+        statusText: '正在调用 call...',
+      },
+    }),
+  );
+  const progress = byClass(panel, 'dsh-pet-chat-progress');
+  assert.equal((progress?.props.children as unknown[])[1], '正在调用 call...');
+  const streamingRound = byClass(panel, 'pet-chat-round is-streaming');
+  assert.ok(streamingRound !== undefined, '应渲染流式临时轮次');
+  const statusNode = byClass(streamingRound, 'pet-chat-stream-status');
+  assert.equal(statusNode?.props.children, '正在调用 call...');
+  const cursor = byClass(streamingRound, 'pet-chat-stream-cursor');
+  assert.ok(cursor !== undefined, '流式正文末尾应渲染光标');
+});
+
 describe('composerNode —— 回车发送要让开输入法', () => {
   test('输入框接上了组合事件与按键处理器', () => {
     const area = byClass(composerNode(h, t, stateOf()), 'pet-chat-input');

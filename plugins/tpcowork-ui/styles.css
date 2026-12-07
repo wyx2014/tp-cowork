@@ -1956,3 +1956,11 @@ body[data-tpcowork-ui] ::highlight(tpcowork-session-search-active) {
   background-color: var(--tpcowork-search-active-bg, #f59f00);
   color: var(--tpcowork-search-active-fg, #111111);
 }
+
+/* Desktop pet Agent sessions stay inside the pet UI and never show in the main sidebar. */
+body[data-tpcowork-ui] [data-row-key^="session:dsh-pet-"],
+body[data-tpcowork-ui] [data-row-key="workspace:tpcowork:pet-sessions"],
+body[data-tpcowork-ui] [data-row-key="overflow:tpcowork:pet-sessions"],
+body[data-tpcowork-ui] [style*="--dsh-workspace-indent"]:has(> * [data-row-key="workspace:tpcowork:pet-sessions"], > [data-row-key="workspace:tpcowork:pet-sessions"]) {
+  display: none !important;
+}

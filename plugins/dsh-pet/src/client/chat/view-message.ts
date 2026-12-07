@@ -8,7 +8,7 @@ import { attachmentUrl, avatarUrl, memeUrl, type ChatMessageView } from './api.t
 import type { ChatPanelRuntime } from './runtime.ts';
 import { formatStamp } from './stamp.ts';
 import { tipAttrs } from './tooltip.ts';
-import type { ChatPanelState } from './types.ts';
+import type { ChatPanelState, StreamingTurn } from './types.ts';
 
 /** 语音播报按钮：贴在时间右边，四种状态一眼可分——可播 / 生成中转圈 / 播放中高亮 / 失败可重试。 */
 function speakNode(
@@ -191,6 +191,76 @@ export function messageNode(h: ChatPanelRuntime['h'], t: ChatPanelRuntime['t'], 
                 onClick: () => onOpenImage(image),
                 children: h('img', { className: 'pet-chat-img', src: image, alt: t('imageAlt'), loading: 'lazy' }),
               }),
+        ],
+      }),
+    ],
+  });
+}
+
+/** 流式生成中的临时一轮：用户消息立刻上屏，回复气泡随 SSE 增量和工具状态实时更新。 */
+export function streamingRoundNode(rt: ChatPanelRuntime, state: ChatPanelState, streaming: StreamingTurn): unknown {
+  const { h, t } = rt;
+  const userImage = streaming.userImageUrl;
+  const hasAssistant = streaming.replyText !== '' || streaming.statusText !== '';
+  return h('div', {
+    key: 'streaming-' + streaming.ts,
+    className: 'pet-chat-round is-streaming',
+    children: [
+      h('div', {
+        className: 'pet-chat-round-body',
+        children: [
+          h('div', {
+            className: 'pet-chat-msg is-me',
+            children: [
+              avatarNode(h, true, state.assetRoot, state.avatarVersion),
+              h('div', {
+                className: 'pet-chat-bubble',
+                children: [
+                  h('div', { className: 'pet-chat-text', children: streaming.userText }),
+                  userImage === undefined
+                    ? null
+                    : h('button', {
+                        type: 'button',
+                        className: 'pet-chat-img-btn',
+                        'aria-label': t('imageOpen'),
+                        ...tipAttrs(t('imageOpen')),
+                        onClick: () => state.showImage(userImage),
+                        children: h('img', {
+                          className: 'pet-chat-img',
+                          src: userImage,
+                          alt: t('imageAlt'),
+                          loading: 'lazy',
+                        }),
+                      }),
+                ],
+              }),
+            ],
+          }),
+          hasAssistant
+            ? h('div', {
+                className: 'pet-chat-msg is-pet is-streaming',
+                children: [
+                  avatarNode(h, false, state.assetRoot, state.avatarVersion),
+                  h('div', {
+                    className: 'pet-chat-bubble',
+                    children: [
+                      streaming.statusText === ''
+                        ? null
+                        : h('div', { className: 'pet-chat-stream-status', children: streaming.statusText }),
+                      streaming.replyText === ''
+                        ? null
+                        : h('div', {
+                            className: 'pet-chat-text',
+                            children: [
+                              streaming.replyText,
+                              h('span', { className: 'pet-chat-stream-cursor', 'aria-hidden': 'true' }),
+                            ],
+                          }),
+                    ],
+                  }),
+                ],
+              })
+            : null,
         ],
       }),
     ],

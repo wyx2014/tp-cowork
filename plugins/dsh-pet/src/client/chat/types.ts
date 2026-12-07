@@ -8,11 +8,23 @@ import type { EncodedImage } from '../../shared/chat/encode.ts';
 import type { Pet } from '../../shared/types.ts';
 import type { ChatMessageView, ChatRound, OrphanHistory } from './api.ts';
 
+/** 流式生成中的这一轮临时视图：发送瞬间先展示用户输入，随后随 SSE 增量更新回答与工具状态。 */
+export interface StreamingTurn {
+  readonly petId: string;
+  readonly ts: number;
+  readonly userText: string;
+  readonly userImageUrl?: string;
+  readonly replyText: string;
+  readonly statusText: string;
+}
+
 /** 面板的全部可渲染字段；一次性替换，避免多个 useState 各提交一半。 */
 export interface PanelData {
   readonly pets: Pet[];
   readonly petId: string;
   readonly messages: ChatMessageView[];
+  /** 当前正在流式生成的一轮；null = 空闲。 */
+  readonly streaming: StreamingTurn | null;
   readonly draft: string;
   /** 待发送的图；undefined = 这一条是纯文字。 */
   readonly attachment: EncodedImage | undefined;

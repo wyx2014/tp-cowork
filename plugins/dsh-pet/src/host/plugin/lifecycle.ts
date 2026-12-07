@@ -15,6 +15,8 @@ import type { HostContext } from './context.ts';
 export type LifecycleInput = {
   /** 宿主上下文（apply 收到的那一个）。 */
   ctx: HostContext;
+  /** 卸载时释放全部桌宠 DSH Agent 与 MCP 租约。 */
+  disposePetAgents?: () => Promise<void>;
 } & Pick<PetLookup, 'lock'> &
   Pick<DesktopHelper, 'markDisposed'> &
   Pick<HostSetup, 'playback'> &
@@ -25,7 +27,17 @@ export type LifecycleInput = {
 
 /** 注册卸载清理；返回的清理函数由 ctx.effect 收集。 */
 export function registerLifecycle(deps: LifecycleInput): void {
-  const { ctx, lock, markDisposed, playback, state, stopDownloadSlotTimer, stopHelper, stopWorkStatusFlush } = deps;
+  const {
+    ctx,
+    disposePetAgents,
+    lock,
+    markDisposed,
+    playback,
+    state,
+    stopDownloadSlotTimer,
+    stopHelper,
+    stopWorkStatusFlush,
+  } = deps;
   // 随插件生命周期清理：桌面 Helper 回收（异步下载完成后不再拉起）+ 结束所有挂起的等待
   // （回执与 /state 长轮询不结束的话，插件重载会留下一批悬挂响应，各自要等到超时才收尾）。
   ctx.effect(() => () => {
@@ -40,5 +52,6 @@ export function registerLifecycle(deps: LifecycleInput): void {
     playback.cancelAll();
     state.cancelAll();
     stopHelper('dsh-host-stop');
+    void disposePetAgents?.().catch(() => {});
   });
 }

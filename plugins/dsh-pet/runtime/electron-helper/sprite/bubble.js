@@ -83,6 +83,14 @@ Object.assign(PetSprite.prototype, {
                 : 'none';
     // 记住当前槽位：点击处理在 init.js，必须知道「现在显示的是哪一种气泡」才能分清翻页与跳会话。
     this.bubbleSlot = slot;
+    if (slot === 'none') {
+      // 淡出 0.25s 期间保留上一槽位的修饰类（is-whisper / is-expanded / MEME_BUBBLE_CLASS），
+      // 防止仍在淡出的文字在最后 250ms 瞬间回退基类字号与宽度产生放大跳变；仅撤掉可见态与命中态。
+      this.bubble.classList.remove('is-on', 'is-clickable');
+      window.__dshPetDebug.lastBubbleTitle = '';
+      this.syncInputBusy(); // 气泡没了 → 撤销它的控件矩形与 busy 标记（否则整窗还留着可点区域）
+      return;
+    }
     // 配图两种形态二选一：url 用完整地址，image 按素材根拼表情包路径；样式/class 共用。
     const whisperImg =
       slot === 'whisper'
@@ -105,13 +113,6 @@ Object.assign(PetSprite.prototype, {
     const expanded = slot === 'balance' && clickable && !isCustom && this.balanceViewIndex > 0;
     this.bubble.classList.toggle('is-clickable', clickable);
     this.bubble.classList.toggle('is-expanded', expanded);
-    if (slot === 'none') {
-      // 三者都没有可显示的内容：隐藏（不占位，也就不会挡住任何一层）
-      this.bubble.classList.remove('is-on');
-      window.__dshPetDebug.lastBubbleTitle = '';
-      this.syncInputBusy(); // 气泡没了 → 撤销它的控件矩形与 busy 标记（否则整窗还留着可点区域）
-      return;
-    }
     this.bubble.innerHTML = '';
     if (slot === 'work') {
       const line = document.createElement('div');

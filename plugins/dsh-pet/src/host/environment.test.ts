@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
-import { currentEnvironment, setCityProvider } from './environment.ts';
+import { currentEnvironment, peekCachedEnvironment, resetEnvironmentRefresh, setCityProvider } from './environment.ts';
 import { resetCityCache } from './ip-city.ts';
 import { resetUapiCache } from './uapi.ts';
 import { resetWeatherCache } from './weather.ts';
@@ -229,5 +229,60 @@ describe('currentEnvironment —— 配置的天气城市', () => {
 
     assert.equal(facts.city, '九江市');
     assert.ok(decodeURIComponent(fake.calls[0] ?? '').includes('city=九江'));
+  });
+});
+
+describe('peekCachedEnvironment 与失败负缓存（Issue #24 B）', () => {
+  test('同步读取 0ms 返回不阻塞对话热路径，并在后台刷新完成后命中缓存', async () => {
+    resetAll();
+    resetEnvironmentRefresh();
+    let resolveNet!: (res: Response) => void;
+    const netPromise = new Promise<Response>((resolve) => {
+      resolveNet = resolve;
+    });
+    const fake = fakeFetch([() => netPromise]);
+
+    const t0 = Date.now();
+    const cold = peekCachedEnvironment({ fetchImpl: fake.impl, sleep: NO_SLEEP });
+    const elapsed = Date.now() - t0;
+
+    assert.deepEqual(cold, {}, '冷缓存必须立刻返回空对象，绝不等网络');
+    assert.ok(elapsed < 50, `同步读缓存应 < 50ms，实际 ${elapsed}ms`);
+    assert.equal(fake.calls.length, 1, '应在后台发起预取');
+
+    // 后台刷新完成前再次读取仍复用同一次在途请求（不并发打爆网络）
+    peekCachedEnvironment({ fetchImpl: fake.impl, sleep: NO_SLEEP });
+    assert.equal(fake.calls.length, 1, '同一次刷新在途时应合并请求');
+
+    resolveNet(json(UAPI_OK));
+    await new Promise((r) => setTimeout(r, 20));
+
+    const warm = peekCachedEnvironment({ fetchImpl: fake.impl, sleep: NO_SLEEP });
+    assert.equal(warm.city, '南昌市');
+    assert.equal(warm.weather?.summary, '小雨');
+  });
+
+  test('网络不可达时写 15 分钟负缓存，窗口内不再反复重试拖慢后续请求', async () => {
+    resetAll();
+    resetEnvironmentRefresh();
+    let clock = 1_700_000_000_000;
+    const now = () => clock;
+    const fake = fakeFetch([UAPI_DOWN]);
+
+    const first = await currentEnvironment({ fetchImpl: fake.impl, sleep: NO_SLEEP, now });
+    assert.deepEqual(first, {});
+    const callsAfterFirst = fake.calls.length;
+    assert.ok(callsAfterFirst >= 1);
+
+    // 5 分钟后再查：命中负缓存，0 次新网络请求
+    clock += 5 * 60_000;
+    const second = await currentEnvironment({ fetchImpl: fake.impl, sleep: NO_SLEEP, now });
+    assert.deepEqual(second, {});
+    assert.equal(fake.calls.length, callsAfterFirst, '15 分钟负缓存期内不得重复发起失败网络请求');
+
+    // 强制刷新仍可穿透负缓存
+    const forced = await currentEnvironment({ fetchImpl: fake.impl, sleep: NO_SLEEP, now, force: true });
+    assert.deepEqual(forced, {});
+    assert.ok(fake.calls.length > callsAfterFirst, 'force=true 应允许穿透负缓存');
   });
 });

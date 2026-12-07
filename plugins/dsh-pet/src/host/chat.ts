@@ -12,9 +12,10 @@
 
 import { BlockAssembler, createAssistantMessage, createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { actionInstruction, extractChatAction } from './chat-action.ts';
+import { sanitizeStreamingChatText } from './chat-stream-filter.ts';
 import type { PetImageRef } from './image-attachment.ts';
 import { PET_CALL_IDENTITY, noTextReason } from './llm-call.ts';
-import { supportsReasoningOff } from './llm-reasoning.ts';
+import { resolveFastReasoningEffort } from './llm-reasoning.ts';
 import { defaultLog } from './log-file.ts';
 import { extractChatImage, memeCatalog, type MemeEntry } from './memes.ts';
 import { modelCandidates, modelLabel, type ModelRef } from './model-selection.ts';
@@ -82,12 +83,12 @@ function historyMarkersOf(message: ChatMemoryMessage): string {
   return lines.length === 0 ? '' : '\n' + lines.join('\n');
 }
 
-/** 配图指令：附在 user 正文之后（紧邻回答位置，模型更容易遵守）。
+/** 配图指令：附在 user 正文之后（紧邻回答位置，模型更容易遵守），或供 Agent 运行时上下文复用。
  *  交给模型选而不是随机抽：对话有真实上下文（用户输入 + 历史），按语境挑才贴合。 */
-function imageInstruction(pool: MemeEntry[]): string {
+export function imageInstruction(pool: readonly MemeEntry[]): string {
   return (
     '\n\n[配图] 回复结尾可选附一张表情包给用户看，从下列清单里挑最贴合当前语境的：\n' +
-    memeCatalog(pool) +
+    memeCatalog([...pool]) +
     '\n挑中就在回复最后另起一行写 [图:名称]（名称原样照抄）；没有合适的就完全不要写这个标记。'
   );
 }
@@ -112,6 +113,10 @@ export interface ChatGenerateInput {
   readonly preferred?: ModelRef;
   /** 本轮附带的图片；缺省 = 纯文本请求，数据路径与加入图片前一致。 */
   readonly image?: PetImageRef;
+  /** 可选增量回调：每次可见正文推进时触发（已防闪烁过滤未闭合动作/配图标记）。 */
+  readonly onDelta?: (delta: string, visibleText: string) => void;
+  /** 可选外部取消信号（客户端断连或超时中止）。 */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -121,7 +126,7 @@ export interface ChatGenerateInput {
  * @returns 回复文本（+ 命中池内的配图名），或结构化失败（provider 缺失 / 生成错误）。
  */
 export async function generateChat(input: ChatGenerateInput): Promise<ChatGenerateResult> {
-  const { ctx, system, history, userText, preferred, image } = input;
+  const { ctx, system, history, userText, preferred, image, onDelta, signal } = input;
   // 表情包侧的读池 / 校验函数按可变数组签名；这里复制一份，避免把调用方数组的引用往下传
   const pool: MemeEntry[] = [...(input.pool ?? [])];
   // 动作名单同样是「空 = 关闭」：开关关掉或 categories 没配任何动作时，指令与解析都不介入。
@@ -140,9 +145,31 @@ export async function generateChat(input: ChatGenerateInput): Promise<ChatGenera
   // 兜底文案与失败分支同源，避免两处字面量漂移
   let last: ChatGenerateResult = { ok: false, reason: 'generate-error', message: noTextReason(undefined) };
   for (const [i, sel] of candidates.entries()) {
-    const result = await generateWith(ctx, { llm, sel, system, history, userText, pool, actions, image });
+    if (signal?.aborted) {
+      return { ok: false, reason: 'generate-error', message: '对话已取消' };
+    }
+    let emitted = false;
+    const result = await generateWith(ctx, {
+      llm,
+      sel,
+      system,
+      history,
+      userText,
+      pool,
+      actions,
+      image,
+      signal,
+      onDelta:
+        onDelta === undefined
+          ? undefined
+          : (delta, visible) => {
+              emitted = true;
+              onDelta(delta, visible);
+            },
+    });
     if (result.ok) return result;
     last = result;
+    if (signal?.aborted || emitted) break;
     // 回落要留痕：配的模型没生效时能在日志里看到原因（否则「我明明配了 A，怎么还是用 B」没法查）
     if (i + 1 < candidates.length) {
       defaultLog(
@@ -164,11 +191,13 @@ interface GenerateOnce {
   readonly pool: MemeEntry[];
   readonly actions: string[];
   readonly image?: PetImageRef;
+  readonly onDelta?: (delta: string, visibleText: string) => void;
+  readonly signal?: AbortSignal;
 }
 
 /** 用一个确定的 provider/model 跑一次对话生成（失败原样返回结构化原因，不吞）。 */
 async function generateWith(ctx: { llm?: unknown }, once: GenerateOnce): Promise<ChatGenerateResult> {
-  const { llm, sel, system, history, userText, pool, actions, image } = once;
+  const { llm, sel, system, history, userText, pool, actions, image, onDelta, signal: externalSignal } = once;
   // 历史 → dsh-llm 消息：user 经 createUserMessage（plugin 来源），assistant 经 createAssistantMessage
   // （provider/model 只是消息的角色载体，不涉及适配器回放）。
   // 时间前缀只加在 user 上（模型会照抄 assistant 自己那侧的格式）；配图/动作标记只加在 assistant 上。
@@ -186,10 +215,11 @@ async function generateWith(ctx: { llm?: unknown }, once: GenerateOnce): Promise
   );
 
   const deadline = AbortSignal.timeout(TIMEOUT_MS);
-  // 仅当模型声明支持 reasoning effort（含 "off"）时才传，否则省略：
-  // 无 reasoning 元数据的模型显式传 off 会被 dsh-llm 判为 UNSUPPORTED_REASONING_EFFORT，
+  const signal = externalSignal === undefined ? deadline : AbortSignal.any([deadline, externalSignal]);
+  // 仅当模型声明支持关闭/低档 reasoning effort（如 off / disabled / low）时才传，否则省略：
+  // 无 reasoning 元数据的模型显式传 effort 会被 dsh-llm 判为 UNSUPPORTED_REASONING_EFFORT，
   // 折叠成空流（表现为「模型未返回文本」）。
-  const supportsOff = await supportsReasoningOff(ctx, sel.provider, sel.model);
+  const fastEffort = await resolveFastReasoningEffort(ctx, sel.provider, sel.model);
   // 配图 / 动作：各自的清单非空才把指令附进 user 正文（空 = 该功能关闭）。
   // 顺序固定「配图在前、动作在后」：配图是既有行为，新增的动作排在它后面，不改既有提示词的位置。
   const wantImage = pool.length > 0;
@@ -218,15 +248,29 @@ async function generateWith(ctx: { llm?: unknown }, once: GenerateOnce): Promise
     // 不显式限 maxTokens：与碎碎念同因——推理模型把思考计入预算，显式小上限会截断正文；
     // 不传由 dsh-llm 按适配器 defaultMaxTokens 兜底，对话短回复输出仍短。
     temperature: 1,
-    // 统一关闭深度思考：闲聊对话不需要推理（与碎碎念同一约束；仅模型声明支持时传）
-    ...(supportsOff ? { reasoningEffort: ReasoningEffortId('off') } : {}),
-    signal: deadline,
+    // 统一关闭或压低深度思考：闲聊对话不需要长推理（与碎碎念同一约束；仅模型声明支持时传）
+    ...(fastEffort !== undefined ? { reasoningEffort: ReasoningEffortId(fastEffort) } : {}),
+    signal,
   };
 
   const assembler = new BlockAssembler();
+  let rawText = '';
+  let lastVisible = '';
   try {
     for await (const chunk of llm.stream(options)) {
       assembler.push(chunk as Parameters<BlockAssembler['push']>[0]);
+      if (onDelta !== undefined && chunk !== null && typeof chunk === 'object') {
+        const c = chunk as { type?: unknown; text?: unknown };
+        if (c.type === 'text-delta' && typeof c.text === 'string' && c.text !== '') {
+          rawText += c.text;
+          const visible = sanitizeStreamingChatText(rawText, { stripAction: wantAction, stripImage: wantImage });
+          if (visible !== lastVisible) {
+            const delta = visible.startsWith(lastVisible) ? visible.slice(lastVisible.length) : visible;
+            lastVisible = visible;
+            if (delta !== '') onDelta(delta, visible);
+          }
+        }
+      }
     }
   } catch (e) {
     return {

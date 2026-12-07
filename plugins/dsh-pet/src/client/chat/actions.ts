@@ -12,7 +12,8 @@ import {
   deleteRounds,
   fetchChatConfig,
   fetchOrphans,
-  sendMessage,
+  sendMessageStream,
+  type ChatMessageView,
   type DeleteResult,
 } from './api.ts';
 import type { ConfirmKind, PanelData } from './types.ts';
@@ -23,10 +24,14 @@ export interface ActionPorts {
   readonly read: () => PanelData;
   /** 合并一次状态补丁。 */
   readonly patch: (next: Partial<PanelData>) => void;
+  /** 基于最新状态做原子更新（流式增量回调必须走这里，避免闭包读到旧快照）。 */
+  readonly update: (fn: (prev: PanelData) => PanelData) => void;
   /** 把任何异常归一成可展示文案。 */
   readonly fail: (error: unknown) => void;
   /** 重新拉取某只宠物的历史。 */
   readonly reload: (petId: string) => Promise<void>;
+  /** 通知副作用层本轮刚通过 SSE 原地落盘，短时间内忽略同一句 say 触发的冗余重拉。 */
+  readonly onStreamCommitted?: (petId: string, replyText: string) => void;
 }
 
 /** 记忆动作：按轮删除与清空整只。 */
@@ -63,7 +68,7 @@ export function createHistoryActions(ports: ActionPorts): {
   };
 }
 
-/** 发送动作：附图压缩、发送、成功后重读。 */
+/** 发送动作：附图压缩、乐观上屏、流式增量渲染、结束原地落表（无需重拉 200 轮历史）。 */
 export function createSendActions(ports: ActionPorts): {
   send: () => void;
   pickFile: (file: File) => void;
@@ -71,26 +76,93 @@ export function createSendActions(ports: ActionPorts): {
   return {
     send: (): void => {
       const data = ports.read();
-      const text = data.draft.trim();
-      if (text === '' || data.busy || data.petId === '') return;
-      ports.patch({ busy: true, error: '' });
+      const rawDraft = data.draft;
+      const text = rawDraft.trim();
+      const petId = data.petId;
+      const rawAttachment = data.attachment;
+      if (text === '' || data.busy || petId === '') return;
+      const streamTs = Date.now();
+      ports.patch({
+        busy: true,
+        error: '',
+        draft: '',
+        attachment: undefined,
+        streaming: {
+          petId,
+          ts: streamTs,
+          userText: text,
+          userImageUrl: rawAttachment?.previewUrl,
+          replyText: '',
+          statusText: '',
+        },
+      });
       void (async () => {
+        let committed = false;
         try {
           const attachment =
-            data.attachment === undefined
+            rawAttachment === undefined
               ? undefined
-              : { mediaType: data.attachment.mediaType, data: data.attachment.base64 };
-          const result = await sendMessage(data.petId, text, attachment);
+              : { mediaType: rawAttachment.mediaType, data: rawAttachment.base64 };
+          const result = await sendMessageStream(petId, text, attachment, {
+            onDelta: (_delta, fullText) => {
+              ports.update((prev) =>
+                prev.streaming?.ts === streamTs
+                  ? { ...prev, streaming: { ...prev.streaming, replyText: fullText, statusText: '' } }
+                  : prev,
+              );
+            },
+            onStatus: (status) => {
+              const statusText = status.phase === 'tool' && status.text ? status.text : '';
+              ports.update((prev) =>
+                prev.streaming?.ts === streamTs ? { ...prev, streaming: { ...prev.streaming, statusText } } : prev,
+              );
+            },
+          });
           if (!result.ok) {
             ports.fail(result.message);
             return;
           }
-          ports.patch({ draft: '', attachment: undefined });
-          await ports.reload(data.petId);
+          committed = true;
+          if (result.fallback === true) {
+            ports.update((prev) => ({
+              ...prev,
+              streaming: prev.streaming?.ts === streamTs ? null : prev.streaming,
+            }));
+            await ports.reload(petId);
+            return;
+          }
+          ports.onStreamCommitted?.(petId, result.text);
+          const nextPair: ChatMessageView[] = [
+            {
+              role: 'user',
+              text,
+              ts: result.ts,
+              ...(result.userImage === undefined ? {} : { image: result.userImage }),
+            },
+            {
+              role: 'assistant',
+              text: result.text,
+              ts: result.ts,
+              ...(result.image === undefined ? {} : { meme: result.image }),
+              ...(result.action === undefined ? {} : { action: result.action }),
+            },
+          ];
+          ports.update((prev) => ({
+            ...prev,
+            streaming: prev.streaming?.ts === streamTs ? null : prev.streaming,
+            messages: prev.petId === petId ? [...prev.messages, ...nextPair] : prev.messages,
+          }));
         } catch (error) {
           ports.fail(error);
         } finally {
-          ports.patch({ busy: false });
+          ports.update((prev) => ({
+            ...prev,
+            busy: false,
+            streaming: prev.streaming?.ts === streamTs ? null : prev.streaming,
+            // 失败且用户尚未另起输入时恢复草稿与附件，避免重打一遍
+            draft: !committed && prev.draft === '' ? rawDraft : prev.draft,
+            attachment: !committed && prev.attachment === undefined ? rawAttachment : prev.attachment,
+          }));
         }
       })();
     },

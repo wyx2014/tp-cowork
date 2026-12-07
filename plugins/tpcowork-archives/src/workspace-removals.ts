@@ -9,6 +9,8 @@ import { realpath } from 'node:fs/promises'
 
 /** Sessions started by @tpcowork/dsh-automation's scheduled runs; they live outside workspaces by design. */
 export const SCHEDULED_PREFIX = 'automation-'
+/** Sessions owned by dsh-pet desktop pets; they live exclusively in the pet UI, never inside workspaces. */
+export const PET_SESSION_PREFIX = 'dsh-pet-'
 
 /** One registered workspace, as the registry lists it. */
 export interface WorkspaceFact { readonly id: string; readonly path: string; readonly sessionIds: readonly string[] }
@@ -40,7 +42,7 @@ export async function looseSessions(facts: RemovalFacts, paths: ReadonlySet<stri
   const archived = new Set(facts.archived())
   for (const session of await facts.sessions()) {
     if (session.cwd === undefined || owned.has(session.sessionId) || archived.has(session.sessionId) || session.origin === 'subagent'
-      || session.sessionId.startsWith(SCHEDULED_PREFIX)) continue
+      || session.sessionId.startsWith(SCHEDULED_PREFIX) || session.sessionId.startsWith(PET_SESSION_PREFIX)) continue
     const folder = await canonical(session.cwd)
     if (!paths.has(folder)) continue
     found.set(folder, [...found.get(folder) ?? [], session.sessionId])

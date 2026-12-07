@@ -585,3 +585,112 @@ describe('createChatMemory —— 第三方记忆提供者', () => {
     }
   });
 });
+
+describe('createChatMemory —— 按宠物分桶锁并发隔离与流式气泡推送（Issue #24 B）', () => {
+  test('宠物 A 慢生成期间，宠物 B 的对话与删历史不被全局锁阻塞', async () => {
+    const ws = tempWorkspace({
+      pets: [
+        { id: 'pet-a', name: '慢宠', display: 'both' },
+        { id: 'pet-b', name: '快宠', display: 'both' },
+      ],
+    });
+    let releasePetA!: () => void;
+    const petAGate = new Promise<void>((resolve) => {
+      releasePetA = resolve;
+    });
+    const ctx = {
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
+      llm: {
+        stream: (options: { messages: Array<{ content: Array<{ text?: string }> }> }) => {
+          const text = options.messages[options.messages.length - 1]?.content[0]?.text ?? '';
+          return (async function* () {
+            if (text.includes('慢问题')) {
+              await petAGate;
+              yield { type: 'text-delta', index: 0, text: '慢答复' };
+            } else {
+              yield { type: 'text-delta', index: 0, text: '秒回！' };
+            }
+          })();
+        },
+      },
+    };
+    const memory = createChatMemory({
+      ctx,
+      configPaths: ws.configPaths,
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      memeDirsFor: () => [],
+      playback: { create: (petId: string, name: string) => ({ playbackId: `${petId}-${name}` }) },
+      state: { writePet: () => {} },
+      userRoot: ws.userRoot,
+    } as unknown as ChatMemoryInput);
+
+    try {
+      const slowA = memory.chatWithPet('pet-a', '慢问题');
+      await new Promise((r) => setTimeout(r, 15));
+
+      // 在 pet-a 仍在生成期间，pet-b 的对话与删历史必须立即完成
+      const fastB = await memory.chatWithPet('pet-b', '快问题');
+      assert.equal(fastB.ok, true);
+      assert.equal(fastB.ok ? fastB.text : '', '秒回！');
+
+      const deletedB = await memory.deleteHistory('pet-b');
+      assert.equal(deletedB.ok, true);
+      assert.equal(deletedB.ok ? deletedB.removed : 0, 2);
+
+      releasePetA();
+      const resA = await slowA;
+      assert.equal(resA.ok, true);
+      assert.equal(resA.ok ? resA.text : '', '慢答复');
+    } finally {
+      releasePetA();
+      rmSync(ws.dir, { recursive: true, force: true });
+    }
+  });
+
+  test('流式回复节流写悬浮气泡中间预览（streaming: true 且无 voiceTo），结束写终态 say', async () => {
+    const ws = tempWorkspace({ voiceEnabled: true, chatImageEnabled: false, chatAnimationEnabled: false });
+    const records: Array<{ petId: string; leaf: string; data: Record<string, unknown> }> = [];
+    const ctx = {
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
+      llm: {
+        stream: () =>
+          (async function* () {
+            yield { type: 'text-delta', index: 0, text: '第一段' };
+            await new Promise((r) => setTimeout(r, 150));
+            yield { type: 'text-delta', index: 0, text: '第二段' };
+          })(),
+      },
+    };
+    const memory = createChatMemory({
+      ctx,
+      configPaths: ws.configPaths,
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      memeDirsFor: () => [],
+      playback: { create: (petId: string, name: string) => ({ playbackId: `${petId}-${name}` }) },
+      state: {
+        writePet: (petId: string, leaf: string, data: Record<string, unknown>) => {
+          records.push({ petId, leaf, data });
+        },
+      },
+      userRoot: ws.userRoot,
+    } as unknown as ChatMemoryInput);
+
+    const deltas: string[] = [];
+    try {
+      const res = await memory.chatWithPet('main', '讲个故事', undefined, {
+        callbacks: { onDelta: (_d, text) => deltas.push(text) },
+      });
+      assert.equal(res.ok, true);
+      assert.deepEqual(deltas, ['第一段', '第一段第二段']);
+      const sayRecords = records.filter((r) => r.leaf === 'say');
+      assert.ok(sayRecords.length >= 2, `期望至少 1 次流式预览 + 1 次终态 say，实际 ${sayRecords.length}`);
+      assert.equal(sayRecords[0]?.data.streaming, true);
+      assert.equal('voiceTo' in (sayRecords[0]?.data ?? {}), false, '流式中间帧不得触发语音播报');
+      const finalSay = sayRecords[sayRecords.length - 1]!;
+      assert.equal(finalSay.data.text, '第一段第二段');
+      assert.equal('streaming' in finalSay.data, false, '终态 say 不带 streaming 标记');
+    } finally {
+      rmSync(ws.dir, { recursive: true, force: true });
+    }
+  });
+});

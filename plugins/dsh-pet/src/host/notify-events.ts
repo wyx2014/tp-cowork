@@ -10,6 +10,8 @@
  * @module dsh-pet/src/host/notify-events
  */
 
+import { isPetSessionId } from './pet-session-id.ts';
+
 /** 通知帧（与 shared/notify.ts 的 NotifyFrame 同形状；宿主半侧自包含定义，避免跨端 import）。 */
 export interface HostNotifyFrame {
   type: string;
@@ -32,6 +34,8 @@ interface NotifySessionLike {
  * 判据不可用（session / header 缺失或形状不对）→ 放行：宿主换字段形状不该让通知整体失效。
  */
 export function shouldNotifySession(session: unknown): boolean {
+  // 桌宠内部 Agent 会话不弹系统通知，避免每次和桌宠聊天都弹出「对话完成」。
+  if (isPetSessionId(sessionIdOf(session))) return false;
   const header = (session as NotifySessionLike | null)?.header;
   if (!header || typeof header !== 'object') return true;
   if (header.origin === 'subagent') return false;

@@ -1,3 +1,5 @@
+const PET_SESSION_PREFIX = 'dsh-pet-';
+
 /** Window-local visit history; native services remain the navigation owners. */
 export function createNavigation({ layout, sessions, workspaces, uiWorkspace, slots }) {
   let entries = [];
@@ -8,7 +10,7 @@ export function createNavigation({ layout, sessions, workspaces, uiWorkspace, sl
   let snapshot = { canBack: false, canForward: false, error: false };
   const listeners = new Set();
   const mainSession = () => Object.values(sessions.list.getSnapshot().byId)
-    .find(row => (row.retainedBy.mainView ?? 0) > 0)?.id;
+    .find(row => (row.retainedBy.mainView ?? 0) > 0 && !row.id.startsWith(PET_SESSION_PREFIX))?.id;
   const current = () => {
     const panel = layout.panelInfo.getSnapshot().activePanelId;
     if (panel !== null) return { kind: 'panel', id: panel };
@@ -20,6 +22,7 @@ export function createNavigation({ layout, sessions, workspaces, uiWorkspace, sl
   const available = entry => {
     if (entry.kind === 'panel') return slots.entries('main').some(item => item.options.key === entry.id);
     if (entry.kind === 'empty') return mainSession() === undefined;
+    if (entry.id.startsWith(PET_SESSION_PREFIX)) return false;
     const list = sessions.list.getSnapshot();
     const workspace = workspaces.list.getSnapshot();
     return list.byId[entry.id] !== undefined && !workspace.archivedSessionIds.includes(entry.id);

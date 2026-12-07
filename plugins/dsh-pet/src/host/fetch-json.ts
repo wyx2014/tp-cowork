@@ -45,6 +45,8 @@ export interface FetchJsonOptions {
   readonly sleep?: (ms: number) => Promise<void>;
   /** 单次超时（ms）；缺省 {@link TIMEOUT_MS}。 */
   readonly timeoutMs?: number;
+  /** 失败重试次数（仅超时与网络错误）；缺省 {@link RETRIES}。 */
+  readonly retries?: number;
 }
 
 /**
@@ -60,13 +62,14 @@ export async function fetchJson(url: string, options: FetchJsonOptions): Promise
   const fetchImpl = options.fetchImpl ?? fetch;
   const sleep = options.sleep ?? delayOf;
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
+  const maxRetries = options.retries ?? RETRIES;
   let last: FetchJsonError | undefined;
-  for (let attempt = 0; attempt <= RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       return await fetchOnce(fetchImpl, url, timeoutMs, options.label);
     } catch (e) {
       last = e instanceof FetchJsonError ? e : new FetchJsonError('network', options.label + ' 请求失败', e);
-      if ((last.code !== 'timeout' && last.code !== 'network') || attempt === RETRIES) break;
+      if ((last.code !== 'timeout' && last.code !== 'network') || attempt === maxRetries) break;
       await sleep(RETRY_DELAY_MS);
     }
   }

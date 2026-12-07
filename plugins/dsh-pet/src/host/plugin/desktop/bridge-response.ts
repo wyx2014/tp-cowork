@@ -29,9 +29,9 @@ export function toBridgeResponse(id: number, result: RouteResult): BridgeRespons
   if (result.kind === 'text') {
     return { id, status: result.status, contentType: TEXT_UTF8, body: result.body };
   }
-  if (result.kind === 'none') {
-    // 无需应答：管道侧不传 abort signal，正常到不了这里；保底给个空 204。
-    return { id, status: 204, contentType: TEXT_UTF8, body: '' };
+  if (result.kind === 'none' || result.kind === 'sse') {
+    // 无需应答或流式端点（桌面端气泡通过 /state 长轮询消费增量，不经单次 JSON 管道拉 SSE）。
+    return { id, status: result.kind === 'sse' ? 406 : 204, contentType: TEXT_UTF8, body: '' };
   }
   // 业务失败是 200 + { ok: false, reason }：原样透传，不改状态码。
   return { id, status: result.status, contentType: JSON_UTF8, body: JSON.stringify(result.obj) };

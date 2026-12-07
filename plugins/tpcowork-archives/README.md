@@ -15,8 +15,8 @@ and read live:
 
 While the switch is on, the Host scans at start, every 5 minutes, and right after either setting changes (the page
 calls the `rescan()` Remote). It archives sessions whose last activity is older than the period. It skips pinned,
-running, blank and subagent sessions, and also sessions loaded in this run, so a conversation that is open is never
-archived out from under the user.
+running, blank, subagent, and desktop pet internal (`dsh-pet-…`) sessions, and also sessions loaded in this run, so a
+conversation that is open is never archived out from under the user.
 
 **Workspaces work as ZCode's projects: there is no 未分组.** DSH lists sessions that belong to no workspace under
 未分组 (a removed workspace's sessions among them), and adding the same folder again starts an empty workspace. In ZCode a
@@ -30,8 +30,8 @@ shows them again. Nothing is deleted either way.
 - The Host watches the Workspace table (`domain/changed`). When a workspace is created, and for every workspace at
   start, the sessions in no workspace whose folder (compared by real path) is the workspace's folder are attached to it
   through DSH's `attachSession`, which checks each session's own stored folder. So adding a removed folder again brings
-  its conversations back, including ones removed before this feature existed. Scheduled runs (`automation-…` sessions)
-  and subagent sessions are never attached.
+  its conversations back, including ones removed before this feature existed. Scheduled runs (`automation-…` sessions),
+  desktop pet internal sessions (`dsh-pet-…`), and subagent sessions are never attached.
 - The "删除工作区" confirmation's last sentence, DSH's "其会话将显示在'未分组'下", is replaced with
   "其会话会随工作区一起隐藏，重新添加此文件夹即可恢复".
 - Differences from ZCode: DSH asks before every removal, so there is no separate prompt for a workspace with a running

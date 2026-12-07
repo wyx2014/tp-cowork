@@ -8,12 +8,13 @@
 import { join } from 'node:path';
 import { generateChat, type ChatMemoryMessage } from '../chat.ts';
 import { chatActionNames } from '../chat-action.ts';
-import { currentEnvironment, type EnvironmentFacts } from '../environment.ts';
+import { peekCachedEnvironment, type EnvironmentFacts } from '../environment.ts';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { composeSystemPrompt, petPersona } from '../persona.ts';
 import { findPetInstance, readAllConfig, removeRoundsByTs, sliceMemoryRounds } from '../config.ts';
 import type { PetImageRef } from '../image-attachment.ts';
 import { limitPool, matchMeme, pickMeme, readMemePool } from '../memes.ts';
+import { createPetAgentRunner, type PetChatStreamCallbacks } from '../pet-agent.ts';
 import { generateWhisper } from '../whisper.ts';
 import { createMemoryOrphans } from './memory-orphans.ts';
 import { configuredModel } from '../model-selection.ts';
@@ -31,6 +32,15 @@ import {
 /** 第三方召回的硬超时（ms）：到点按“不修改内容”继续生成，不拖住这一轮对话。 */
 const RECALL_TIMEOUT_MS = 1500;
 
+/** 悬浮气泡首帧流式推送延迟（ms）：快路径（如本地直拨或单包短回复）直接落终态，不产生冗余中间帧。 */
+const BUBBLE_STREAM_START_DELAY_MS = 120;
+
+/** 悬浮气泡流式节流间隔（ms）：控制 /state 长轮询刷新频率，兼顾流畅度与渲染开销。 */
+const BUBBLE_STREAM_THROTTLE_MS = 180;
+
+/** 流式气泡临时驻留时长（ms）：确保生成较慢时气泡不会中途自动收起。 */
+const BUBBLE_STREAM_DURATION_MS = 30_000;
+
 /** 校验召回补丁里的历史项：形状不对的整段丢弃，避免坏数据把生成打崩。 */
 function isChatTurn(value: unknown): value is ChatTurn {
   const turn = value as { role?: unknown; content?: unknown; ts?: unknown } | null;
@@ -46,10 +56,18 @@ function voiceTargetFor(pet: Record<string, unknown>): VoiceTarget | undefined {
   return pickVoiceSurface(String(pet.display ?? '')) ?? undefined;
 }
 
+/** 对话单轮附加选项：流式回调与取消信号。 */
+export interface ChatWithPetOptions {
+  readonly callbacks?: PetChatStreamCallbacks;
+  readonly signal?: AbortSignal;
+}
+
 /** 对话与记忆的输入：装配期对象与更早的工厂。 */
 export type ChatMemoryInput = {
   /** 宿主上下文（apply 收到的那一个）。 */
   ctx: HostContext;
+  /** 可选服务查询口（测试桩省略时默认返回 undefined，自动降级裸调）。 */
+  optionalService?: (name: string) => unknown;
 } & Pick<HostSetup, 'configPaths'> &
   Pick<HostSetup, 'log'> &
   Pick<HostSetup, 'memeDirsFor'> &
@@ -62,6 +80,14 @@ export type ChatMemoryInput = {
  */
 export function createChatMemory(deps: ChatMemoryInput) {
   const { ctx, configPaths, log, memeDirsFor, playback, state, userRoot } = deps;
+  const optionalService =
+    deps.optionalService ??
+    ((serviceName: string): unknown => {
+      const get = (ctx as { get?: (n: string, required?: boolean) => unknown } | null)?.get;
+      if (typeof get === 'function') return get.call(ctx, serviceName, false);
+      return (ctx as Record<string, unknown> | null)?.[serviceName];
+    });
+  const petAgents = createPetAgentRunner({ ctx, optionalService, userRoot, log });
   // 命令「当前桌宠」（/pet 选择、/chat 使用）：全局单值不分会话；进程内内存，重启回默认第一只
   let activePetId = '';
 
@@ -73,8 +99,11 @@ export function createChatMemory(deps: ChatMemoryInput) {
   // 结构双层：{ <种类桶 assetRoot ?? petId>: { <实例 id>: { messages: ChatMemoryMessage[] } } }
   const memoryPath = join(userRoot, 'memory.json');
 
-  // 对话写操作串行队列：read-modify-write 排队执行，防两端同时对话时交错写盘
-  let chatQueue: Promise<void> = Promise.resolve();
+  // 磁盘记忆文件短锁：只在毫秒级 memory.json 读改写期间持有，绝不包裹耗时 LLM / Agent 执行。
+  let memoryFileQueue: Promise<void> = Promise.resolve();
+
+  // 按宠物分桶的对话串行队列：同一只宠物的对话与删历史有序排队，但不同宠物之间互不阻塞。
+  const petChatQueues = new Map<string, Promise<void>>();
 
   /** 读记忆文件：不存在 → 空；解析失败/根不是对象 → 记日志 + 空记忆（不备份、不改写源文件） */
   const readMemory = async (): Promise<Record<string, Record<string, { messages: ChatMemoryMessage[] }>>> => {
@@ -101,13 +130,28 @@ export function createChatMemory(deps: ChatMemoryInput) {
     await writeFile(memoryPath, JSON.stringify(mem, null, 2), 'utf8');
   };
 
-  /** 把一次读写封进串行队列（同进程内防交错），返回 fn 的结果 */
-  const withMemoryLock = <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = chatQueue.then(fn, fn);
-    chatQueue = run.then(
+  /** 只保护 memory.json 磁盘读改写的短锁（不包裹 LLM / Agent 生成期）。 */
+  const withMemoryFileLock = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = memoryFileQueue.then(fn, fn);
+    memoryFileQueue = run.then(
       () => undefined,
       () => undefined,
     );
+    return run;
+  };
+
+  /** 按 petId 串行化同一只宠物的对话与删历史，避免跨宠物互相阻塞。 */
+  const withPetChatLock = <T>(petId: string, fn: () => Promise<T>): Promise<T> => {
+    const tail = petChatQueues.get(petId) ?? Promise.resolve();
+    const run = tail.then(fn, fn);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    petChatQueues.set(petId, settled);
+    void settled.finally(() => {
+      if (petChatQueues.get(petId) === settled) petChatQueues.delete(petId);
+    });
     return run;
   };
 
@@ -228,7 +272,7 @@ export function createChatMemory(deps: ChatMemoryInput) {
     const manualVoiceOn = cfg.main?.voiceEnabled === true;
     const voiceOff = kind === 'whisper' ? !whisperVoiceOn : !manualVoiceOn;
     const target = voiceOff ? undefined : (voiceTo ?? voiceTargetFor(found.pet));
-    const system = petSystemPrompt(found, { env: await currentEnvironment() });
+    const system = petSystemPrompt(found, { env: peekCachedEnvironment() });
     // 池只算一次：点名的图与随机抽图共用同一份（含文件存在性判定）。
     const pool = readMemePool(found.conf.memes, memeDirsFor(found.entry));
     // 点名了却没命中 = 配置写错或图已被删：明确失败，不静默换成另一张（点了 A 却看到 B 会以为坏了）。
@@ -277,7 +321,7 @@ export function createChatMemory(deps: ChatMemoryInput) {
     const cfg = readAllConfig(configPaths);
     const found = findPetInstance(cfg, petId);
     if (!found) return false;
-    const system = petSystemPrompt(found, { env: await currentEnvironment() });
+    const system = petSystemPrompt(found, { env: peekCachedEnvironment() });
     const result = await generateWhisper(ctx, {
       system,
       preferred: configuredModel(found.conf, 'whisperModel'),
@@ -298,24 +342,23 @@ export function createChatMemory(deps: ChatMemoryInput) {
     return true;
   };
 
-  /** 与某只宠物对话：截取最近记忆 → 生成回复 → 写入记忆 → 写进 S 的 pets.<id>.say。
-   *  供 POST /chat 与 /chat 命令共用（锁内读写，防两端交错写盘）；成功带回回复文本。 */
+  /** 与某只宠物对话：截取最近记忆 → 通过 DSH Agent（或裸 LLM 降级）流式生成回复 → 短锁写盘 → 写进 S 的 pets.<id>.say。
+   *  供 POST /chat、POST /chat/stream 与 /chat 命令共用；按 petId 串行，不锁死其它宠物与孤儿管理。 */
   const chatWithPet = async (
     petId: string,
     text: string,
     image?: PetImageRef,
+    options?: ChatWithPetOptions,
   ): Promise<
-    | { ok: true; text: string; image?: string }
+    | { ok: true; text: string; ts: number; image?: string; action?: string }
     | { ok: false; reason: 'provider-missing' | 'generate-error' | 'unknown-pet'; message?: string }
   > => {
-    // 环境（城市 + 天气）在锁外查：它是网络往返，压进 withMemoryLock 会把别的对话一起堵住
-    const env = await currentEnvironment();
-    return withMemoryLock(async () => {
+    // 环境事实 0ms 同步读缓存（必要时后台静默预取），绝不阻塞对话热路径。
+    const env = peekCachedEnvironment();
+    return withPetChatLock(petId, async () => {
       const cfg = readAllConfig(configPaths);
       const found = findPetInstance(cfg, petId);
-      // 宠物在「校验那次读」与这里之间被删了——本函数还要先排 withMemoryLock 的串行队列，
-      // 窗口可能是秒级，所以这一支真会命中。明确失败：不生成、不写记忆也不写叶子，
-      // 否则会在 memory.json 里永久留下一个已删宠物的分桶，外加一只幽灵叶子。
+      // 宠物在「校验那次读」与这里之间被删了——明确失败，不在 memory.json 留下已删宠物的分桶或幽灵叶子。
       if (!found) return { ok: false, reason: 'unknown-pet', message: '没有这只桌宠：' + petId };
       const rounds = memoryRounds(found.conf);
       // 配图：开关关闭 → 空池（指令与解析都不介入）；目录链按所属条目取。
@@ -326,20 +369,21 @@ export function createChatMemory(deps: ChatMemoryInput) {
           : [];
       // 动作名单：开关开启才取（关掉 = 不注入也不解析）；名单本身为空（没配 categories）同样等于关闭。
       const actions = found.conf.chatAnimationEnabled === true ? chatActionNames(found.conf.animations) : [];
-      const mem = await readMemory();
-      // 坏结构（数组/标量）按空桶重建；messages 不是数组的条目按新会话处理，避免 push 到坏对象上崩溃
-      const bucket =
-        mem[found.entry] && typeof mem[found.entry] === 'object' && !Array.isArray(mem[found.entry])
-          ? mem[found.entry]
-          : (mem[found.entry] = {});
-      const existing = bucket[petId];
-      if (existing !== undefined && (!existing || !Array.isArray(existing.messages))) {
-        log.error(`[dsh-pet] 记忆结构异常（messages 不是数组）pet=${petId}，按新会话处理：${memoryPath}`);
-      }
-      const entry = existing && Array.isArray(existing.messages) ? existing : (bucket[petId] = { messages: [] });
-      // rounds = 0（用户关掉历史）→ 空历史；否则截尾部 rounds 轮（1 轮 = 1 问 1 答）。
-      // 不能写 slice(-rounds * 2)：-0 在 JS 里 === 0，slice(-0) 返回整个数组而不是空。
-      const list = sliceMemoryRounds(entry.messages, rounds);
+
+      // 只在读历史快照时短持有文件锁，生成期间释放文件锁，不阻塞其它宠物读写 memory.json。
+      const list = await withMemoryFileLock(async () => {
+        const mem = await readMemory();
+        const existing =
+          mem[found.entry] && typeof mem[found.entry] === 'object' && !Array.isArray(mem[found.entry])
+            ? mem[found.entry]?.[petId]
+            : undefined;
+        if (existing !== undefined && (!existing || !Array.isArray(existing.messages))) {
+          log.error(`[dsh-pet] 记忆结构异常（messages 不是数组）pet=${petId}，按新会话处理：${memoryPath}`);
+        }
+        const messages = existing && Array.isArray(existing.messages) ? existing.messages : [];
+        return sliceMemoryRounds(messages, rounds);
+      });
+
       // 人设：实例级 whisperPrompt 优先，没写回落所属条目（与碎碎念同一拼装）。
       // 有历史才追加【历史】段：没有历史时那段话在描述不存在的前缀，只会误导模型。
       const system = petSystemPrompt(found, { historyTimes: list.length > 0, env });
@@ -356,32 +400,117 @@ export function createChatMemory(deps: ChatMemoryInput) {
         history: list.map(({ role, content, ts }) => ({ role, content, ts })),
         userText: text,
       });
-      // 模型：条目配置的 chatModel 优先（留空 = 不指定）；生成侧失败会回落到当前对话的模型重试一次
-      const generated = await generateChat({
-        ctx,
-        system: patch?.system ?? system,
-        history: patch?.history ?? list,
-        userText: patch?.userText ?? text,
-        pool,
-        actions,
-        preferred: configuredModel(found.conf, 'chatModel'),
-        image,
-      });
+
+      // 悬浮气泡节流流式预览：快路径（<120ms 直接完工）零中间写入；长流每 180ms 推一次 streaming:true 预览（不播语音、不重播动画）。
+      let bubbleTimer: ReturnType<typeof setTimeout> | undefined;
+      let pendingPreview = '';
+      let lastPushedPreview = '';
+      let lastPushAt = 0;
+      const flushBubblePreview = (): void => {
+        bubbleTimer = undefined;
+        if (pendingPreview === '' || pendingPreview === lastPushedPreview) return;
+        lastPushedPreview = pendingPreview;
+        lastPushAt = Date.now();
+        state.writePet(petId, 'say', {
+          text: pendingPreview,
+          anim: false,
+          streaming: true,
+          duration: BUBBLE_STREAM_DURATION_MS,
+        });
+      };
+      const scheduleBubblePreview = (preview: string): void => {
+        const clean = preview.trim();
+        if (clean === '' || clean === pendingPreview) return;
+        pendingPreview = clean;
+        if (bubbleTimer !== undefined) return;
+        const delay =
+          lastPushAt === 0
+            ? BUBBLE_STREAM_START_DELAY_MS
+            : Math.max(0, BUBBLE_STREAM_THROTTLE_MS - (Date.now() - lastPushAt));
+        bubbleTimer = setTimeout(flushBubblePreview, delay);
+        bubbleTimer.unref?.();
+      };
+      const stopBubblePreview = (): void => {
+        if (bubbleTimer !== undefined) {
+          clearTimeout(bubbleTimer);
+          bubbleTimer = undefined;
+        }
+      };
+
+      const callbacks: PetChatStreamCallbacks = {
+        onDelta: (delta, visibleText) => {
+          options?.callbacks?.onDelta?.(delta, visibleText);
+          scheduleBubblePreview(visibleText);
+        },
+        onStatus: (status) => {
+          options?.callbacks?.onStatus?.(status);
+          if (status.phase === 'tool' && status.text && pendingPreview === '') {
+            scheduleBubblePreview(status.text);
+          }
+        },
+      };
+
+      const resolvedSystem = patch?.system ?? system;
+      const resolvedHistory = patch?.history ?? list;
+      const resolvedUserText = patch?.userText ?? text;
+      const preferred = configuredModel(found.conf, 'chatModel');
+
+      let generated: Awaited<ReturnType<typeof generateChat>>;
+      try {
+        const agentResult = await petAgents.runTurn({
+          petId,
+          system: resolvedSystem,
+          history: resolvedHistory,
+          userText: resolvedUserText,
+          pool,
+          actions,
+          preferred,
+          image,
+          callbacks,
+          signal: options?.signal,
+        });
+        generated =
+          agentResult ??
+          (await generateChat({
+            ctx,
+            system: resolvedSystem,
+            history: resolvedHistory,
+            userText: resolvedUserText,
+            pool,
+            actions,
+            preferred,
+            image,
+            onDelta: callbacks.onDelta,
+            signal: options?.signal,
+          }));
+      } finally {
+        stopBubblePreview();
+      }
       if (!generated.ok) return generated;
       const now = Date.now();
-      // 用户上传的图只存不送：记忆要能还原「这一轮带过图」（聊天记录存档），但不把图本体重发给模型；
-      // AI 配的图只回填名称标记（见 chat.ts 的 historyMarkersOf），同样不带图本体。
-      entry.messages.push({ role: 'user', content: text, ts: now, ...(image ? { image } : {}) });
-      entry.messages.push({
-        role: 'assistant',
-        content: generated.text,
-        ts: now,
-        ...(generated.image ? { meme: generated.image } : {}),
-        // 动作名与配图名同类：落盘只存名字，回放历史时由 chat.ts 以 [动作:名] 回填——
-        // 否则模型记不得自己演过什么，用户说「换一个」它无从判断
-        ...(generated.action ? { action: generated.action } : {}),
+      // 落盘阶段重新短锁读改写 memory.json，确保与其它宠物并发写入互不覆盖。
+      await withMemoryFileLock(async () => {
+        const mem = await readMemory();
+        const bucket =
+          mem[found.entry] && typeof mem[found.entry] === 'object' && !Array.isArray(mem[found.entry])
+            ? mem[found.entry]
+            : (mem[found.entry] = {});
+        const existing = bucket[petId];
+        const entry = existing && Array.isArray(existing.messages) ? existing : (bucket[petId] = { messages: [] });
+        // 用户上传的图只存不送：记忆要能还原「这一轮带过图」（聊天记录存档），但不把图本体重发给模型；
+        // AI 配的图只回填名称标记（见 chat.ts 的 historyMarkersOf），同样不带图本体。
+        entry.messages.push({ role: 'user', content: text, ts: now, ...(image ? { image } : {}) });
+        entry.messages.push({
+          role: 'assistant',
+          content: generated.text,
+          ts: now,
+          ...(generated.image ? { meme: generated.image } : {}),
+          // 动作名与配图名同类：落盘只存名字，回放历史时由 chat.ts 以 [动作:名] 回填——
+          // 否则模型记不得自己演过什么，用户说「换一个」它无从判断
+          ...(generated.action ? { action: generated.action } : {}),
+        });
+        await writeMemory(mem);
       });
-      await writeMemory(mem);
       // 第三方记忆：落盘后异步接收；不等待、失败只记日志，不能影响这一轮回复。
       captureTurn(petId, {
         userText: text,
@@ -410,39 +539,49 @@ export function createChatMemory(deps: ChatMemoryInput) {
         });
       }
       // 同一份文本随返回值带出（叶子照写，不是二选一）
-      return { ok: true as const, text: generated.text, ...(generated.image ? { image: generated.image } : {}) };
+      return {
+        ok: true as const,
+        text: generated.text,
+        ts: now,
+        ...(generated.image ? { image: generated.image } : {}),
+        ...(generated.action ? { action: generated.action } : {}),
+      };
     });
   };
 
   /** 删除某只宠物的对话记忆：`ts` 缺省 = 清空全部，给了 ts = 只删命中的轮（一轮两条共享 ts，成对删）。
-   *  与对话共用同一条串行队列——删除不会插进一次回复的读-改-写中间，也不会被它覆盖写回。
-   *  删空的宠物连叶子与空条目一起摘掉：否则 memory.json 里会永久堆着空对象，看不出这里曾有历史。 */
+   *  按 petId 排队并同步重置该宠物的 DSH Agent 上下文，不阻塞其它宠物；磁盘读写走短文件锁。 */
   const deleteHistory = async (
     petId: string,
     ts?: readonly number[],
   ): Promise<{ ok: true; removed: number } | { ok: false; reason: 'unknown-pet'; message: string }> =>
-    withMemoryLock(async () => {
+    withPetChatLock(petId, async () => {
       const cfg = readAllConfig(configPaths);
       const found = findPetInstance(cfg, petId);
       // 与对话同一支：宠物随时可能被删，明确失败，不在文件里留没人消费的分桶
       if (!found) return { ok: false as const, reason: 'unknown-pet' as const, message: '没有这只桌宠：' + petId };
-      const mem = await readMemory();
-      const byPet = mem[found.entry];
-      const before = byPet?.[petId]?.messages;
-      const list = Array.isArray(before) ? before : [];
-      const kept = ts === undefined ? [] : removeRoundsByTs(list, ts).messages;
-      const removed = list.length - kept.length;
-      if (removed > 0) {
-        const leaf = byPet?.[petId];
-        if (kept.length > 0 && leaf !== undefined) {
-          leaf.messages = kept;
-        } else if (byPet !== undefined) {
-          // 清空（或本来就只剩坏数据）：摘掉宠物叶子；条目空了连条目一起摘
-          delete byPet[petId];
-          if (Object.keys(byPet).length === 0) delete mem[found.entry];
+      // 同步重置该宠物的 DSH Agent 会话上下文，确保被删/清空的轮次不会残留在内存会话里。
+      await petAgents.resetPet(petId);
+      const removed = await withMemoryFileLock(async () => {
+        const mem = await readMemory();
+        const byPet = mem[found.entry];
+        const before = byPet?.[petId]?.messages;
+        const list = Array.isArray(before) ? before : [];
+        const kept = ts === undefined ? [] : removeRoundsByTs(list, ts).messages;
+        const count = list.length - kept.length;
+        if (count > 0) {
+          const leaf = byPet?.[petId];
+          if (kept.length > 0 && leaf !== undefined) {
+            leaf.messages = kept;
+          } else if (byPet !== undefined) {
+            // 清空（或本来就只剩坏数据）：摘掉宠物叶子；条目空了连条目一起摘
+            delete byPet[petId];
+            if (Object.keys(byPet).length === 0) delete mem[found.entry];
+          }
+          await writeMemory(mem);
         }
-        await writeMemory(mem);
-      }
+        return count;
+      });
       // 只记数量与动作，不打正文（记忆内容是用户隐私）
       log.info(`[dsh-pet] 删除对话记忆 pet=${petId}，removed=${removed}` + (ts === undefined ? '（清空）' : ''));
       return { ok: true as const, removed };
@@ -453,7 +592,7 @@ export function createChatMemory(deps: ChatMemoryInput) {
     configPaths,
     readMemory,
     writeMemory,
-    withLock: withMemoryLock,
+    withLock: withMemoryFileLock,
     log,
   });
 
@@ -477,6 +616,8 @@ export function createChatMemory(deps: ChatMemoryInput) {
     deleteOrphans,
     getActivePetId,
     setActivePetId,
+    disposePetAgents: petAgents.disposeAll,
+    petAgentSessionIdOf: petAgents.sessionIdOf,
   };
 }
 /** 对话与记忆的产出（供下游工厂按需 Pick）。 */

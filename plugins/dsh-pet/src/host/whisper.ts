@@ -12,7 +12,7 @@
 
 import { BlockAssembler, createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { PET_CALL_IDENTITY, noTextReason } from './llm-call.ts';
-import { supportsReasoningOff } from './llm-reasoning.ts';
+import { resolveFastReasoningEffort } from './llm-reasoning.ts';
 import { defaultLog } from './log-file.ts';
 import { modelCandidates, modelLabel, type ModelRef } from './model-selection.ts';
 
@@ -111,10 +111,10 @@ async function generateWith(
   request: WhisperRequest,
 ): Promise<WhisperGenerateResult> {
   const deadline = AbortSignal.timeout(TIMEOUT_MS);
-  // 仅当模型声明支持 reasoning effort（含 "off"）时才传，否则省略：
-  // 无 reasoning 元数据的模型显式传 off 会被 dsh-llm 判为 UNSUPPORTED_REASONING_EFFORT，
+  // 仅当模型声明支持关闭/低档 reasoning effort（如 off / disabled / low）时才传，否则省略：
+  // 无 reasoning 元数据的模型显式传 effort 会被 dsh-llm 判为 UNSUPPORTED_REASONING_EFFORT，
   // 折叠成空流（表现为「模型未返回文本」）。
-  const supportsOff = await supportsReasoningOff(ctx, sel.provider, sel.model);
+  const fastEffort = await resolveFastReasoningEffort(ctx, sel.provider, sel.model);
   const options = {
     provider: sel.provider,
     model: sel.model,
@@ -132,8 +132,8 @@ async function generateWith(
     // 不显式限 maxTokens：推理模型会把思考计入预算，显式小上限只会截断正文报「模型未返回文本」；
     // 不传由 dsh-llm 按适配器 defaultMaxTokens（默认 32768）兜底，碎碎念短指令输出仍短。
     temperature: 1,
-    // 统一关闭深度思考：碎碎念不需要推理，只求随口一句（仅模型声明支持时传）
-    ...(supportsOff ? { reasoningEffort: ReasoningEffortId('off') } : {}),
+    // 统一关闭或压低深度思考：碎碎念不需要长推理，只求随口一句（仅模型声明支持时传）
+    ...(fastEffort !== undefined ? { reasoningEffort: ReasoningEffortId(fastEffort) } : {}),
     signal: deadline,
   };
 

@@ -112,3 +112,20 @@ it('bounds history to 50 visits and releases subscriptions and queued observatio
   f.navigation.move(-1)
   expect(f.current()).toBe('a')
 })
+
+it('ignores desktop pet internal sessions (dsh-pet-*) in navigation history', async () => {
+  const f = fixture()
+  f.sessions.list.set({
+    phase: 'ready',
+    byId: {
+      ...f.sessions.list.getSnapshot().byId,
+      'dsh-pet-abc': { id: 'dsh-pet-abc', retainedBy: { mainView: 1 } },
+    },
+  })
+  await settle()
+  expect(f.state()).toEqual({ canBack: false, canForward: false, error: false })
+  f.uiWorkspace.openSession('dsh-pet-abc'); await settle()
+  f.uiWorkspace.openSession('b'); await settle()
+  f.navigation.move(-1); await settle()
+  expect(f.current()).toBe('a')
+})
