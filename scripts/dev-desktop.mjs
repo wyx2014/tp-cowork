@@ -43,6 +43,7 @@ function pluginsReady(product, harness) {
       [`tpcowork-${name}/lib/host.js`, `tpcowork-${name}/lib/client.js`])]
   return artifacts.every(file => existsSync(join(product, 'plugins', file)))
     && existsSync(join(harness, 'apps/desktop/lib/tpcowork-browser/desktop.js'))
+    && existsSync(join(harness, 'apps/desktop/lib/tpcoworkhub/desktop.js'))
 }
 
 function missingPluginLinks(product, profile) {
@@ -138,7 +139,8 @@ export function desktopPlan({ product = productRoot, harness = harnessRoot, envi
       }
     }
     for (const name of builtPlugins) {
-      node(`构建 ${name} 插件`, `plugins/tpcowork-${name}/build.mjs`, name === 'browser' ? ['--install-native'] : [])
+      node(`构建 ${name} 插件`, `plugins/tpcowork-${name}/build.mjs`,
+        ['browser', 'toolbox'].includes(name) ? ['--install-native'] : [])
     }
   }
   const pet = join(product, 'plugins/dsh-pet')
