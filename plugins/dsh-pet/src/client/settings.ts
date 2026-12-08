@@ -142,21 +142,6 @@ export function makePetConfigSection(
       };
     }, []);
 
-    // 识别实现列表：与音色列表同构的一次性拉取，失败留空即可。
-    useEffect(() => {
-      let alive = true;
-      void fetch(ROUTE_PATH + '/voice/hear-providers')
-        .then((response) => (response.ok ? response.json() : null))
-        .then((body: { providers?: { id: string; name: string }[] } | null) => {
-          if (!alive || !body || !Array.isArray(body.providers)) return;
-          setSpeechProviders(body.providers);
-        })
-        .catch(() => undefined);
-      return () => {
-        alive = false;
-      };
-    }, []);
-
     // 系统通知总开关：与其余全局开关同构，切换只改本地状态、随「保存」整包写入。
     // 不做即时写入：PUT /config 会重启桌面 Helper，全部桌面宠物窗口重建（拖拽落点清空、宠物跳回角落）。
     // 引擎重读放在保存成功后（persist 里调 reloadNotifications），保存后即时生效、无需刷新。
@@ -188,8 +173,6 @@ export function makePetConfigSection(
     const [voiceOptions, setVoiceOptions] = useState<VoiceOption[]>([]);
     // 语音识别实现：请求没带 provider 时用它；空串表示「还没拿到成品值」，保存时该项不提交。
     const [speechProvider, setSpeechProvider] = useState('');
-    // 可选识别实现：来自宿主 /voice/hear-providers，拉不到就留空（下拉只显示当前值）。
-    const [speechProviders, setSpeechProviders] = useState<{ id: string; name: string }[]>([]);
     // 天气城市覆盖（全局，只读 main）：空串是有效值 = 跟随 IP 自动定位，所以初值就是空串。
     const [environmentCity, setEnvironmentCity] = useState('');
     // 物理参数（全局）：只改本地状态，随「保存」整包写入；初值仅占位，成品加载成功后才允许编辑与保存。
@@ -438,9 +421,6 @@ export function makePetConfigSection(
           volume: voiceVolume,
           voices: voiceOptions,
           notifyEnabled: voiceNotifyEnabled,
-          speechProvider,
-          speechProviders,
-          onSpeechProviderChange: setSpeechProvider,
           onToggle: setVoiceEnabled,
           onVoiceChange: setVoiceName,
           onVolumeChange: setVoiceVolume,

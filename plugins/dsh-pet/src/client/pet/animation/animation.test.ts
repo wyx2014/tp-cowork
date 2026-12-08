@@ -179,6 +179,37 @@ describe('createOwnAnimation —— 换源与回执', () => {
     assert.equal(h.anim.frontVideo(), h.videoB);
   });
 
+  test('已解码时保留旧画面，提交合成后才切换，并取消被覆盖的等待', () => {
+    const h = harness();
+    const callbacks = new Map<number, () => void>();
+    let frameId = 0;
+    Object.assign(h.videoB, {
+      requestVideoFrameCallback: (callback: () => void) => {
+        callbacks.set(++frameId, callback);
+        return frameId;
+      },
+      cancelVideoFrameCallback: (id: number) => callbacks.delete(id),
+    });
+    h.videoA.classList.add('is-front');
+
+    h.anim.switchTo('idle1', true, null);
+    h.loader.requests[0].handlers.onObjectUrl('blob:1');
+    h.videoB.fire('loadeddata');
+    assert.equal(h.videoA.classList.contains('is-front'), true);
+    assert.equal(h.videoB.classList.contains('is-front'), false);
+    assert.equal(callbacks.size, 1);
+
+    h.anim.switchTo('turn1', true, null);
+    assert.equal(callbacks.size, 0);
+    h.loader.requests[1].handlers.onObjectUrl('blob:2');
+    h.videoB.fire('loadeddata');
+    callbacks.get(frameId)?.();
+    assert.equal(h.videoA.classList.contains('is-front'), false);
+    assert.equal(h.videoB.classList.contains('is-front'), true);
+    assert.equal(h.anim.frontVideo(), h.videoB);
+    assert.equal(callbacks.size, 0);
+  });
+
   test('防重命中：上一次换源还挂着时重复请求，不重新取素材但如实回 playing', () => {
     const h = harness();
     h.anim.switchTo('idle1', true, 'pb-1');

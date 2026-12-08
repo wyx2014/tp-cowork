@@ -11,6 +11,7 @@ import { decideEndedCue, type EndedCue, type FreezeCue } from './cues.ts';
 import type { ReportableStatus } from '../../../shared/playback.ts';
 import type { Animations } from '../../../shared/types.ts';
 import type { WorkStatusSnapshot } from '../../../shared/work-status.ts';
+import { waitForVideoFrame } from '../../../shared/video-frame.ts';
 import { createAssetLoader, type AssetLoader } from './asset-loader.ts';
 import { animationAssetUrl } from './assets.ts';
 import { thumbExt } from './media.ts';
@@ -100,6 +101,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
   let front = 0;
   /** 挂起的换源；`null` = 没有换源在等首帧。 */
   let pending: PendingSwap | null = null;
+  let cancelPendingSwap: (() => void) | null = null;
   /** 换源世代号，只增不减。 */
   let gen = 0;
   /** 待消费的点播地址，一次性取走。 */
@@ -146,17 +148,59 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
       console.log('[dsh-pet] ' + stamp(cfg.id) + ' switch ' + next + ' once=' + nextOnce);
     }
     const swapGen = (gen += 1);
+    cancelPendingSwap?.();
     pending = { anim: next, once: nextOnce, gen: swapGen };
     const targetIndex = front === 0 ? 1 : 0;
     const el = elementOf(targetIndex);
     if (el === null) return;
+    el.classList.add('is-loading');
     el.loop = !nextOnce;
     el.muted = true;
     el.autoplay = true;
     el.playsInline = true;
     el.onended = nextOnce ? (event: Event) => deps.onEnded(handleEnded(event)) : null;
-    // 元素级解码失败只补一条回执，不改播放控制；换源时与 onended 一起清掉。
-    el.onerror = cuePlaybackId === null ? null : () => reportOnce(cuePlaybackId, 'failed', REASON_DECODE);
+    let cancelFrame: (() => void) | undefined;
+    const cleanup = (): void => {
+      el.removeEventListener('loadeddata', onReady);
+      cancelFrame?.();
+      el.onerror = null;
+      cancelPendingSwap = null;
+    };
+    const reveal = (): void => {
+      if (!mounted || pending?.gen !== swapGen) return;
+      cleanup();
+      const outgoing = elementOf(front);
+      el.classList.remove('is-loading');
+      el.classList.add('is-front');
+      if (outgoing !== null && outgoing !== el) {
+        outgoing.classList.remove('is-front');
+        // 降级为背景的视频若继续播完，残留的 onended 会掐断当前前台动画：清 handler 并停播。
+        outgoing.onended = null;
+        outgoing.onerror = null;
+        outgoing.pause();
+        // 被换下的点播若没播完，如实回 cancelled（补的是点击、拖拽这类非点播打断）。
+        if (playing !== null && playing !== cuePlaybackId) reportOnce(playing, 'cancelled', REASON_SUPERSEDED);
+      }
+      front = front === 0 ? 1 : 0;
+      pending = null;
+      playing = cuePlaybackId;
+      el.onerror = cuePlaybackId === null ? null : () => reportOnce(cuePlaybackId, 'failed', REASON_DECODE);
+      el.style.transform = deps.facing() === 'right' ? 'scaleX(-1)' : '';
+      el.play()
+        .then(() => {
+          // 只有 play() 兑现才代表确实开始出画，loadeddata 只代表可解码。
+          if (cuePlaybackId !== null) deps.report(cuePlaybackId, 'playing');
+        })
+        .catch(() => {
+          if (cuePlaybackId !== null) reportOnce(cuePlaybackId, 'failed', REASON_PLAY_REJECTED);
+        });
+      deps.onFrontReady(el);
+    };
+    const onReady = (): void => {
+      el.removeEventListener('loadeddata', onReady);
+      if (pending?.gen === swapGen) cancelFrame = waitForVideoFrame(el, reveal);
+    };
+    cancelPendingSwap = cleanup;
     // fetch + blob 一次拿全文件，绕开 video 流式加载在 DSH WebServer 上偶发的 stalled。
     const assetUrl = animationAssetUrl({
       cueUrl: url,
@@ -179,12 +223,20 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
         const previous = blobUrl[slot];
         if (previous !== null) loader.release(previous);
         blobUrl[slot] = objectUrl;
+        el.onerror = () => {
+          if (pending?.gen !== swapGen) return;
+          cleanup();
+          pending = null;
+          if (cuePlaybackId !== null) reportOnce(cuePlaybackId, 'failed', REASON_DECODE);
+        };
+        el.addEventListener('loadeddata', onReady);
         el.src = objectUrl;
         el.load();
       },
       onError: (error) => {
         if (!mounted) return; // 卸载后的 abort：静默。
         if (pending?.gen !== swapGen) return; // 已被更新的切换覆盖。
+        cleanup();
         pending = null; // 释放挂起的换源，避免后续点击困在防重循环里。
         if (cuePlaybackId !== null) reportOnce(cuePlaybackId, 'failed', REASON_ASSET_LOAD);
         console.warn(
@@ -198,35 +250,6 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
         );
       },
     });
-    const onReady = (): void => {
-      el.removeEventListener('loadeddata', onReady);
-      if (pending?.gen !== swapGen) return;
-      const outgoing = elementOf(front);
-      el.classList.add('is-front');
-      if (outgoing !== null && outgoing !== el) {
-        outgoing.classList.remove('is-front');
-        // 降级为背景的视频若继续播完，残留的 onended 会掐断当前前台动画：清 handler 并停播。
-        outgoing.onended = null;
-        outgoing.onerror = null;
-        outgoing.pause();
-        // 被换下的点播若没播完，如实回 cancelled（补的是点击、拖拽这类非点播打断）。
-        if (playing !== null && playing !== cuePlaybackId) reportOnce(playing, 'cancelled', REASON_SUPERSEDED);
-      }
-      front = front === 0 ? 1 : 0;
-      pending = null;
-      playing = cuePlaybackId;
-      el.style.transform = deps.facing() === 'right' ? 'scaleX(-1)' : '';
-      el.play()
-        .then(() => {
-          // 只有 play() 兑现才代表确实开始出画，loadeddata 只代表可解码。
-          if (cuePlaybackId !== null) deps.report(cuePlaybackId, 'playing');
-        })
-        .catch(() => {
-          if (cuePlaybackId !== null) reportOnce(cuePlaybackId, 'failed', REASON_PLAY_REJECTED);
-        });
-      deps.onFrontReady(el);
-    };
-    el.addEventListener('loadeddata', onReady);
   };
 
   const handleEnded = (event?: Event): EndedCue => {
@@ -286,6 +309,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     playingPlayback: () => playing,
     dispose: () => {
       mounted = false;
+      cancelPendingSwap?.();
       loader.abortAll();
       if (blobUrl.a !== null) loader.release(blobUrl.a);
       if (blobUrl.b !== null) loader.release(blobUrl.b);

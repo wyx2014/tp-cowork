@@ -9,7 +9,7 @@
  * @module dsh-pet/src/client/settings/shortcuts-card
  */
 import type { FunctionComponent } from 'react';
-import { HEAR_HOTKEY_HINT } from '../../shared/chat/hear-hold.ts';
+import { PHONE_HOTKEY_HINT } from '../../shared/office-phone.ts';
 import { CAPTURE_HOTKEY_HINT, CHAT_HOTKEY_HINT } from '../../shared/chat/hotkey.ts';
 import { DISPLAY_HOTKEY_HINTS } from '../../shared/display-hotkey.ts';
 import { SLEEP_HOTKEY_HINT } from '../../shared/sleep-hotkey.ts';
@@ -29,8 +29,6 @@ const PASTE_KEYCAP = keycapOf({ code: 'KeyV', modifiers: ['primary'] });
 interface GlobalKeycaps {
   /** 开关浮动对话。 */
   readonly open: string;
-  /** 开关录音。 */
-  readonly hear: string;
   /** 截图。 */
   readonly capture: string;
   /** 打开右侧栏对话面板。 */
@@ -41,7 +39,6 @@ interface GlobalKeycaps {
 function readKeycaps(ctx: ShortcutHost): GlobalKeycaps {
   return {
     open: petShortcutKeycap(ctx, 'chat'),
-    hear: petShortcutKeycap(ctx, 'hear'),
     capture: petShortcutKeycap(ctx, 'capture'),
     sidebar: petChatShortcutKeycap(ctx),
   };
@@ -86,7 +83,7 @@ export function makeShortcutsCard(rt: SettingsRuntime, ctx: ShortcutHost): Funct
           className: 'dsh-pet-cfg__grid2',
           children: [
             row('shortcutRowChat', CHAT_HOTKEY_HINT),
-            row('shortcutRowHold', HEAR_HOTKEY_HINT),
+            row('shortcutRowPhone', PHONE_HOTKEY_HINT),
             row('shortcutRowCapture', CAPTURE_HOTKEY_HINT),
             row('shortcutRowPaste', PASTE_KEYCAP),
             row('shortcutRowSleep', SLEEP_HOTKEY_HINT),
@@ -100,7 +97,6 @@ export function makeShortcutsCard(rt: SettingsRuntime, ctx: ShortcutHost): Funct
           className: 'dsh-pet-cfg__grid2',
           children: [
             row('shortcutRowChat', keycaps.open),
-            row('shortcutRowHear', keycaps.hear),
             row('shortcutRowCapture', keycaps.capture),
             row('shortcutRowSidebar', keycaps.sidebar),
           ],

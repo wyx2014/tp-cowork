@@ -15,7 +15,7 @@ export type * from './contracts/index.ts'
 declare module '@deepseek-ai/cordis' {
   interface Context {
     toolbox: ToolboxApi
-    toolboxSkills: SkillsApi & Pick<ToolboxSkills, 'retireBundled'>
+    toolboxSkills: SkillsApi & Pick<ToolboxSkills, 'retireBundled' | 'petPhone'>
     toolboxMcp: McpApi
     toolboxTeams: TeamsApi
     toolboxInstaller: InstallerApi

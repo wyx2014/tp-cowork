@@ -1,7 +1,7 @@
 /**
- * 三条浮动对话命令的契约：命令 id、键位，以及触发后是否真的落到登记的那只宠物上。
+ * 两条浮动对话命令的契约：命令 id、键位，以及触发后是否真的落到登记的那只宠物上。
  *
- * 键位值得钉：T 被浏览器占着，这里用的是 L（对话）、M（录音）、S（截图）；改错一个字母用户就按不出来，
+ * 键位值得钉：T 被浏览器占着，这里用的是 L（对话）和 S（截图）；改错一个字母用户就按不出来，
  * 而「按不出来」在现场只会被当成快捷键没做出来。
  * 开关语义同样值得钉：同一个键第二次按必须是关，不是「把焦点塞回输入框」。
  *
@@ -16,7 +16,6 @@ import { registerPetChatHandle } from './registry.ts';
 import {
   PET_CAPTURE_COMMAND_ID,
   PET_FLOAT_COMMAND_ID,
-  PET_HEAR_COMMAND_ID,
   petShortcutKeycap,
   registerPetCardShortcuts,
 } from './shortcut.ts';
@@ -49,10 +48,9 @@ function makeHost(rows: Row[] = []): { host: ShortcutHost; commands: Map<string,
   return { host, commands };
 }
 
-/** 造一个只记调用的句柄；`hearing` 可中途改，模拟正在录音。 */
-function makeHandle(calls: string[], hearing = false) {
+/** 造一个只记调用的句柄。 */
+function makeHandle(calls: string[]) {
   const handle = {
-    hearing,
     opened: false,
     open: () => {
       handle.opened = true;
@@ -63,9 +61,6 @@ function makeHandle(calls: string[], hearing = false) {
       calls.push('close');
     },
     isOpen: () => handle.opened,
-    startHear: () => calls.push('start'),
-    stopHear: () => calls.push('stop'),
-    isHearing: () => handle.hearing,
     screenshot: () => calls.push('screenshot'),
   };
   return handle;
@@ -85,20 +80,13 @@ afterEach(() => {
 /** 默认组合，与源码里的绑定同源；测试只用于断言兜底文案。 */
 const FLOAT_DEFAULT_KEYCAP = keycapOf({ code: 'KeyL', modifiers: ['primary', 'shift'] });
 
-describe('registerPetCardShortcuts —— 浮动对话的三条命令', () => {
-  test('注册三条命令，键位分别是 Ctrl+Shift+L / M / S', () => {
+describe('registerPetCardShortcuts —— 浮动对话的两条命令', () => {
+  test('注册两条命令，键位分别是 Ctrl+Shift+L / S', () => {
     const { host, commands } = makeHost();
     registerPetCardShortcuts(host, (key) => key);
-    assert.deepEqual(
-      [...commands.keys()].sort(),
-      [PET_FLOAT_COMMAND_ID, PET_HEAR_COMMAND_ID, PET_CAPTURE_COMMAND_ID].sort(),
-    );
+    assert.deepEqual([...commands.keys()].sort(), [PET_FLOAT_COMMAND_ID, PET_CAPTURE_COMMAND_ID].sort());
     assert.deepEqual(commands.get(PET_FLOAT_COMMAND_ID)?.defaults['web:windows'], {
       code: 'KeyL',
-      modifiers: ['primary', 'shift'],
-    });
-    assert.deepEqual(commands.get(PET_HEAR_COMMAND_ID)?.defaults['desktop:windows'], {
-      code: 'KeyM',
       modifiers: ['primary', 'shift'],
     });
     assert.deepEqual(commands.get(PET_CAPTURE_COMMAND_ID)?.defaults['web:windows'], {
@@ -111,7 +99,6 @@ describe('registerPetCardShortcuts —— 浮动对话的三条命令', () => {
     const { host, commands } = makeHost();
     registerPetCardShortcuts(host, (key) => 'T:' + key);
     assert.equal(commands.get(PET_FLOAT_COMMAND_ID)?.label(), 'T:shortcut.chat');
-    assert.equal(commands.get(PET_HEAR_COMMAND_ID)?.label(), 'T:shortcut.hear');
     assert.equal(commands.get(PET_CAPTURE_COMMAND_ID)?.label(), 'T:shortcut.capture');
   });
 
@@ -139,22 +126,6 @@ describe('registerPetCardShortcuts —— 浮动对话的三条命令', () => {
     assert.deepEqual(calls, ['open', 'close']);
   });
 
-  test('按「语音输入」→ 没在录就开录，在录就收尾', () => {
-    const calls: string[] = [];
-    const handle = makeHandle(calls);
-    disposers.push(registerPetChatHandle('main', handle));
-    petBridge.template = asPet('main');
-    const { host, commands } = makeHost();
-    registerPetCardShortcuts(host, (key) => key);
-    const run = (): void => {
-      commands.get(PET_HEAR_COMMAND_ID)?.resolve().run?.();
-    };
-    run();
-    handle.hearing = true;
-    run();
-    assert.deepEqual(calls, ['start', 'stop']);
-  });
-
   test('按「截图」→ 落到登记的那只宠物上', () => {
     const { host, commands } = makeHost();
     const calls: string[] = [];
@@ -169,7 +140,6 @@ describe('registerPetCardShortcuts —— 浮动对话的三条命令', () => {
     const { host, commands } = makeHost();
     registerPetCardShortcuts(host, (key) => key);
     assert.doesNotThrow(() => commands.get(PET_FLOAT_COMMAND_ID)?.resolve().run?.());
-    assert.doesNotThrow(() => commands.get(PET_HEAR_COMMAND_ID)?.resolve().run?.());
     assert.doesNotThrow(() => commands.get(PET_CAPTURE_COMMAND_ID)?.resolve().run?.());
   });
 });

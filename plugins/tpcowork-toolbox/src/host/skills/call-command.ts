@@ -12,6 +12,14 @@ const help = '可以输入 /call 姓名、/call 邮箱、/call 号码或 /call �
 const numberPattern = /^[+\d\s()（）-]{3,24}$/u
 const emailPattern = /^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/iu
 
+export function officeCallContact(target: string): { number?: string; name?: string } | undefined {
+  if (numberPattern.test(target)) {
+    const number = target.replace(/[\s()（）-]/gu, '')
+    if (/^\+?\d{3,20}$/u.test(number)) return { number }
+  }
+  if (emailPattern.test(target) || /^(?:[\p{Script=Han}·]{2,12}|[a-z][a-z .'-]{1,39})$/iu.test(target)) return { name: target }
+}
+
 /** Match a complete instruction, using the old desktop's Chinese command forms. */
 function callIntent(text: string, bareTarget = false) {
   const input = text.trim().replace(/[。！!\s]+$/u, '')
@@ -23,12 +31,8 @@ function callIntent(text: string, bareTarget = false) {
     ?? /^给\s*(.+?)\s*打(?:个)?电话$/u.exec(raw)
   const target = (match?.[1] ?? (bareTarget ? raw : '')).trim().replace(/(?:的)?(?:分机|电话|号码)$/u, '').trim()
   if (!target || /怎么|如何|为什么|为何|不生效|失败|问题|查询|设置|配置|帮助|说明|测试|要不要|能不能|可以吗|还是|或者|模拟/u.test(target)) return undefined
-  if (numberPattern.test(target)) {
-    const number = target.replace(/[\s()（）-]/gu, '')
-    if (/^\+?\d{3,20}$/u.test(number)) return { action: 'dial', number }
-  }
-  if (emailPattern.test(target) || /^(?:[\p{Script=Han}·]{2,12}|[a-z][a-z .'-]{1,39})$/iu.test(target)) return { action: 'dial', name: target }
-  return undefined
+  const contact = officeCallContact(target)
+  if (contact) return { action: 'dial', ...contact }
 }
 
 /** Handle explicit /call and direct office-phone chat instructions locally without calling a model. */

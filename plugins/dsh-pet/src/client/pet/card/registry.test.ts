@@ -10,18 +10,11 @@ import { afterEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { petBridge } from '../../settings/bridge.ts';
-import {
-  pickPetChatHandle,
-  registerPetChatHandle,
-  togglePetChat,
-  togglePetChatHear,
-  type PetChatHandle,
-} from './registry.ts';
+import { pickPetChatHandle, registerPetChatHandle, togglePetChat, type PetChatHandle } from './registry.ts';
 
-/** 造一个只记调用顺序的句柄；`hearing` / `opened` 可中途改，模拟录音中与弹窗开着。 */
-function makeHandle(calls: string[]): PetChatHandle & { hearing: boolean; opened: boolean } {
+/** 造一个只记调用顺序的句柄。 */
+function makeHandle(calls: string[]): PetChatHandle & { opened: boolean } {
   const handle = {
-    hearing: false,
     opened: false,
     open: () => {
       handle.opened = true;
@@ -32,9 +25,6 @@ function makeHandle(calls: string[]): PetChatHandle & { hearing: boolean; opened
       calls.push('close');
     },
     isOpen: () => handle.opened,
-    startHear: () => calls.push('start'),
-    stopHear: () => calls.push('stop'),
-    isHearing: () => handle.hearing,
     screenshot: () => calls.push('screenshot'),
   };
   return handle;
@@ -91,28 +81,6 @@ describe('pickPetChatHandle —— 快捷键作用于哪只宠物', () => {
     assert.equal(pickPetChatHandle(), second, '主条目已注销，应退到还在的那只');
     offFirst(); // 幂等：重复注销不该把后来的登记一起摘掉
     assert.equal(pickPetChatHandle(), second);
-  });
-});
-
-describe('togglePetChatHear —— 开关录音', () => {
-  test('没在录 → 开始', () => {
-    const calls: string[] = [];
-    const handle = makeHandle(calls);
-    handle.hearing = false;
-    togglePetChatHear(handle);
-    assert.deepEqual(calls, ['start']);
-  });
-
-  test('正在录 → 收尾', () => {
-    const calls: string[] = [];
-    const handle = makeHandle(calls);
-    handle.hearing = true;
-    togglePetChatHear(handle);
-    assert.deepEqual(calls, ['stop']);
-  });
-
-  test('没有目标宠物 → 什么都不做，也不抛', () => {
-    assert.doesNotThrow(() => togglePetChatHear(undefined));
   });
 });
 

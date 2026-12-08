@@ -30,14 +30,16 @@ Object.assign(PetSprite.prototype, {
       return;
     }
     const gen = ++this.gen;
+    this.cancelPendingSwap?.();
     this.pending = { anim: next, once: nextOnce, gen };
     const target = this.front === 0 ? this.videoB : this.videoA;
     const el = target;
     if (!el) return;
+    el.classList.add('is-loading');
     // 素材地址两条路：url 形态直接用第三方给的完整地址（宿主已把 scheme 卡在 http/https，
     // 不经 bridge、也不拼 BASE）；name 形态按「素材根 + 名字」拼。
     const assetVersion = this.assetRoot === 'main' ? '?assets=' + S.BUILTIN_WEBM_ASSET_VERSION : '';
-    el.src = url || this.assetBase + encodeURIComponent(next) + (S.ANIMATION_EXT || '.webm') + assetVersion;
+    const assetUrl = url || this.assetBase + encodeURIComponent(next) + (S.ANIMATION_EXT || '.webm') + assetVersion;
     el.loop = !nextOnce;
     el.muted = true;
     el.autoplay = true;
@@ -47,6 +49,7 @@ Object.assign(PetSprite.prototype, {
     // 相同目标会被防重分支吞掉、不同目标靠 gen 覆盖，表现就是「点了没反应」。
     const loadGuard = (why) => {
       if (!this.pending || this.pending.gen !== gen) return;
+      cleanup();
       this.pending = null;
       console.warn('[dsh-pet] 素材加载失败 pet=' + this.pet.id + ' anim=' + next + '：' + why + '（已释放本次切换）');
       // 播放回执：这一段没能播起来 → 如实回 failed（而不是让调用方干等到 timeout）
@@ -56,17 +59,19 @@ Object.assign(PetSprite.prototype, {
       }
     };
     const loadTimer = window.setTimeout(() => loadGuard('10s 超时'), 10000);
-    el.onerror = () => {
+    let cancelFrame;
+    const cleanup = () => {
       window.clearTimeout(loadTimer);
-      loadGuard('video error');
-    };
-    el.load();
-    const onReady = () => {
       el.removeEventListener('loadeddata', onReady);
-      window.clearTimeout(loadTimer);
+      cancelFrame?.();
       el.onerror = null;
-      if (this.pending && this.pending.gen !== gen) return;
+      this.cancelPendingSwap = null;
+    };
+    const reveal = () => {
+      if (this.pending?.gen !== gen) return;
+      cleanup();
       const old = this.front === 0 ? this.videoA : this.videoB;
+      el.classList.remove('is-loading');
       el.classList.add('is-front');
       if (old && old !== el) {
         old.classList.remove('is-front');
@@ -100,7 +105,15 @@ Object.assign(PetSprite.prototype, {
       }
       if (this.pendingMove) this.startMoveDrive(el);
     };
+    const onReady = () => {
+      el.removeEventListener('loadeddata', onReady);
+      if (this.pending?.gen === gen) cancelFrame = S.waitForVideoFrame(el, reveal);
+    };
+    this.cancelPendingSwap = cleanup;
+    el.onerror = () => loadGuard('video error');
     el.addEventListener('loadeddata', onReady);
+    el.src = assetUrl;
+    el.load();
     if (el.readyState >= 2) onReady();
   },
 

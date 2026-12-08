@@ -29,8 +29,6 @@ export interface MenuActionDeps {
   stopThrow: () => void;
   /** 提交一次自播切换（once 语义）。 */
   playOnce: (anim: string, playbackId: string | null) => void;
-  /** 清掉会话位置，回到配置角落。 */
-  resetPosition: () => void;
   /** 打开对话弹窗。 */
   openChat: () => void;
   /** 打开待办面板。 */
@@ -159,13 +157,6 @@ export function createMenuActions(deps: MenuActionDeps): MenuActions {
       if (!display) return;
       console.info('[dsh-pet] 菜单切换显示位置 pet=' + petId + ' display=' + display);
       void switchDisplay(deps, display);
-      return;
-    }
-    if (leaf.action === 'home') {
-      // 回到初始位置：停漫游与抛掷，清掉会话位置，回配置角落。
-      deps.stopThrow();
-      deps.stopMove();
-      deps.resetPosition();
       return;
     }
     if (!leaf.anim) return;

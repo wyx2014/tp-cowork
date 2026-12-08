@@ -211,7 +211,6 @@ export function createCardRuntime(rt: PetRuntime) {
         actions.setCuePlayback(playbackId);
       },
       report: reportPlayback,
-      resetPosition: () => actions.setCustomPos(null),
       // 睡觉：菜单在点击那一刻就要能拒绝（对话弹窗、待办面板、动作点播都是纯前端行为，宿主拦不到）
       say: (text) => liveRef.current.flow?.speak(text, undefined, undefined, undefined, false),
       locked: () => ownAnim.isFrozen(),

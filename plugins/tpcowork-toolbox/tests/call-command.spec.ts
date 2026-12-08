@@ -52,6 +52,32 @@ async function fixture(replies: ReturnType<typeof textResponse>[] = []) {
 }
 
 describe('Office phone desktop commands', () => {
+  it('tracks desktop pet dialing and hangup without sending duplicate phone requests', async () => {
+    const { ctx, phone } = await fixture()
+    ctx.provide('toolboxTpcoworkHub', {
+      account: async () => ({ configured: true, writable: true, state: 'signed_in', user: { id: 'pet-user', username: 'tester' } }),
+    } as never)
+    const call = ctx.toolboxSkills.petPhone
+    const signal = new AbortController().signal
+    const started = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<{ status: number; body: string }>()
+    phone.mockImplementationOnce(() => { started.resolve(); return reply.promise })
+
+    const dial = call({ action: 'dial', target: '张三' }, signal)
+    await started.promise
+    await expect(call({ action: 'status' }, signal)).resolves.toMatchObject({ status: 'dialing' })
+    await expect(call({ action: 'dial', target: '4567' }, signal)).resolves.toMatchObject({ ok: false, status: 'dialing' })
+    reply.resolve({ status: 200, body: 'OK' })
+    await expect(dial).resolves.toMatchObject({ ok: true, status: 'dialed' })
+    await expect(call({ action: 'status' }, signal)).resolves.toMatchObject({ status: 'dialed' })
+
+    phone.mockResolvedValueOnce({ status: 503, body: 'Failed' })
+    await expect(call({ action: 'hangup' }, signal)).resolves.toMatchObject({ ok: false, status: 'dialed' })
+    await expect(call({ action: 'hangup' }, signal)).resolves.toMatchObject({ ok: true, status: 'idle' })
+    expect(phone.mock.calls.map(([url]) => url.searchParams.get('number') ?? url.searchParams.get('key')))
+      .toEqual(['3737', 'CALLEND', 'CALLEND'])
+  })
+
   it('dials Yealink by local directory, $call name, or number and records normal user and assistant messages with no model request', async () => {
     const { ctx, agent, adapter, phone, send, userTexts, assistantTexts, commandResults } = await fixture()
     send('请帮我给张三打电话！')

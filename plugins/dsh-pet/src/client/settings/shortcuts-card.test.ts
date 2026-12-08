@@ -10,7 +10,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { jsx } from 'react/jsx-runtime';
 
-import { HEAR_HOTKEY_HINT } from '../../shared/chat/hear-hold.ts';
+import { PHONE_HOTKEY_HINT } from '../../shared/office-phone.ts';
 import { CAPTURE_HOTKEY_HINT, CHAT_HOTKEY_HINT } from '../../shared/chat/hotkey.ts';
 import { SLEEP_HOTKEY_HINT } from '../../shared/sleep-hotkey.ts';
 import { keycapOf, type ShortcutHost } from '../app-shortcut.ts';
@@ -47,14 +47,12 @@ function makeCtx(rows: Row[]): ShortcutHost {
 const REBOUND: Row[] = [
   { id: 'pet-chat.open', keys: ['Ctrl', '+', 'Alt', '+', 'J'] },
   { id: 'pet-chat.float', keys: ['Ctrl', '+', 'Alt', '+', 'K'] },
-  { id: 'pet-chat.hear', keys: ['Ctrl', '+', 'Alt', '+', 'H'] },
   { id: 'pet-chat.capture', keys: ['Ctrl', '+', 'Alt', '+', 'Y'] },
 ];
 
 /** 默认组合：目录里没有这一行时的兜底文案。 */
 const CHAT_DEFAULT = keycapOf({ code: 'KeyP', modifiers: ['primary', 'shift'] });
 const FLOAT_DEFAULT = keycapOf({ code: 'KeyL', modifiers: ['primary', 'shift'] });
-const HEAR_DEFAULT = keycapOf({ code: 'KeyM', modifiers: ['primary', 'shift'] });
 const CAPTURE_DEFAULT = keycapOf({ code: 'KeyS', modifiers: ['primary', 'shift'] });
 
 /** 摊平节点树，把所有文本片段收成数组。 */
@@ -93,7 +91,6 @@ describe('ShortcutsCard —— 快捷键卡', () => {
   test('全局那组跟着目录走：改绑后显示改绑后的键', () => {
     const text = texts(render(REBOUND)).join('\n');
     assert.ok(text.includes('Ctrl+Alt+K'), '打开对话用改绑后的键');
-    assert.ok(text.includes('Ctrl+Alt+H'), '语音输入用改绑后的键');
     assert.ok(text.includes('Ctrl+Alt+Y'), '截图用改绑后的键');
     assert.ok(text.includes('Ctrl+Alt+J'), '侧栏对话用改绑后的键');
   });
@@ -101,7 +98,6 @@ describe('ShortcutsCard —— 快捷键卡', () => {
   test('没改绑 → 全局那组显示默认组合', () => {
     const text = texts(render()).join('\n');
     assert.ok(text.includes(FLOAT_DEFAULT), '打开对话');
-    assert.ok(text.includes(HEAR_DEFAULT), '语音输入');
     assert.ok(text.includes(CAPTURE_DEFAULT), '截图');
     assert.ok(text.includes(CHAT_DEFAULT), '侧栏对话');
   });
@@ -109,7 +105,7 @@ describe('ShortcutsCard —— 快捷键卡', () => {
   test('悬停那组读共享常量，且不受改绑影响', () => {
     const text = texts(render(REBOUND)).join('\n');
     assert.ok(text.includes(CHAT_HOTKEY_HINT), '打开对话');
-    assert.ok(text.includes(HEAR_HOTKEY_HINT), '按住说话');
+    assert.ok(text.includes(PHONE_HOTKEY_HINT), '打电话');
     assert.ok(text.includes(CAPTURE_HOTKEY_HINT), '截图');
     assert.ok(text.includes(SLEEP_HOTKEY_HINT), '睡觉');
   });
@@ -122,8 +118,7 @@ describe('ShortcutsCard —— 快捷键卡', () => {
       'shortcutGroupGlobal',
       'shortcutGroupGlobalHint',
       'shortcutRowChat',
-      'shortcutRowHold',
-      'shortcutRowHear',
+      'shortcutRowPhone',
       'shortcutRowCapture',
       'shortcutRowPaste',
       'shortcutRowSleep',
@@ -132,6 +127,7 @@ describe('ShortcutsCard —— 快捷键卡', () => {
     ]) {
       assert.ok(text.includes(key), key + ' 应该出现');
     }
+    assert.ok(!text.includes('shortcutRowHold') && !text.includes('shortcutRowHear'));
     assert.ok(!text.includes('shortcutRowTodo'), '待办事项快捷键不应再出现');
   });
 

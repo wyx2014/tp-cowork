@@ -27,6 +27,7 @@ import { imageExtractCredentialRef, initializeImageExtractCredential, loadImageE
 import { userSkillsDirectory } from './user-directory.ts'
 import { getCallSetup, saveCallSetup } from './call-settings.ts'
 import { applyCallCommands } from './call-command.ts'
+import { createPetPhone } from './pet-phone.ts'
 import type { CallSetupRequest, SaveCallSetup } from '../../contracts/call.ts'
 import { emitDiagnosticLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 
@@ -61,12 +62,14 @@ export function requireInstaller(ctx: Context): SkillInstaller {
   return service
 }
 export class ToolboxSkills extends TypertRemoteService implements SkillsApi {
+  readonly petPhone: ReturnType<typeof createPetPhone>
   private revision = 1
   private readonly digests = new Map<string, { digest: string; revision: number }>()
   private readonly entries = new Map<string, SkillCandidate>()
   private readonly pythonChecks = new PythonModuleChecks()
   constructor(ctx: Context, readonly config: Config, readonly installer: SkillInstaller, private readonly invalidateProvider: () => void) {
     super(ctx, 'toolboxSkills')
+    this.petPhone = createPetPhone(ctx, config)
     ctx.on('agent/disposed', ({ agent }) => { this.digests.delete(agent.id) })
   }
   diagnosticSnapshot(): Record<string, unknown> {

@@ -101,6 +101,8 @@ class PetSprite {
   }
 
   dispose() {
+    this.cancelPendingSwap?.();
+    this.officePhone.close();
     this.ac.abort();
     this.inputRegionMutation.disconnect();
     this.inputRegionResize.disconnect();

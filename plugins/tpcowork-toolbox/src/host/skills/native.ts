@@ -81,9 +81,9 @@ export const phoneTransport = {
 }
 type CallArgs = { action: string; number?: string | undefined; name?: string | undefined }
 
-export async function sendCall(ctx: Context, args: CallArgs, signal: AbortSignal, config: NativeOptions): Promise<string> {
+export async function sendCall(ctx: Context, args: CallArgs, signal: AbortSignal, config: NativeOptions, activeCall?: Awaited<ReturnType<typeof activeCallSettings>>): Promise<string> {
   if (!['dial', 'hangup'].includes(args.action)) throw new Error('电话操作只能是拨号或挂断。')
-  const active = await activeCallSettings(ctx, config)
+  const active = activeCall ?? await activeCallSettings(ctx, config)
   if (active.type === 'cisco') {
     if (args.action === 'hangup') throw new Error('Cisco 办公电话暂不支持挂断，请在话机上挂断。')
     const endpoints = ciscoEndpoints(config)

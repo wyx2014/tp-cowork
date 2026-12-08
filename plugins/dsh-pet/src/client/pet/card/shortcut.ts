@@ -1,9 +1,8 @@
 /**
- * 浮动对话的三条应用级快捷键：开关弹窗、开关录音、截图。
+ * 浮动对话的两条应用级快捷键：开关弹窗、截图。
  *
  * 都作用于「主配置第一只」宠物（见 card/registry），不看鼠标在哪——这正是「全局」的意思。
  * 弹窗那条是开关：同一个键再按一次必须关掉，不能只是把焦点塞回输入框。
- * 录音只能做成开关：DSH 快捷键只派发 keydown，没有抬手事件，做不了按住说话。
  * @module dsh-pet/src/client/pet/card/shortcut
  */
 import {
@@ -13,29 +12,24 @@ import {
   type ShortcutBinding,
   type ShortcutHost,
 } from '../../app-shortcut.ts';
-import { pickPetChatHandle, togglePetChat, togglePetChatHear } from './registry.ts';
+import { pickPetChatHandle, togglePetChat } from './registry.ts';
 
 /** 打开浮动对话弹窗的命令 id。 */
 export const PET_FLOAT_COMMAND_ID = 'pet-chat.float';
-/** 开关录音的命令 id。 */
-export const PET_HEAR_COMMAND_ID = 'pet-chat.hear';
 /** 截图并塞进对话的命令 id。 */
 export const PET_CAPTURE_COMMAND_ID = 'pet-chat.capture';
 
 /** 弹窗键位：主修饰键 + Shift + L。T 在浏览器里被「恢复标签页」占用，L 两端都空着。 */
 const FLOAT_BINDING = { code: 'KeyL', modifiers: ['primary', 'shift'] } as const;
-/** 录音键位：主修饰键 + Shift + M（M = mic）。V 在输入框里会被浏览器当成「粘贴为纯文本」，避开。 */
-const HEAR_BINDING = { code: 'KeyM', modifiers: ['primary', 'shift'] } as const;
 /** 截图键位：主修饰键 + Shift + S。Edge 与 Firefox 把它给了自己的截图，Chrome 空着。 */
 const CAPTURE_BINDING = { code: 'KeyS', modifiers: ['primary', 'shift'] } as const;
 
-/** 设置页要列出的三条命令。 */
-export type PetShortcutKey = 'chat' | 'hear' | 'capture';
+/** 设置页要列出的两条命令。 */
+export type PetShortcutKey = 'chat' | 'capture';
 
 /** 命令 id 与默认键位：注册与展示都从这里取，不写第二份。 */
 const COMMANDS: Readonly<Record<PetShortcutKey, { readonly id: string; readonly binding: ShortcutBinding }>> = {
   chat: { id: PET_FLOAT_COMMAND_ID, binding: FLOAT_BINDING },
-  hear: { id: PET_HEAR_COMMAND_ID, binding: HEAR_BINDING },
   capture: { id: PET_CAPTURE_COMMAND_ID, binding: CAPTURE_BINDING },
 };
 
@@ -52,7 +46,7 @@ export function petShortcutKeycap(ctx: ShortcutHost, key: PetShortcutKey): strin
 }
 
 /** 取标题的键；调用方传 `t` 的薄封装即可。 */
-export type ShortcutLabel = (key: 'shortcut.capture' | 'shortcut.chat' | 'shortcut.hear') => string;
+export type ShortcutLabel = (key: 'shortcut.capture' | 'shortcut.chat') => string;
 
 /**
  * 注册浮动对话的两条快捷键。
@@ -68,12 +62,6 @@ export function registerPetCardShortcuts(ctx: ShortcutHost, label: ShortcutLabel
     binding: COMMANDS.chat.binding,
     run: () => togglePetChat(pickPetChatHandle()),
   });
-  const hear = registerAppShortcut(ctx, {
-    id: COMMANDS.hear.id,
-    label: () => label('shortcut.hear'),
-    binding: COMMANDS.hear.binding,
-    run: () => togglePetChatHear(pickPetChatHandle()),
-  });
   const capture = registerAppShortcut(ctx, {
     id: COMMANDS.capture.id,
     label: () => label('shortcut.capture'),
@@ -83,7 +71,6 @@ export function registerPetCardShortcuts(ctx: ShortcutHost, label: ShortcutLabel
   return {
     dispose: () => {
       float.dispose();
-      hear.dispose();
       capture.dispose();
     },
   };

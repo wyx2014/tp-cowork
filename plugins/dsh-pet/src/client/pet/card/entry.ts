@@ -6,7 +6,6 @@
  */
 import {
   CHAT_HOTKEY_HINT,
-  createHearHold,
   isCaptureHotkey,
   mountChatDialog,
   type ChatDialogMount,
@@ -27,6 +26,7 @@ import {
   type MenuNode,
 } from '../../../shared/menu.ts';
 import { ROUTE_PATH } from '../../../shared/constants.ts';
+import { createOfficePhone, isPhoneHotkey, PHONE_HOTKEY_HINT } from '../../../shared/office-phone.ts';
 import { TOOLTIP_GAP_RATIO, tooltipPlacement } from '../../../shared/tooltip.ts';
 import type { MenuMoreItem } from '../../../shared/menu.ts';
 import type { CardLive } from './live.ts';
@@ -98,9 +98,11 @@ export function createCardEntry(rt: CardEntryRuntime) {
 
   return function useCardEntry(input: CardEntryInput): CardEntry {
     const { card, cfgRef, drag, live, menuItemsRef, motion, runMenuAction, showTodo, stage, tipRef } = input;
-    // 右键菜单与对话弹窗当前的句柄，卸载或重开前清理。对话弹窗还要按住说话遥控开录/收尾。
+    // 右键菜单与对话弹窗当前的句柄，卸载或重开前清理。
     const menuRef = useRef<{ close: () => void } | null>(null);
     const chatRef = useRef<ChatDialogMount | null>(null);
+    const phoneRef = useRef<ReturnType<typeof createOfficePhone> | null>(null);
+    const phone = (phoneRef.current ??= createOfficePhone(ROUTE_PATH + '/office-phone'));
 
     /** 把提示框摆到光标右下，放不下时翻边并夹回视口。
      *  直接写 DOM style：每次鼠标移动都走 React 状态会让整个 PetCard 重渲染。
@@ -119,9 +121,10 @@ export function createCardEntry(rt: CardEntryRuntime) {
       tipEl.style.top = p.y + 'px';
     };
 
-    // 卸载时关闭可能开着的右键菜单与对话弹窗。
-    useEffect(
-      () => () => {
+    useEffect(() => {
+      void phone.refresh();
+      return () => {
+        phone.close();
         if (menuRef.current) {
           menuRef.current.close();
           menuRef.current = null;
@@ -130,9 +133,8 @@ export function createCardEntry(rt: CardEntryRuntime) {
           chatRef.current.close();
           chatRef.current = null;
         }
-      },
-      [],
-    );
+      };
+    }, [phone]);
 
     /** 挂载对话弹窗：弹窗贴在身体命中区右上角，视频框右上角不等于宠物右上角；超出视口夹回。 */
     const mountChat = (seed: { image?: File; encoded?: EncodedImage }): void => {
@@ -174,15 +176,6 @@ export function createCardEntry(rt: CardEntryRuntime) {
     /** 打开待办面板：面板占气泡槽，重复点击是幂等的。 */
     const openTodo = (): void => showTodo();
 
-    /** 「按住说话」按下：弹窗没开就先开一个，再让它开录；已开着就直接在它上面开录。 */
-    const startChatHear = (): void => {
-      if (!chatRef.current) openChat();
-      chatRef.current?.startHear();
-    };
-    /** 「按住说话」松开：只收尾，不关弹窗——识别结果要落进输入框让人看一眼。 */
-    const stopChatHear = (): void => {
-      chatRef.current?.stopHear();
-    };
     /** 打开对话：已经开着就只把焦点交回输入框，重开会把打了一半的字丢掉。 */
     const openChatOrFocus = (): void => {
       const existing = chatRef.current;
@@ -230,6 +223,12 @@ export function createCardEntry(rt: CardEntryRuntime) {
     // stage 是 getter（首次渲染时节点还不存在），effect 里再取一次，并用 ref 避开依赖告警。
     const stageGetterRef = useRef(stage);
     stageGetterRef.current = stage;
+    const openPhone = (): void => {
+      const hit = stageGetterRef.current()?.querySelector('.dsh-pet-hit')?.getBoundingClientRect();
+      phone.open({ x: hit ? hit.right + 6 : window.innerWidth - 256, y: hit ? hit.top + 6 : 8 });
+    };
+    const openPhoneRef = useRef(openPhone);
+    openPhoneRef.current = openPhone;
     // 睡觉同样是切换语义：按下的那一刻现读状态，决定发 /sleep 还是 /wake（与菜单那一项同一件事）。
     const toggleSleepRef = useRef<() => void>(() => {});
     toggleSleepRef.current = () => {
@@ -241,18 +240,13 @@ export function createCardEntry(rt: CardEntryRuntime) {
     switchDisplayRef.current = (display) => {
       runMenuAction({ label: '显示位置', action: 'set-display', display });
     };
-    // 按住说话的按下/松开同样每次渲染都新建闭包；状态机只建一次，只能经 ref 取最新的那两个。
-    const startChatHearRef = useRef<() => void>(startChatHear);
-    startChatHearRef.current = startChatHear;
-    const stopChatHearRef = useRef<() => void>(stopChatHear);
-    stopChatHearRef.current = stopChatHear;
     const openChatOrFocusRef = useRef<() => void>(openChatOrFocus);
     openChatOrFocusRef.current = openChatOrFocus;
     const openChatWithImageRef = useRef<(file: File) => void>(openChatWithImage);
     openChatWithImageRef.current = openChatWithImage;
     const screenshotRef = useRef<() => void>(screenshot);
     screenshotRef.current = screenshot;
-    // 全局快捷键要能遥控这一只：登记开关窗、开关录音，卸载时摘掉。
+    // 全局快捷键要能遥控这一只：登记开关窗与截图，卸载时摘掉。
     // 句柄里全走 ref，卡片重渲染不会让登记表拿到过期闭包；cfgRef 本身也是稳定引用，列进依赖只为满足规则。
     useEffect(
       () =>
@@ -261,16 +255,10 @@ export function createCardEntry(rt: CardEntryRuntime) {
           // close 走弹窗自己的 onClose，句柄随之置空，isOpen 立刻转假。
           close: () => chatRef.current?.close(),
           isOpen: () => chatRef.current !== null,
-          startHear: () => startChatHearRef.current(),
-          stopHear: () => stopChatHearRef.current(),
-          isHearing: () => chatRef.current?.isHearing() ?? false,
           screenshot: () => screenshotRef.current(),
         }),
       [cfgRef],
     );
-    // 悬停键共用一次挂载：L 开对话、按住 M 说话、S 截图、Z 切换睡/醒、D 开关待办、1-4 切显示位置。
-    // 全部只在鼠标停在这只宠物上时生效；按住说话另有一条——焦点在宠物自己的弹窗里也算，
-    // 但在弹窗输入框里打字时不算（否则拼音里的 m 会被当成开录，见 createHearHold）。
     useEffect(() => {
       // 挂载时注册一次监听，但始终调用最新的闭包（它们读 ref，不能捕获旧值）。
       const offChat = bindOpenChat({
@@ -278,23 +266,14 @@ export function createCardEntry(rt: CardEntryRuntime) {
         isHovered: () => hoverRef.current,
         openChat: (image) => (image === undefined ? openChatRef.current() : openChatWithImageRef.current(image)),
       });
-      // 按住 M：按下开录、松手收尾。状态机自己管自动重复与松开，这里只管把事件送进去。
-      const hearHold = createHearHold({
-        isArmed: () => {
-          if (hoverRef.current) return true;
-          const chat = chatRef.current;
-          const active = document.activeElement;
-          return !!chat && !!active && chat.el.contains(active);
-        },
-        onPress: () => startChatHearRef.current(),
-        onRelease: () => stopChatHearRef.current(),
-      });
       const onKeyDown = (e: KeyboardEvent): void => {
-        if (hearHold.onKeyDown(e)) {
+        if (!hoverRef.current) return;
+        if (isPhoneHotkey(e)) {
           e.preventDefault();
+          menuRef.current?.close();
+          openPhoneRef.current();
           return;
         }
-        if (!hoverRef.current) return;
         const display = displayOfHotkey(e);
         if (display !== undefined) {
           e.preventDefault();
@@ -312,15 +291,12 @@ export function createCardEntry(rt: CardEntryRuntime) {
           return;
         }
       };
-      const onKeyUp = (e: KeyboardEvent): void => hearHold.onKeyUp(e);
       document.addEventListener('keydown', onKeyDown, true);
-      document.addEventListener('keyup', onKeyUp, true);
       return () => {
         offChat();
         document.removeEventListener('keydown', onKeyDown, true);
-        document.removeEventListener('keyup', onKeyUp, true);
       };
-    }, []);
+    }, [phone]);
     // 菜单的动作面里含「对话」一条，回调注册一次即可：弹窗句柄在闭包里。
     live.current.placeTip = placeTip;
     live.current.tipOn = () => card.state.tipOn;
@@ -338,12 +314,12 @@ export function createCardEntry(rt: CardEntryRuntime) {
         : { label: '睡觉', action: 'sleep', hint: SLEEP_HOTKEY_HINT };
       const tools: MenuNode[] = [
         { label: '对话', action: 'chat', hint: CHAT_HOTKEY_HINT },
+        { label: phone.label(), action: 'office-phone', hint: PHONE_HOTKEY_HINT },
         ...(canSleep ? [sleepItem] : []),
       ];
       const tail: MenuNode[] = [
         // 显示位置子菜单与桌面端同一份；改成不含 web 的值后本宠物会从页面消失。
         displayMenuBranch(),
-        { label: '回到初始位置', action: 'home' },
       ];
       const tree: MenuNode[] = [
         ...tools,
@@ -356,6 +332,7 @@ export function createCardEntry(rt: CardEntryRuntime) {
       e.preventDefault();
       e.stopPropagation(); // 不触碰 DSH 页面的菜单与右键处理。
       if (drag.isActive() || drag.justDragged()) return;
+      void phone.refresh();
       motion.flight.stop(); // 菜单弹出前停住飞行中的宠物。
       motion.stopMove(); // 菜单悬停期间宠物不漫游。
       if (menuRef.current) menuRef.current.close();
@@ -363,7 +340,14 @@ export function createCardEntry(rt: CardEntryRuntime) {
         tree,
         x: e.clientX,
         y: e.clientY,
-        onAction: runMenuAction,
+        onAction: (leaf) => {
+          if (leaf.action === 'office-phone') {
+            openPhone();
+            if (leaf.label === '挂断') phone.hangup();
+            return;
+          }
+          runMenuAction(leaf);
+        },
         // 菜单被点外或 Esc 关闭时置空句柄，避免残留引用。
         onClose: () => {
           if (menuRef.current) menuRef.current = null;

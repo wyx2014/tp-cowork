@@ -19,6 +19,7 @@ import { handleEnvironmentRoutes } from './environment.ts';
 import { handleInteractionRoutes } from './interaction.ts';
 import { handleMenuRoutes } from './menu.ts';
 import { handleMotionRoutes } from './motion.ts';
+import { handleOfficePhoneRoutes } from './office-phone.ts';
 import { handlePlaybackRoutes } from './playback.ts';
 import { handleSessionRoutes } from './session.ts';
 import { handleStateRoutes } from './state.ts';
@@ -31,6 +32,7 @@ import type { PetRouteDeps, RouteHandler } from './types.ts';
 const HANDLERS: readonly RouteHandler[] = [
   handleConfigRoutes,
   handleDesktopRoutes,
+  handleOfficePhoneRoutes,
   handleMenuRoutes,
   handleStateRoutes,
   handleSessionRoutes,

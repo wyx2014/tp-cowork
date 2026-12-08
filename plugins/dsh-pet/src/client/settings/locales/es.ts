@@ -31,13 +31,11 @@ export const es: Record<Key, string> = {
   'cmd.balance': 'Saldo',
   'shortcut.open': 'Abrir el chat de la mascota',
   'shortcut.chat': 'Abrir la ventana de chat',
-  'shortcut.hear': 'Entrada de voz',
   'shortcut.capture': 'Captura de pantalla al chat',
   shortcutCardTitle: 'Atajos',
   shortcutCardHint: 'Al expandir hay dos grupos: atajos de la mascota y atajos globales.',
   shortcutRowChat: 'Abrir chat',
-  shortcutRowHold: 'Mantener para hablar',
-  shortcutRowHear: 'Entrada de voz',
+  shortcutRowPhone: 'Llamar',
   shortcutRowCapture: 'Captura de pantalla',
   shortcutRowPaste: 'Pegar imagen',
   shortcutRowTodo: 'Tareas',
@@ -178,9 +176,6 @@ export const es: Record<Key, string> = {
   voiceNameLabel: 'Voz',
   voiceNameHint:
     'Qué voz lee el texto. Las voces provienen de la implementación de síntesis; aparecen más al instalar otra.',
-  speechProviderLabel: 'Reconocimiento de voz',
-  speechProviderHint:
-    'Qué implementación transcribe la grabación. Solo aparecen varias opciones si hay un complemento de entrada de voz instalado; la elección se guarda y un proveedor ausente falla en vez de cambiarse solo.',
   voiceVolumeLabel: 'Volumen',
   voiceVolumeHint:
     'Volumen de reproducción como decimal 0–1: 1 es el volumen máximo (100 %) y 0 silencia. Solo cambia la intensidad y no vuelve a sintetizar el audio, así que ajustarlo no tiene coste extra. Los cuatro tipos de locución comparten este mismo volumen.',

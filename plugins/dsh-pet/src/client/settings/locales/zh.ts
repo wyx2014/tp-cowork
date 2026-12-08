@@ -29,13 +29,11 @@ export const zh = {
   // 设置 → 通用 → 快捷键里的命令标题。
   'shortcut.open': '打开桌宠对话',
   'shortcut.chat': '打开对话弹窗',
-  'shortcut.hear': '语音输入',
   'shortcut.capture': '截图到对话',
   shortcutCardTitle: '快捷键',
   shortcutCardHint: '展开后分两组：桌宠快捷键与全局快捷键。',
   shortcutRowChat: '打开对话',
-  shortcutRowHold: '按住说话',
-  shortcutRowHear: '语音输入',
+  shortcutRowPhone: '打电话',
   shortcutRowCapture: '截图',
   shortcutRowPaste: '粘贴图片',
   shortcutRowTodo: '待办事项',
@@ -163,9 +161,6 @@ export const zh = {
     '任务完成、出错、等你确认时念一句该档位配置的工作状态文案。和系统通知同一取向：用户不在本页（切走、失焦、最小化）时才念，正看着屏幕时不打扰。只念配置里的台词，不念任务详情。默认关闭。',
   voiceNameLabel: '音色',
   voiceNameHint: '播报时用哪种声音。音色由语音合成实现提供，装了别的实现才会出现更多选项。',
-  speechProviderLabel: '语音识别',
-  speechProviderHint:
-    '按住录音后交给哪个实现转写。只有装了对应的语音输入插件才会出现多个选项；选中的值写进用户配置，识别不到就报错，不会自动换一个。',
   voiceVolumeLabel: '音量',
   voiceVolumeHint:
     '播报音量，0–1 的小数：1 是最大音量（100%），0 是静音。只改播放响度，不会重新合成音频，调它不额外花钱。四类语音共用这一个音量。',

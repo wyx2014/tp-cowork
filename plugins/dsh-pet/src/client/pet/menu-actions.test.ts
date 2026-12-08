@@ -34,7 +34,6 @@ function harness(overrides: Partial<MenuActionDeps> = {}) {
     stopMove: () => calls.push('stopMove'),
     stopThrow: () => calls.push('stopThrow'),
     playOnce: (anim, playbackId) => calls.push(`playOnce:${anim}:${playbackId ?? 'null'}`),
-    resetPosition: () => calls.push('resetPosition'),
     openChat: () => calls.push('openChat'),
     openTodo: () => calls.push('openTodo'),
     report: (id, status, reason) => calls.push(`report:${id}:${status}:${reason}`),
@@ -46,12 +45,6 @@ function harness(overrides: Partial<MenuActionDeps> = {}) {
 }
 
 describe('createMenuActions —— 内置动作', () => {
-  test('回到初始位置：先停飞行与走位再清位置', () => {
-    const { actions, calls } = harness();
-    actions.run({ label: '回到初始位置', action: 'home' } as MenuLeaf);
-    assert.deepEqual(calls, ['stopThrow', 'stopMove', 'resetPosition']);
-  });
-
   test('对话：交给 openChat', () => {
     const { actions, calls } = harness();
     actions.run({ label: '对话', action: 'chat' } as MenuLeaf);
@@ -211,8 +204,8 @@ describe('createMenuActions —— 睡觉闸门（渲染端拒绝）', () => {
       say: () => calls.push('say'),
       sleepRefuseTexts: () => ['别吵'],
     });
-    actions.run({ label: '回到初始位置', action: 'home' } as MenuLeaf);
-    assert.deepEqual(calls, ['stopThrow', 'stopMove', 'resetPosition']);
+    actions.run({ label: '重载配置', action: 'reload' } as MenuLeaf);
+    assert.deepEqual(calls, []);
   });
 
   test('醒着时拒绝逻辑完全不动（对话照旧走 openChat）', () => {

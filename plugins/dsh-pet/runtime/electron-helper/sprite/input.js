@@ -245,6 +245,7 @@ Object.assign(PetSprite.prototype, {
       this.dragState.active ||
       this.menuOpen ||
       this.chatOpen ||
+      this.phoneOpen ||
       this.todoOpen ||
       this.balanceClickable() ||
       this.workClickable() ||
@@ -344,7 +345,7 @@ Object.assign(PetSprite.prototype, {
       return;
     }
     // 右键菜单/对话弹窗/待办面板开启：整窗保持可交互，关闭后恢复命中区判定
-    if (this.menuOpen || this.chatOpen || this.todoOpen) {
+    if (this.menuOpen || this.chatOpen || this.phoneOpen || this.todoOpen) {
       this.syncInputRegions(); // 级联菜单按悬停增减面板，及时更新占用区域
       this.setInteractive(true);
       this.setTip(false); // 菜单/弹窗期间提示让位，不跟浮层抢注意力
@@ -440,14 +441,14 @@ Object.assign(PetSprite.prototype, {
     this.showChatFromMenu(file);
   },
 
-  /** 悬停快捷键：按住 M 说话、L 开对话、S 截图、Z 切换睡/醒、1-4 切显示位置。 */
+  /** 悬停快捷键：C 打电话、L 开对话、S 截图、Z 切换睡/醒、1-4 切显示位置。 */
   onHotkey(e) {
-    // 按住说话先判：它要吃掉按住期间的自动重复，晚一步就会被输入框收走
-    if (this.hearHold.onKeyDown(e)) {
+    if (!this.hoverBody) return;
+    if (S.isPhoneHotkey(e)) {
       e.preventDefault();
+      this.showOfficePhone();
       return;
     }
-    if (!this.hoverBody) return;
     const display = S.displayOfHotkey(e);
     if (display) {
       e.preventDefault();
@@ -469,10 +470,5 @@ Object.assign(PetSprite.prototype, {
       e.preventDefault();
       this.postSleepAction(this.sleeping ? 'wake' : 'sleep');
     }
-  },
-
-  /** 松手：结束「按住说话」的那次录音（没在按住时什么都不做）。 */
-  onHotkeyUp(e) {
-    this.hearHold.onKeyUp(e);
   },
 });

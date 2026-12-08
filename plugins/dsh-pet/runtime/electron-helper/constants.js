@@ -56,7 +56,7 @@ let WORK_AREAS = [];
 /** 逐显示器完整面板（含任务栏区，与 AREAS 同序）：抛掷时探测越界侧有没有邻屏——
  *  任务栏在接缝处挖出的工作区条带不当墙（见 shared/physics.ts） */
 let PANELS = [];
-/** 主屏工作区（视口相对坐标）：角落定位与「回到初始位置」用它——外接矩形的角落可能落在空洞里 */
+/** 主屏工作区（视口相对坐标）：外接矩形的角落可能落在空洞里，角落定位使用实际工作区。 */
 let PRIMARY_AREA = null;
 
 /** 把主进程下发的桌面几何（{hull, areas, panels, primaryIndex}，屏幕坐标）挂到 VIEW / AREAS / PANELS。 */

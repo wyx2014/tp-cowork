@@ -30,13 +30,11 @@ export const fr: Record<Key, string> = {
   'cmd.balance': 'Solde',
   'shortcut.open': 'Ouvrir le chat du compagnon',
   'shortcut.chat': 'Ouvrir la fenêtre de chat',
-  'shortcut.hear': 'Saisie vocale',
   'shortcut.capture': 'Capture d’écran vers le chat',
   shortcutCardTitle: 'Raccourcis',
   shortcutCardHint: 'Deux groupes une fois déployé : raccourcis du compagnon et raccourcis globaux.',
   shortcutRowChat: 'Ouvrir le chat',
-  shortcutRowHold: 'Maintenir pour parler',
-  shortcutRowHear: 'Saisie vocale',
+  shortcutRowPhone: 'Appeler',
   shortcutRowCapture: 'Capture d’écran',
   shortcutRowPaste: 'Coller une image',
   shortcutRowTodo: 'Tâches',
@@ -177,9 +175,6 @@ export const fr: Record<Key, string> = {
   voiceNameLabel: 'Voix',
   voiceNameHint:
     "Quelle voix lit le texte. Les voix viennent de l'implémentation de synthèse ; d'autres apparaissent avec une autre implémentation.",
-  speechProviderLabel: 'Reconnaissance vocale',
-  speechProviderHint:
-    "Quelle implémentation transcrit l'enregistrement. Plusieurs options n'apparaissent qu'avec un plugin de saisie vocale installé ; le choix est enregistré et un fournisseur absent échoue au lieu de basculer.",
   voiceVolumeLabel: 'Volume',
   voiceVolumeHint:
     'Volume de lecture en décimal 0–1 : 1 correspond au volume maximal (100 %), 0 coupe le son. Seule l’intensité change et l’audio n’est pas resynthétisé, donc le régler ne coûte rien de plus. Les quatre types de parole partagent ce même volume.',

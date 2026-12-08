@@ -98,6 +98,38 @@ tags:
     description: 语音合成——参数校验、排队与缓存都在宿主，成功时直接返回 mp3 文件
 
 paths:
+  /dsh-pet-7340/office-phone:
+    get:
+      operationId: getOfficePhone
+      tags: [Action]
+      summary: 读取桌宠办公电话指令状态
+      responses:
+        '200':
+          description: 指令状态或服务不可用提示
+    post:
+      operationId: submitOfficePhoneAction
+      tags: [Action]
+      summary: 提交拨号或挂断指令
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [action, target]
+                  properties:
+                    action: { const: dial }
+                    target: { type: string, minLength: 1, maxLength: 254 }
+                - type: object
+                  required: [action]
+                  properties:
+                    action: { const: hangup }
+      responses:
+        '200':
+          description: 执行结果、指令状态及提示信息
+        '400':
+          description: 请求体无法解析为 JSON
   /dsh-pet-7340/state:
     get:
       tags: [State]

@@ -20,6 +20,7 @@ Object.assign(PetSprite.prototype, {
     e.preventDefault();
     this.stopThrow(); // 菜单弹出前停住飞行中的宠物
     this.stopMove(); // 菜单悬停期间宠物不漫游
+    void this.officePhone.refresh();
     // 首项文案与去向随宿主形态变，见 OPEN_LABEL。
     const tools = [
       {
@@ -28,21 +29,21 @@ Object.assign(PetSprite.prototype, {
         hint: OPEN_SHORTCUT_HINT,
       },
       { label: '对话', action: 'chat', hint: S.CHAT_HOTKEY_HINT },
+      { label: this.officePhone.label(), action: 'office-phone', hint: S.PHONE_HOTKEY_HINT },
     ];
     // 该条目没配 animations.sleep 就整项不出现——与配置注释「不写 = 没有睡觉功能」一致。
     if (Array.isArray(this.animations.sleep) && this.animations.sleep.length > 0) {
       if (this.sleeping) tools.push({ label: '起来', action: 'wake', hint: S.SLEEP_HOTKEY_HINT });
       else tools.push({ label: '睡觉', action: 'sleep', hint: S.SLEEP_HOTKEY_HINT });
     }
-    // 动作树之后是维护类：显示位置 → 重载配置 → 回到初始位置。
+    // 动作树之后是维护类：显示位置 → 重载配置。
     const tail = [
       // 显示位置（仅网页/仅桌面/两者/都不）：改这只宠物的 display 配置，由宿主重载生效。
       // 与浏览器端注入同一份子菜单，两端文案与取值不会漂移。不就地开关窗：窗口是进程启动时按
       // DSH_PET_PETS 一次性建的，就地增删既改不了磁盘配置也改不了窗口数量。
       S.displayMenuBranch(),
-      // 重载配置：请宿主重启桌面 Helper，全部窗口按最新配置重建。维护动作，排在回到初始位置之前。
+      // 重载配置：请宿主重启桌面 Helper，全部窗口按最新配置重建。
       { label: '重载配置', action: 'reload' },
-      { label: '回到初始位置', action: 'home' },
     ];
     // 第三方菜单项统一收在「更多」下：label 唯一的直接平铺，label 重名的按 owner 分子菜单。
     // 放在最后——「更多」不插在工具项与动作之间。
@@ -113,12 +114,13 @@ Object.assign(PetSprite.prototype, {
       this.showChatFromMenu(); // 打开对话弹窗（记忆经 host /chat 读写，浏览器/桌面同一实例共享）
       return;
     }
-    if (leaf.action === 'todo') {
-      this.toggleTodo(); // 打开待办面板（右键菜单入口）
+    if (leaf.action === 'office-phone') {
+      this.showOfficePhone();
+      if (leaf.label === '挂断') this.officePhone.hangup();
       return;
     }
-    if (leaf.action === 'home') {
-      this.goHome(); // 停漫游/移动，清会话位置，回配置角落
+    if (leaf.action === 'todo') {
+      this.toggleTodo(); // 打开待办面板（右键菜单入口）
       return;
     }
     if (leaf.action === 'set-display') {
@@ -156,6 +158,27 @@ Object.assign(PetSprite.prototype, {
     window.__dshPetDebug.menuOpen = false;
     this.syncInputBusy(); // 菜单关：若没有别的占用（拖拽/弹窗）则交还常规判定
     if (!this.inputBusy()) this.setInteractive(false);
+  },
+
+  showOfficePhone() {
+    this.closeMenu();
+    this.stopThrow();
+    this.stopMove();
+    const hit = this.hit.getBoundingClientRect();
+    this.phoneOpen = true;
+    this.syncInputBusy();
+    this.setInteractive(true);
+    this.officePhone.open({
+      x: hit.right + 6,
+      y: hit.top + 6,
+      clamp: this.visibleClampRect(),
+      onClose: () => {
+        this.phoneOpen = false;
+        this.syncInputBusy();
+        if (!this.inputBusy()) this.setInteractive(false);
+      },
+    });
+    this.syncInputRegions();
   },
 
   // 「查询天气」菜单：与余额同一条路——POST 动作让宿主强制刷新并写 sections.env，
@@ -262,7 +285,7 @@ Object.assign(PetSprite.prototype, {
         this.chatOpen = false;
         window.__dshPetDebug.chatOpen = false;
         this.syncInputBusy(); // 弹窗关：交还常规判定（菜单还开着的话仍保持忙）
-        if (!this.menuOpen) this.setInteractive(false); // 无菜单时恢复命中区穿透
+        if (!this.inputBusy()) this.setInteractive(false);
       },
     });
     this.chatMount = m;
@@ -270,17 +293,6 @@ Object.assign(PetSprite.prototype, {
     window.__dshPetDebug.chatOpen = true;
     this.syncInputBusy();
     this.setInteractive(true);
-  },
-
-  // 快捷键「按住 M 说话」的两端：按下时若没有弹窗就先开一个，再让它开录；松开只收尾、不关窗，
-  // 识别结果落进输入框等用户确认（不自动发送）。
-  startHearChat() {
-    if (!this.chatMount) this.showChatFromMenu();
-    if (this.chatMount) this.chatMount.startHear();
-  },
-
-  stopHearChat() {
-    if (this.chatMount) this.chatMount.stopHear();
   },
 
   // 待办面板开关：面板占气泡槽（优先级最高），期间整窗保持可交互，关闭后交还命中区穿透。
@@ -316,15 +328,7 @@ Object.assign(PetSprite.prototype, {
     this.todoOpen = false;
     window.__dshPetDebug.todoOpen = false;
     this.renderBubble();
-    if (!this.menuOpen && !this.chatOpen) this.setInteractive(false);
-  },
-
-  // 「回到初始位置」菜单：停掉漫游/移动，清掉会话位置，回到配置角落
-  goHome() {
-    this.stopThrow();
-    this.stopMove();
-    this.customPos = null;
-    this.position();
+    if (!this.inputBusy()) this.setInteractive(false);
   },
 
   // 「重载配置」菜单：请宿主重启桌面 Helper，与设置页「保存」同一条重启路径（宿主 POST /reload →

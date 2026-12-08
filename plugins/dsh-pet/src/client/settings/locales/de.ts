@@ -29,13 +29,11 @@ export const de: Record<Key, string> = {
   'cmd.balance': 'Guthaben',
   'shortcut.open': 'Pet-Chat öffnen',
   'shortcut.chat': 'Chatfenster öffnen',
-  'shortcut.hear': 'Spracheingabe',
   'shortcut.capture': 'Bildschirmfoto in den Chat',
   shortcutCardTitle: 'Tastenkürzel',
   shortcutCardHint: 'Aufgeklappt zwei Gruppen: Pet-Tastenkürzel und globale Tastenkürzel.',
   shortcutRowChat: 'Chat öffnen',
-  shortcutRowHold: 'Zum Sprechen halten',
-  shortcutRowHear: 'Spracheingabe',
+  shortcutRowPhone: 'Anrufen',
   shortcutRowCapture: 'Bildschirmfoto',
   shortcutRowPaste: 'Bild einfügen',
   shortcutRowTodo: 'Aufgaben',
@@ -176,9 +174,6 @@ export const de: Record<Key, string> = {
   voiceNameLabel: 'Stimme',
   voiceNameHint:
     'Welche Stimme den Text liest. Stimmen stammen von der Synthese-Implementierung; weitere erscheinen mit weiteren Implementierungen.',
-  speechProviderLabel: 'Spracherkennung',
-  speechProviderHint:
-    'Welche Implementierung die Aufnahme transkribiert. Mehrere Optionen erscheinen nur mit installiertem Spracheingabe-Plugin; die Auswahl wird gespeichert, ein fehlender Anbieter führt zu einem Fehler statt zu einem stillen Wechsel.',
   voiceVolumeLabel: 'Lautstärke',
   voiceVolumeHint:
     'Wiedergabelautstärke als Dezimalzahl 0–1: 1 ist die maximale Lautstärke (100 %), 0 ist stumm. Ändert nur die Lautheit und synthetisiert kein Audio neu, kostet also nichts extra. Alle vier Arten von Sprachausgabe teilen sich diese eine Lautstärke.',

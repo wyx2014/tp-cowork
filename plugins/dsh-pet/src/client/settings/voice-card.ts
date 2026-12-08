@@ -6,7 +6,6 @@
  * @module dsh-pet/src/client/settings/voice-card
  */
 import type { FunctionComponent } from 'react';
-import { makeSelect } from './panel/select.ts';
 import type { VoiceOption, VoicePickerProps } from './picker/voice-picker.ts';
 import type { SettingsRuntime } from './runtime.ts';
 import { makeUiKit, numberInputProps } from './ui.ts';
@@ -35,12 +34,6 @@ export interface VoiceCardProps {
   readonly onVolumeChange: (volume: number) => void;
   /** 切换工作状态播报。 */
   readonly onNotifyToggle: (value: boolean) => void;
-  /** 当前语音识别实现 id。 */
-  readonly speechProvider: string;
-  /** 可选识别实现；为空时下拉只显示当前值（列表还没拉回来或拉取失败）。 */
-  readonly speechProviders: readonly { readonly id: string; readonly name: string }[];
-  /** 选择语音识别实现。 */
-  readonly onSpeechProviderChange: (providerId: string) => void;
 }
 
 /**
@@ -56,8 +49,6 @@ export function makeVoiceCard(
 ): FunctionComponent<VoiceCardProps> {
   const { h, t } = rt;
   const { cardHead, field, toggleCell } = makeUiKit({ h, t });
-  // 识别下拉单层、无副标题，直接复用通用下拉；与音色选择器分开造，两者布局不同
-  const Select = makeSelect(rt);
 
   return function VoiceCard(props: VoiceCardProps) {
     return h('div', {
@@ -97,23 +88,6 @@ export function makeVoiceCard(
                 }),
               ),
               t('voiceVolumeHint'),
-            ),
-          ],
-        }),
-        // 识别实现：一层选择，与上面的播报设置分开一行——它决定「谁来听」，不是「说不说」
-        h('div', {
-          className: 'dsh-pet-cfg__grid2',
-          children: [
-            field(
-              t('speechProviderLabel'),
-              h(Select, {
-                label: t('speechProviderLabel'),
-                value: props.speechProvider,
-                options: props.speechProviders.map((item) => ({ id: item.id, label: item.name })),
-                disabled: props.busy,
-                onChange: props.onSpeechProviderChange,
-              }),
-              t('speechProviderHint'),
             ),
           ],
         }),

@@ -29,13 +29,11 @@ export const en: Record<Key, string> = {
   'cmd.balance': 'Balance',
   'shortcut.open': 'Open pet chat',
   'shortcut.chat': 'Open chat bubble',
-  'shortcut.hear': 'Voice input',
   'shortcut.capture': 'Screenshot to chat',
   shortcutCardTitle: 'Shortcuts',
   shortcutCardHint: 'Two groups once expanded: pet shortcuts and global shortcuts.',
   shortcutRowChat: 'Open chat',
-  shortcutRowHold: 'Hold to talk',
-  shortcutRowHear: 'Voice input',
+  shortcutRowPhone: 'Make a call',
   shortcutRowCapture: 'Screenshot',
   shortcutRowPaste: 'Paste image',
   shortcutRowTodo: 'Todo list',
@@ -174,9 +172,6 @@ export const en: Record<Key, string> = {
   voiceNameLabel: 'Voice',
   voiceNameHint:
     'Which voice reads the text. Voices come from the synthesis implementation; more appear when another implementation is installed.',
-  speechProviderLabel: 'Speech recognition',
-  speechProviderHint:
-    'Which implementation transcribes a held recording. More than one option appears only when a matching voice-input plugin is installed; the choice is saved to your config and a missing provider fails explicitly instead of falling back.',
   voiceVolumeLabel: 'Volume',
   voiceVolumeHint:
     'Playback volume as a 0–1 decimal: 1 is full volume (100%), 0 is muted. Changes loudness only and never re-synthesizes audio, so adjusting it costs nothing extra. All four kinds of speech share this one volume.',
