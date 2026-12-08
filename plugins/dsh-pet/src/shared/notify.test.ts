@@ -7,7 +7,7 @@
  */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { frameToToast, MAX_BODY } from './notify.ts';
+import { frameToToast, MAX_BODY, NOTIFY_ICON_NAME, workBubbleTitle } from './notify.ts';
 
 /** 审批帧：标题固定是「正在申请权限」，用它观察会话名怎么拼进标题。 */
 const approvalFrame = { type: 'approval/requested', sessionId: 's1', toolName: 'bash', reason: '要写 /tmp' };
@@ -44,6 +44,13 @@ describe('frameToToast：完成通知', () => {
   test('没有会话名时回落「对话完成」', () => {
     assert.equal(frameToToast(done('改完了'))?.title, '对话完成');
     assert.equal(frameToToast(done('改完了'), '   ')?.title, '对话完成');
+  });
+
+  test('没有正文时提供清晰兜底文案并指向统一 3D 图标', () => {
+    const t = frameToToast(done(), '日报汇总');
+    assert.equal(t?.title, '日报汇总');
+    assert.equal(t?.body, '任务已完成，点击查看详情');
+    assert.equal(t?.icon, NOTIFY_ICON_NAME);
   });
 
   test('正文仍按 80 字符截断，标题与正文互不影响', () => {
@@ -91,5 +98,19 @@ describe('frameToToast：不弹的分支', () => {
       assert.equal(frameToToast(frame, '这条也不该弹'), null);
     }
     assert.equal(frameToToast({ type: 'unknown/frame' }, '同样'), null);
+  });
+});
+
+describe('workBubbleTitle —— 工作状态通知气泡语义标题', () => {
+  test('覆盖全部工作状态档位，空闲或未知态返回 null', () => {
+    assert.equal(workBubbleTitle('success'), '任务已完成');
+    assert.equal(workBubbleTitle('error'), '执行遇到问题');
+    assert.equal(workBubbleTitle('waiting'), '等待你的确认');
+    assert.equal(workBubbleTitle('working'), '正在处理');
+    assert.equal(workBubbleTitle('thinking'), '正在思考');
+    assert.equal(workBubbleTitle('result'), '阶段完成');
+    assert.equal(workBubbleTitle(null), null);
+    assert.equal(workBubbleTitle(undefined), null);
+    assert.equal(workBubbleTitle('unknown'), null);
   });
 });

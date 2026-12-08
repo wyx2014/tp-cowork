@@ -84,4 +84,4 @@ export const BUILTIN_WEBM_DIRECTORY = 'webm';
 export const BUILTIN_WEBM_ASSET_VERSION = 'webm-alpha-5';
 
 /** 通知图标替换后刷新浏览器缓存（/pic 路由按 pathname 寻址，忽略查询串）。 */
-export const BUILTIN_NOTIFY_ICON_VERSION = 'robot-1';
+export const BUILTIN_NOTIFY_ICON_VERSION = 'robot-3d-1';

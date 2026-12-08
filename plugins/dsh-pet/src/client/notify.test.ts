@@ -9,8 +9,8 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { BUILTIN_NOTIFY_ICON_VERSION, ROUTE_PATH } from '../shared/constants.ts';
-import { NOTIFY_ICONS as ICON_NAMES } from '../shared/notify.ts';
-import { NOTIFY_ICONS, sessionTitleFrom, shouldRemind, type SessionNavigator } from './notify.ts';
+import { NOTIFY_ICON_NAME, NOTIFY_ICONS as ICON_NAMES, notifyIconUrl } from '../shared/notify.ts';
+import { NOTIFY_ICON_URL, NOTIFY_ICONS, sessionTitleFrom, shouldRemind, type SessionNavigator } from './notify.ts';
 
 /** 只实现命名能力的替身；跳转不参与本测试。 */
 const namedBy = (title: string): SessionNavigator => ({ openSession: () => {}, sessionTitle: () => title });
@@ -62,19 +62,21 @@ describe('shouldRemind —— 前台聚焦时要不要提醒', () => {
 });
 
 describe('NOTIFY_ICONS —— 通知图标地址与内置素材', () => {
-  test('所有图标 URL 都走 /pic 路由并携带缓存刷新版本', () => {
+  test('所有图标 URL 都指向统一 3D 图标并携带缓存刷新版本', () => {
+    const expected = `${ROUTE_PATH}/pic/${NOTIFY_ICON_NAME}.png?assets=${BUILTIN_NOTIFY_ICON_VERSION}`;
+    assert.equal(NOTIFY_ICON_URL, expected);
+    assert.equal(notifyIconUrl(ROUTE_PATH), expected);
     for (const [kind, name] of Object.entries(ICON_NAMES)) {
+      assert.equal(name, NOTIFY_ICON_NAME);
       const url = NOTIFY_ICONS[kind as keyof typeof NOTIFY_ICONS];
-      assert.equal(url, `${ROUTE_PATH}/pic/${name}.png?assets=${BUILTIN_NOTIFY_ICON_VERSION}`);
+      assert.equal(url, expected);
     }
   });
 
-  test('内置 6 张通知图标都存在且为 192×192 PNG', () => {
-    for (const name of Object.values(ICON_NAMES)) {
-      const bytes = readFileSync(new URL(`../../assets/pic/${name}.png`, import.meta.url));
-      assert.equal(bytes.readUInt32BE(0), 0x89504e47, `${name}.png 必须是有效 PNG`);
-      assert.equal(bytes.readUInt32BE(16), 192, `${name}.png 宽度应为 192`);
-      assert.equal(bytes.readUInt32BE(20), 192, `${name}.png 高度应为 192`);
-    }
+  test('内置 3D 通知图标存在且为 512×512 PNG', () => {
+    const bytes = readFileSync(new URL(`../../assets/pic/${NOTIFY_ICON_NAME}.png`, import.meta.url));
+    assert.equal(bytes.readUInt32BE(0), 0x89504e47, `${NOTIFY_ICON_NAME}.png 必须是有效 PNG`);
+    assert.equal(bytes.readUInt32BE(16), 512, `${NOTIFY_ICON_NAME}.png 宽度应为 512`);
+    assert.equal(bytes.readUInt32BE(20), 512, `${NOTIFY_ICON_NAME}.png 高度应为 512`);
   });
 });

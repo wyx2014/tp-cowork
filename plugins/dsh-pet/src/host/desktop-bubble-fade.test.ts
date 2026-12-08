@@ -45,6 +45,7 @@ interface FakeNode {
   tag: string;
   className: string;
   classList: ReturnType<typeof makeClassList>;
+  attrs: Record<string, string>;
   children: FakeNode[];
   innerHTML: string;
   textContent: string;
@@ -55,11 +56,13 @@ interface FakeNode {
 /** 最小 DOM 节点桩，支持 innerHTML、appendChild、textContent。 */
 function makeFakeNode(tag: string): FakeNode {
   const children: FakeNode[] = [];
+  const attrs: Record<string, string> = {};
   let text = '';
   return {
     tag,
     className: '',
     classList: makeClassList(tag === 'bubble' ? ['pet-bubble'] : []),
+    attrs,
     children,
     set innerHTML(v: string) {
       if (v === '') {
@@ -77,7 +80,9 @@ function makeFakeNode(tag: string): FakeNode {
       children.push(child);
       return child;
     },
-    setAttribute: () => {},
+    setAttribute(name: string, value: string) {
+      attrs[name] = value;
+    },
   };
 }
 
@@ -152,8 +157,13 @@ function loadBubbleSprite() {
       customViews: () => null,
       getVoiceState: () => 'idle',
       injectMemeBubbleCss: () => {},
+      notifyIconUrl: (base: string) => `${base}/pic/notify-icon.png?assets=robot-3d-1`,
+      workBubbleTitle: (state: string | null) => (state === 'success' ? '任务已完成' : null),
     },
-    document: { createElement: (tag: string) => makeFakeNode(tag) },
+    document: {
+      createElement: (tag: string) => makeFakeNode(tag),
+      createElementNS: (_ns: string, tag: string) => makeFakeNode(tag),
+    },
     window: { __dshPetDebug: debugBag },
   };
   vm.runInNewContext(bubbleJs, sandbox, { filename: 'sprite/bubble.js' });
@@ -196,6 +206,25 @@ describe('桌面气泡淡出（runtime/electron-helper/sprite/bubble.js）', () 
     assert.equal(sprite.bubble.classList.contains('is-whisper'), true);
     assert.equal(sprite.bubble.classList.contains('dsh-pet-bubble-meme'), false);
     assert.equal(sprite.bubble.textContent, '工作中');
+  });
+
+  test('终态工作气泡（success）渲染 3D 图标通知卡片与独立关闭按钮', () => {
+    const sprite = loadBubbleSprite();
+    sprite.workOn = true;
+    sprite.workState = 'success';
+    sprite.workText = '这一轮搞定啦，真棒！';
+    sprite.renderBubble();
+
+    assert.equal(sprite.bubbleSlot, 'work');
+    assert.equal(sprite.bubble.classList.contains('is-notify-card'), true);
+    assert.equal(sprite.bubble.classList.contains('is-clickable'), true);
+    const card = sprite.bubble.children[0];
+    assert.equal(card?.className, 'pet-notify-card');
+    const img = card?.children[0]?.children[0];
+    assert.equal(img?.tag, 'img');
+    assert.equal(img?.attrs.src, 'http://127.0.0.1:7340/dsh-pet-7340/pic/notify-icon.png?assets=robot-3d-1');
+    const closeBtn = card?.children[2];
+    assert.equal(closeBtn?.attrs['data-pet-notify-close'], '1');
   });
 
   test('桌面与网页 CSS 均包含 13.5px 可读字号下限', () => {

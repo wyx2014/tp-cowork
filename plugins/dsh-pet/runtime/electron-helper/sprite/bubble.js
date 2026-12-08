@@ -54,7 +54,7 @@ Object.assign(PetSprite.prototype, {
     // 面板是外部塞进来的 DOM，重建 innerHTML 会把它自己抹掉，所以这一段只补显隐与让位。
     this.bubble.classList.toggle('dsh-pet-todo-bubble', this.todoOpen);
     if (this.todoOpen) {
-      this.bubble.classList.remove('is-whisper', 'is-clickable', 'is-expanded', S.MEME_BUBBLE_CLASS);
+      this.bubble.classList.remove('is-whisper', 'is-notify-card', 'is-clickable', 'is-expanded', S.MEME_BUBBLE_CLASS);
       this.bubble.classList.add('is-on');
       window.__dshPetDebug.lastBubbleTitle = '待办事项';
       this.syncInputBusy();
@@ -107,18 +107,26 @@ Object.assign(PetSprite.prototype, {
     // 可点/展开两个状态类：可点 → 气泡参与命中区（见 syncInputRegions）；index>0 → 更宽的盒与紧凑字号。
     // 展开态仅内置 windows 的窗口明细与用量页使用；custom 各页是对等页面，翻页不切紧凑字号。
     const isCustom = !!(this.balanceState && S.customViews(this.balanceState));
+    const workTitle =
+      slot === 'work' && typeof S.workBubbleTitle === 'function' ? S.workBubbleTitle(this.workState) : null;
     const workClickable = this.workClickable();
-    // 说话气泡同样可点：点下去就是戳破（分流在 init.js，动作是 popWhisper）。
-    const clickable = (slot === 'balance' && this.balanceClickable()) || workClickable || this.whisperClickable();
+    // 说话气泡同样可点：点下去就是戳破（分流在 init.js，动作是 popWhisper）；带关闭按钮的通知卡也需要命中。
+    const clickable =
+      (slot === 'balance' && this.balanceClickable()) || workClickable || workTitle !== null || this.whisperClickable();
     const expanded = slot === 'balance' && clickable && !isCustom && this.balanceViewIndex > 0;
+    this.bubble.classList.toggle('is-notify-card', workTitle !== null);
     this.bubble.classList.toggle('is-clickable', clickable);
     this.bubble.classList.toggle('is-expanded', expanded);
     this.bubble.innerHTML = '';
     if (slot === 'work') {
-      const line = document.createElement('div');
-      line.className = 'pet-bub-row';
-      line.textContent = this.workText;
-      this.bubble.appendChild(line);
+      if (workTitle !== null) {
+        this.bubble.appendChild(this.buildWorkNotifyCard(workTitle));
+      } else {
+        const line = document.createElement('div');
+        line.className = 'pet-bub-row';
+        line.textContent = this.workText;
+        this.bubble.appendChild(line);
+      }
     } else if (slot === 'whisper') {
       // 配图（shared 生成的 <img> + 共用样式）：先看图再读话
       if (whisperImg) this.bubble.appendChild(whisperImg);
@@ -248,6 +256,75 @@ Object.assign(PetSprite.prototype, {
     window.__dshPetDebug.lastBubbleTitle = this.bubble.textContent.slice(0, 60);
     // 气泡内容/尺寸变了 → 重报控件矩形并同步 busy 标记。这里是所有显隐与换内容的汇聚点。
     this.syncInputBusy();
+  },
+
+  /** 工作状态通知卡片（与浏览器端 bubble.ts 同构）：3D 图标 + 语义状态点 + 标题/正文 + 关闭按钮。 */
+  buildWorkNotifyCard(title) {
+    const toneClass =
+      this.workState === 'success'
+        ? ' is-success'
+        : this.workState === 'error'
+          ? ' is-error'
+          : this.workState === 'waiting'
+            ? ' is-waiting'
+            : '';
+    const card = document.createElement('div');
+    card.className = 'pet-notify-card';
+    const iconWrap = document.createElement('div');
+    iconWrap.className = 'pet-notify-icon-wrap';
+    const img = document.createElement('img');
+    img.className = 'pet-notify-icon';
+    img.setAttribute('alt', '');
+    if (typeof S.notifyIconUrl === 'function') img.setAttribute('src', S.notifyIconUrl(BASE));
+    const dot = document.createElement('span');
+    dot.className = 'pet-notify-dot' + toneClass;
+    dot.setAttribute('aria-hidden', 'true');
+    iconWrap.appendChild(img);
+    iconWrap.appendChild(dot);
+
+    const body = document.createElement('div');
+    body.className = 'pet-notify-body';
+    const head = document.createElement('div');
+    head.className = 'pet-notify-head' + toneClass;
+    head.textContent = title;
+    const text = document.createElement('div');
+    text.className = 'pet-notify-text';
+    text.textContent = this.workText;
+    body.appendChild(head);
+    body.appendChild(text);
+
+    const close = document.createElement('button');
+    close.className = 'pet-notify-close';
+    close.setAttribute('type', 'button');
+    close.setAttribute('aria-label', '关闭通知');
+    close.setAttribute('data-pet-notify-close', '1');
+    if (typeof document.createElementNS === 'function') {
+      const NS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '1.8');
+      svg.setAttribute('stroke-linecap', 'round');
+      const a = document.createElementNS(NS, 'line');
+      a.setAttribute('x1', '4');
+      a.setAttribute('y1', '4');
+      a.setAttribute('x2', '12');
+      a.setAttribute('y2', '12');
+      const b = document.createElementNS(NS, 'line');
+      b.setAttribute('x1', '12');
+      b.setAttribute('y1', '4');
+      b.setAttribute('x2', '4');
+      b.setAttribute('y2', '12');
+      svg.appendChild(a);
+      svg.appendChild(b);
+      close.appendChild(svg);
+    }
+
+    card.appendChild(iconWrap);
+    card.appendChild(body);
+    card.appendChild(close);
+    return card;
   },
 
   /** 环境气泡内容：视图来自 shared 的 envBubbleView（与网页端同一份文案），这里只建 DOM。 */

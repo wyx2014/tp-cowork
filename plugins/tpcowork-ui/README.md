@@ -29,10 +29,9 @@
 
 通用设置通过 `settings.general.item` 插槽覆盖移除 Session Log 上传选项及说明，禁用插件后恢复原版设置项。
 
-通用设置页参照 ZCode 3.16.3 的通用设置（`styles-CQuzX8si.js` 中 `gL` 卡片、`hL` 行），全部由 `src/general-settings.js` 通过插槽实现，不修改 DSH 源码。界面语言、权限、通知、交互行为、工作过程、新手引导与诊断信息分卡片显示。原生行以优先级 -10 重新注册，只改 `order` 和文案，控件、store 与保存逻辑仍是原生的；卡片间以空的 `tpcowork-card-break-*` 行分隔，样式据此给每张卡片加圆角和边框。标题下方按 ZCode 的 `VYn` 显示当前语言偏好标签（系统默认或当前语言名）。行文字按 ZCode 的 `hL`：标题 14px 中等字重，说明 14px、行高 24px、ZCode 的 subtle 色（`--tpcowork-settings-subtle`）；原生行通过构建时读取 `PreferenceRow`、`PermissionRow`、`LanguageRow`、`EnterBehaviorRow` 的 CSS Modules 类名覆盖，下拉框保留 DSH 原样。新增开关保存在本机 `localStorage`，默认值同 ZCode：
+通用设置页参照 ZCode 3.16.3 的通用设置（`styles-CQuzX8si.js` 中 `gL` 卡片、`hL` 行），全部由 `src/general-settings.js` 通过插槽实现，不修改 DSH 源码。界面语言、权限、链接打开方式、交互行为、工作过程、新手引导与诊断信息分卡片显示；会话完成与确认等桌面通知统一由 `dsh-pet` 助手负责，不再在通用设置或本插件中重复注册。原生行以优先级 -10 重新注册，只改 `order` 和文案，控件、store 与保存逻辑仍是原生的；卡片间以空的 `tpcowork-card-break-*` 行分隔，样式据此给每张卡片加圆角和边框。标题下方按 ZCode 的 `VYn` 显示当前语言偏好标签（系统默认或当前语言名）。行文字按 ZCode 的 `hL`：标题 14px 中等字重，说明 14px、行高 24px、ZCode 的 subtle 色（`--tpcowork-settings-subtle`）；原生行通过构建时读取 `PreferenceRow`、`PermissionRow`、`LanguageRow`、`EnterBehaviorRow` 的 CSS Modules 类名覆盖，下拉框保留 DSH 原样。新增开关保存在本机 `localStorage`，默认值同 ZCode：
 
 - **界面语言**：在原生语言菜单最前加「系统默认」。选中后每次启动按系统语言（`navigator.languages`，先精确匹配再按主语言）切换；选具体语言即取消跟随。
-- **通知声音**（默认开）：桌面通知桥总会播放系统提示音，关闭声音时改用页面的 `Notification`（`silent: true`），窗口获得焦点时同样不弹出；自动化结果通知同样遵循。
 - **提问自动继续**（默认开）：Agent 提问 5 分钟无人回答时，由插件以原生问题卡的 `answer()` 提交一条“未在 5 分钟内回答，请自行判断继续；这不代表同意”的回复。卡片获得焦点时暂停计时，开始输入或选择“慢慢回答”后不再自动继续；关闭开关会停止当前与后续提问的计时。计划确认和自带倒计时的 timed 提问不受影响。只在应用窗口打开时生效。与 ZCode 的差异：自动继续后该问题不能再补答。
 - **显示思考过程**（默认开）：关闭后每轮只保留第一条思考，其余由观察器标记 `data-tpcowork-later-reasoning` 后隐藏。
 - **显示待办**（默认关）：关闭时隐藏消息流中的 `todo_write` 工具卡片，输入框上方的任务条不变。DSH 在“详细”模式下把步骤收进分组，分组标题（如「更新了计划」）仍由原生生成。

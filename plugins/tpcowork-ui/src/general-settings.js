@@ -1,11 +1,10 @@
 /**
  * The reference product's General page over the native rows: its cards, order and wording, plus its
- * notification sound, question auto-continue, reasoning and todo preferences. Every change is a slot
- * registration, a stylesheet hook or a Client-side observer; native packages are not modified.
+ * question auto-continue, reasoning and todo preferences. Session completion notifications are handled
+ * exclusively by dsh-pet. Every change is a slot registration, a stylesheet hook or a Client-side
+ * observer; native packages are not modified.
  */
 const GENERAL_PREFERENCES = {
-  notifications: ['tpcowork-notification-enabled', true],
-  notificationSound: ['tpcowork-notification-sound', true],
   askAutoContinue: ['tpcowork-ask-auto-continue', true],
   showReasoning: ['tpcowork-show-reasoning', true],
   showTodos: ['tpcowork-show-todos', false],
@@ -24,7 +23,7 @@ export const ASK_AUTO_CONTINUE_NOTE = 'The user did not answer within 5 minutes.
 export const GENERAL_CARDS = [
   ['language'],
   ['permission'],
-  ['tpcowork-notifications', 'tpcowork-notification-sound', 'link-opening'],
+  ['link-opening'],
   ['composer-enter', 'tpcowork-ask-auto-continue', 'tpcowork-show-reasoning', 'tpcowork-show-todos'],
   ['transcript-view', 'performance-usage'],
   ['tpcowork-first-run-guide', 'tpcowork-diagnostics'],
@@ -199,8 +198,6 @@ export function installGeneralSettings(ctx, React, primitives, preferences) {
       disabled: disabledWhen ? disabledWhen(values) : false, onChange: next => preferences.set(name, next) });
   };
   const own = {
-    'tpcowork-notifications': preferenceRow('notifications', 'notifyTitle', 'notifyDescription'),
-    'tpcowork-notification-sound': preferenceRow('notificationSound', 'notifySoundTitle', 'notifySoundDescription', values => !values.notifications),
     'tpcowork-ask-auto-continue': preferenceRow('askAutoContinue', 'askAutoContinueTitle', 'askAutoContinueDescription'),
     'tpcowork-show-reasoning': preferenceRow('showReasoning', 'showReasoningTitle', 'showReasoningDescription'),
     'tpcowork-show-todos': preferenceRow('showTodos', 'showTodosTitle', 'showTodosDescription'),
