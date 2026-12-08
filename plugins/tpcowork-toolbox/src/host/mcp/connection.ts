@@ -4,8 +4,15 @@ import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import * as McpClient from '@deepseek-ai/dsh-mcp-client'
 import type { McpConnectionStatus, Config as NativeConfig } from '@deepseek-ai/dsh-mcp-client'
 import type { McpDefinition } from '../../contracts/mcp.ts'
-import type { GatewayMcpConnection } from './gateway.ts'
+import { DEFAULT_HUB_TOKEN_BINDINGS, type GatewayMcpConnection } from './gateway.ts'
 import { emitDiagnosticLog, sanitizeUrlForLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
+
+export type HubTokenResolver = () => Promise<string | undefined>
+
+export const HUB_TOKEN_UNAVAILABLE_FAILURE: McpFailureReason = {
+  code: 'probe_auth_failed',
+  message: '当前 TP Cowork 登录状态已失效，请重新登录后使用该 MCP。',
+}
 
 export interface McpFailureReason {
   code: 'probe_timeout' | 'probe_auth_failed' | 'probe_protocol_incompatible' | 'probe_failed'
@@ -63,7 +70,14 @@ export function classifyMcpFailure(error: unknown, timedOut = false): McpFailure
 }
 
 /** Resolve only inside Host memory, once per operation; never persist the native config. */
-async function nativeConfig(ctx: Context, definition: McpDefinition, secretValues: Record<string, string>, managed?: GatewayMcpConnection): Promise<NativeConfig> {
+async function nativeConfig(
+  ctx: Context,
+  definition: McpDefinition,
+  secretValues: Record<string, string>,
+  secretsToRedact: string[],
+  managed?: GatewayMcpConnection,
+  resolveHubToken?: HubTokenResolver,
+): Promise<NativeConfig> {
   const env: Record<string, string> = {}; const headers: Record<string, string> = {}
   const url = definition.transport === 'streamable-http' ? new URL(definition.endpoint) : undefined
   for (const binding of definition.credentials) {
@@ -79,6 +93,30 @@ async function nativeConfig(ctx: Context, definition: McpDefinition, secretValue
   if (managed) {
     for (const [key, value] of Object.entries(managed.query)) url?.searchParams.set(key, value)
     Object.assign(headers, managed.headers)
+    if (managed.authMode === 'hub-token') {
+      let liveToken: string | undefined
+      try { liveToken = await resolveHubToken?.() }
+      catch { liveToken = undefined }
+      const trimmed = typeof liveToken === 'string' ? liveToken.trim() : ''
+      if (!trimmed || /[\r\n\0]/.test(trimmed)) {
+        throw new McpConnectError(HUB_TOKEN_UNAVAILABLE_FAILURE)
+      }
+      const bearer = `Bearer ${trimmed}`
+      secretsToRedact.push(trimmed, bearer, encodeURIComponent(trimmed), encodeURIComponent(bearer))
+      const bindings = managed.hubTokenBindings?.length ? managed.hubTokenBindings : DEFAULT_HUB_TOKEN_BINDINGS
+      for (const binding of bindings) {
+        const value = binding.format === 'bearer' ? bearer : trimmed
+        if (binding.target === 'header') {
+          const lower = binding.key.toLowerCase()
+          for (const existing of Object.keys(headers)) {
+            if (existing.toLowerCase() === lower && existing !== binding.key) delete headers[existing]
+          }
+          headers[binding.key] = value
+        } else {
+          url?.searchParams.set(binding.key, value)
+        }
+      }
+    }
   }
   const base = { serverName: definition.id, toolCallTimeoutMs: (definition.toolTimeout ?? 60) * 1000, failOnStartupError: true, reconnect: { enabled: false } }
   return definition.transport === 'stdio'
@@ -88,7 +126,8 @@ async function nativeConfig(ctx: Context, definition: McpDefinition, secretValue
 
 /** A disposable native DSH connection in an explicit registration scope. */
 export async function connect(ctx: Context, definition: McpDefinition, signal: AbortSignal, timeoutMs: number,
-  status: (snapshot: McpConnectionStatus) => void, secretValues: Record<string, string> = {}, managed?: GatewayMcpConnection): Promise<{ close(): Promise<void> }> {
+  status: (snapshot: McpConnectionStatus) => void, secretValues: Record<string, string> = {},
+  managed?: GatewayMcpConnection, resolveHubToken?: HubTokenResolver): Promise<{ close(): Promise<void> }> {
   signal.throwIfAborted()
   const startedAt = Date.now()
   const endpointSummary = definition.transport === 'streamable-http'
@@ -96,9 +135,15 @@ export async function connect(ctx: Context, definition: McpDefinition, signal: A
     : definition.command
   const secretsToRedact = [
     ...Object.values(secretValues),
-    ...(managed ? [...Object.values(managed.query), ...Object.values(managed.headers)] : []),
+    ...(managed
+      ? [
+        ...Object.values(managed.query),
+        ...Object.values(managed.query).map(value => encodeURIComponent(value)),
+        ...Object.values(managed.headers),
+      ]
+      : []),
   ]
-  const config = await nativeConfig(ctx, definition, secretValues, managed)
+  const config = await nativeConfig(ctx, definition, secretValues, secretsToRedact, managed, resolveHubToken)
   signal.throwIfAborted()
   const scope = createScope(ctx, scopeOf(ctx) ?? {})
   let latest: McpConnectionStatus = { serverName: definition.id, state: 'connecting', generation: 0, toolCount: 0, observedAt: Date.now() }

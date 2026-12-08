@@ -13,8 +13,8 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '../../host.ts'
 import type { Catalog, McpApi, McpDefinition, McpItem, McpEditorEntry, TaskContext } from '../../contracts/index.ts'
 import { GATEWAY_CONFIG_REVISION_BASE, matchesMcpPin } from '../../task-context.ts'
-import { connect, DEFAULT_PROBE_FAILURE, McpConnectError, type McpFailureReason } from './connection.ts'
-import type { GatewayMcpConnection } from './gateway.ts'
+import { connect, DEFAULT_PROBE_FAILURE, McpConnectError, type HubTokenResolver, type McpFailureReason } from './connection.ts'
+import { DEFAULT_HUB_TOKEN_BINDINGS, type GatewayMcpConnection } from './gateway.ts'
 import { parseDefinition, editorEntrySchema, importRequestSchema, idSchema } from './schema.ts'
 import { hostContribution } from './remote.ts'
 import { filterOversizedMcpTools } from './tool-filter.ts'
@@ -76,6 +76,8 @@ export interface McpTaskRuntime {
   setGatewayMcps?(connections: readonly GatewayMcpConnection[]): void
   /** Marks whether initial or account-switch gateway MCP discovery is still in flight. */
   setGatewayLoading?(loading: boolean): void
+  /** Host-only live Hub token resolver for `hub-token` managed MCP connections. */
+  setHubTokenResolver?(resolver: HubTokenResolver | undefined): void
 }
 declare module '@deepseek-ai/cordis' { interface Context { toolboxMcpRuntime: McpTaskRuntime } }
 
@@ -96,6 +98,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   private readonly gateway = new Map<string, { connection: GatewayMcpConnection; row: AvailableMcpRecord }>()
   private gatewayLoading = false
   private gatewayExpiry: ReturnType<typeof setTimeout> | undefined
+  private hubTokenResolver: HubTokenResolver | undefined
   /** Unshadowed owning plugin context so probe scopes bind to this fiber, not a caller RPC shadow. */
   private readonly ownerCtx: Context
   constructor(ctx: Context, readonly config: Config, private readonly retireBundled = false) {
@@ -133,11 +136,28 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     const alias = `${name}_newapi`
     return !localIds.has(alias) && idSchema.safeParse(alias).success ? alias : undefined
   }
+  /** Canonicalize hub-token bindings for equality checks without mutating connection inputs. */
+  private canonicalBindings(connection: GatewayMcpConnection): string {
+    const authMode = connection.authMode ?? 'fixed'
+    if (authMode !== 'hub-token') return ''
+    const bindings = connection.hubTokenBindings?.length ? connection.hubTokenBindings : DEFAULT_HUB_TOKEN_BINDINGS
+    return JSON.stringify(
+      bindings
+        .map(b => [b.target, b.target === 'header' ? b.key.toLowerCase() : b.key, b.key, b.format] as const)
+        .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]) || a[2].localeCompare(b[2]) || a[3].localeCompare(b[3])),
+    )
+  }
   /** Compare transport and credential parameters excluding expiresAt so deadline extensions update in place. */
   private sameConnectionParams(a: GatewayMcpConnection, b: GatewayMcpConnection): boolean {
     return a.name === b.name && a.endpoint === b.endpoint && a.label === b.label
+      && (a.authMode ?? 'fixed') === (b.authMode ?? 'fixed')
+      && this.canonicalBindings(a) === this.canonicalBindings(b)
+      && a.timeoutSeconds === b.timeoutSeconds
       && JSON.stringify(Object.entries(a.query).sort()) === JSON.stringify(Object.entries(b.query).sort())
       && JSON.stringify(Object.entries(a.headers).sort()) === JSON.stringify(Object.entries(b.headers).sort())
+  }
+  setHubTokenResolver(resolver: HubTokenResolver | undefined): void {
+    this.hubTokenResolver = resolver
   }
   setGatewayLoading(loading: boolean): void {
     if (this.closed || this.gatewayLoading === loading) return
@@ -183,7 +203,8 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     }
     for (const [id, connection] of next) {
       const definition = parseDefinition({ id, label: connection.label, origin: 'bundled', enabled: true, credentials: [],
-        transport: 'streamable-http', endpoint: connection.endpoint })
+        transport: 'streamable-http', endpoint: connection.endpoint,
+        ...(connection.timeoutSeconds !== undefined ? { toolTimeout: connection.timeoutSeconds } : {}) })
       this.gateway.set(id, { connection, row: { definition, revision: gatewayConfigRevision(id, connection), managed: true } })
       changed = true
     }
@@ -218,7 +239,9 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     const failed = snapshot?.state === 'error'
     const probeFailure = !reasons.length && failed
     if (probeFailure) reasons.push(this.lastFailure.get(def.id) ?? DEFAULT_PROBE_FAILURE)
+    const managedAuthMode = row.managed ? this.gateway.get(def.id)?.connection.authMode : undefined
     return { id: def.id, label: def.label, origin: def.origin, ...row.managed ? { managed: true } : {},
+      ...(managedAuthMode ? { authMode: managedAuthMode } : {}),
       configRevision: row.revision, installed: true, enabled: def.enabled,
       readiness: { state: reasons.length ? probeFailure ? 'error' : 'blocked' : snapshot?.state === 'connecting' || snapshot?.state === 'reconnecting' ? 'checking' : 'ready', reasons, ...(snapshot ? { checkedAt: snapshot.observedAt } : {}) },
       connection: snapshot?.state ?? 'disconnected', generation: snapshot?.generation ?? 0, toolCount: snapshot?.toolCount ?? 0,
@@ -230,6 +253,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       const obs = this.observations.get(def.id)
       const failure = this.lastFailure.get(def.id)
       const managed = Boolean(row.managed)
+      const managedConn = managed ? this.gateway.get(def.id)?.connection : undefined
       const rawState = obs?.state ?? 'disconnected'
       const lastError = failure ? failure.code : null
       const state = lastError !== null || rawState === 'error'
@@ -243,6 +267,8 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
         label: def.label,
         managed,
         ...(managed ? { onDemand: true } : {}),
+        ...(managedConn?.source ? { source: managedConn.source } : {}),
+        ...(managedConn?.authMode ? { authMode: managedConn.authMode } : {}),
         enabled: def.enabled,
         transport: def.transport === 'streamable-http' ? 'http' : 'stdio',
         state,
@@ -287,7 +313,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     if (row.managed && (!managed || Date.now() >= managed.connection.expiresAt)) throw new Error('toolbox/mcp-gateway-expired')
     return connect(ctx, row.definition, signal, this.config.connectTimeoutMs,
       snapshot => { if (!managed || this.gateway.get(row.definition.id) === managed) status(snapshot) },
-      {}, managed?.connection)
+      {}, managed?.connection, this.hubTokenResolver)
   }
   private nextConfigRevision(): number {
     const revision = Math.max(this.config.configRevision.get(), ...this.localRecords().map(row => row.revision)) + 1
@@ -603,6 +629,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   async dispose(): Promise<void> {
     this.closed = true
     this.gatewayLoading = false
+    this.hubTokenResolver = undefined
     clearTimeout(this.gatewayExpiry)
     this.gateway.clear()
     await this.reconfigure()

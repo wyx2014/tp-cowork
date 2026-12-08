@@ -71,7 +71,7 @@ export function Mcp({ load, available, t, query, actions }: SectionProps & { loa
     {!!visible.length && !rows.length && <p className="tp-toolbox-empty">{t('noMatches')}</p>}
     <div ref={gridRef} className="tp-toolbox-grid">{rows.map(item => <article className="tp-toolbox-card" key={item.id}>
       <div className="tp-toolbox-card-body"><header><h3 className="tp-capability-heading"><img src={mcpIcon(item.id)} alt="" /><span>{item.label}</span></h3><ReadinessBadge value={item.readiness} t={t} /></header>
-      <p className="tp-toolbox-card-description">{t(item.enabled ? 'enabled' : 'disabled')} · {t('tools')}: {item.toolCount}</p><Reasons value={item.readiness} />
+      <p className="tp-toolbox-card-description">{t(item.enabled ? 'enabled' : 'disabled')} · {t('tools')}: {item.toolCount}{item.authMode === 'hub-token' ? ` · ${t('mcpAuthHubToken')}` : ''}</p><Reasons value={item.readiness} />
       {!!item.credentials.length && <ul className="tp-toolbox-card-credentials">{item.credentials.map(credential => <li key={credential.ref}>{credential.ref}: {t(credential.configured ? 'configured' : 'missing')}</li>)}</ul>}</div>
       <div className="tp-toolbox-actions">{!item.managed && <><Button id={`${editorId}-edit-${item.id}`} disabled={!mutable} onClick={event => openEditor({ item, revision: load.value!.revision, scrollTop: event.currentTarget.closest('.tp-toolbox')?.scrollTop ?? 0 })}>{t('edit')}</Button>
         <Button disabled={!mutable} onClick={() => { void operation.run(async () => { await actions.mcpEnable({ id: item.id, enabled: !item.enabled, expectedRevision: load.value!.revision }); await actions.refresh() }) }}>{t(item.enabled ? 'disable' : 'enable')}</Button></>}
