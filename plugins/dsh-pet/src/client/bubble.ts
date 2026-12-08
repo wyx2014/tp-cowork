@@ -24,6 +24,7 @@ import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import type * as ReactNS from 'react';
 import type { jsx } from 'react/jsx-runtime';
 import { ROUTE_PATH } from '../shared/constants.ts';
+import { notifyIconUrl, workBubbleTitle } from '../shared/notify.ts';
 import { WHISPER_FONT_MIN_PX, WHISPER_FONT_SCALE } from '../shared/fonts.ts';
 import type { EnvState } from '../shared/state.ts';
 import { envBubbleView } from '../shared/env-view.ts';
@@ -40,29 +41,62 @@ const WHISPER_POP_MS = 420;
 const bubbleCss = [
   // 本地字体：由 host 从 assets/fonts 提供；font-display:swap 先回退后切换。
   `@font-face{font-family:"NotoSansSC";src:url("${ROUTE_PATH}/font/NotoSansSC-VF.woff") format("woff");font-display:swap;font-weight:100 900}`,
-  '.dsh-pet-bubble{position:absolute;left:50%;transform:translateX(-50%);' +
+  '.dsh-pet-bubble{position:absolute;left:50%;transform:translateX(-50%) translateY(4px) scale(.985);' +
     'bottom:calc(100% - var(--dsh-pet-size)*0.108);' +
     'width:max-content;min-width:calc(var(--f)*5.7143);max-width:min(calc(var(--f)*16),100%);' +
     // 钉死 content-box：宿主可能全局设了 border-box，让 min/max-width 把内边距算进去，
     // 表现为「明明还有空位却折行」；桌面端同样钉死，两端一致。
     'box-sizing:content-box;' +
     'padding:calc(var(--f)*0.4835) calc(var(--f)*0.6593);' +
-    'border-radius:calc(var(--f)*0.7692);' +
-    'background:rgba(255,255,255,.92);' +
+    'border-radius:calc(var(--f)*0.82);' +
+    'border:1px solid rgba(15,23,42,.08);' +
+    'background:linear-gradient(180deg,rgba(255,255,255,.96) 0%,rgba(248,250,253,.93) 100%);' +
     '--f0:var(--dsh-pet-font-bubble,calc(var(--dsh-pet-size)*0.0455));--f:var(--f0);' +
-    'color:#2b2b2b;font-family:var(--dsh-pet-font-family,"NotoSansSC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif);' +
-    'font-size:var(--f);line-height:1.6;z-index:3;pointer-events:none;' +
-    'box-shadow:0 calc(var(--f)*0.1978) calc(var(--f)*0.7692) rgba(0,0,0,.14),0 1px 3px rgba(0,0,0,.08);' +
-    'backdrop-filter:blur(6px);opacity:0;transition:opacity .25s ease;' +
+    'color:#1e293b;font-family:var(--dsh-pet-font-family,"NotoSansSC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif);' +
+    'font-size:var(--f);line-height:1.55;z-index:3;pointer-events:none;' +
+    'box-shadow:0 calc(var(--f)*0.42) calc(var(--f)*1.25) rgba(15,23,42,.12),0 calc(var(--f)*0.12) calc(var(--f)*0.35) rgba(15,23,42,.06),inset 0 1px 0 rgba(255,255,255,.92);' +
+    'backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);' +
+    'opacity:0;transition:opacity .24s cubic-bezier(.22,1,.36,1),transform .24s cubic-bezier(.22,1,.36,1),box-shadow .2s ease,border-color .2s ease;' +
     'white-space:normal;overflow-wrap:break-word}',
   // 底部尾巴：小三角指向下方宠物，尺寸锚字号。
   '.dsh-pet-bubble::after{content:"";position:absolute;left:50%;bottom:calc(var(--f)*-0.3736);' +
     'transform:translateX(-50%);border:calc(var(--f)*0.3736) solid transparent;' +
-    'border-top-color:rgba(255,255,255,.92);border-bottom:none}',
-  '.dsh-pet-bubble.is-on{opacity:1}',
+    'border-top-color:rgba(249,251,254,.95);border-bottom:none;' +
+    'filter:drop-shadow(0 1px 1px rgba(15,23,42,.08))}',
+  '.dsh-pet-bubble.is-on{opacity:1;transform:translateX(-50%) translateY(0) scale(1)}',
+  '.dsh-pet-bubble.is-on.is-clickable:hover{transform:translateX(-50%) translateY(-1.5px) scale(1);' +
+    'border-color:rgba(37,99,235,.22);' +
+    'box-shadow:0 calc(var(--f)*0.52) calc(var(--f)*1.45) rgba(15,23,42,.16),0 calc(var(--f)*0.16) calc(var(--f)*0.42) rgba(37,99,235,.08),inset 0 1px 0 rgba(255,255,255,.95)}',
   // 碎碎念 / 对话变体：字号按 0.7473 派生并守住可读下限（≥ 13.5px），避免小宠或旧配置字号过小。
   `.dsh-pet-bubble.dsh-pet-whisper{font-size:max(${WHISPER_FONT_MIN_PX}px,calc(var(--f)*${WHISPER_FONT_SCALE}));` +
     'min-width:calc(var(--f)*2.1978);max-width:min(calc(var(--f)*10.989),100%)}',
+  // 桌宠工作状态 / 完成通知卡片：3D 图标 + 语义标题 + 清晰正文 + 克制关闭按钮。
+  '.dsh-pet-bubble.dsh-pet-notify-card{box-sizing:border-box;bottom:calc(100% - var(--dsh-pet-size)*0.06);' +
+    'padding:11px 12px 11px 11px;border-radius:16px;min-width:224px;max-width:min(312px,calc(100% + 40px))}',
+  '.dsh-pet-bubble .pet-notify-card{display:flex;align-items:center;gap:11px}',
+  '.dsh-pet-bubble .pet-notify-icon-wrap{position:relative;flex:none;width:46px;height:46px;border-radius:13px;padding:1px;' +
+    'background:radial-gradient(circle at 50% 35%,rgba(239,246,255,.98) 0%,rgba(219,234,254,.58) 72%,rgba(219,234,254,.16) 100%);' +
+    'border:1px solid rgba(59,130,246,.16);box-shadow:inset 0 1px 0 rgba(255,255,255,.92),0 2px 8px rgba(37,99,235,.1);' +
+    'display:flex;align-items:center;justify-content:center}',
+  '.dsh-pet-bubble .pet-notify-icon{width:100%;height:100%;object-fit:contain;display:block;' +
+    'filter:drop-shadow(0 3px 6px rgba(30,64,175,.22))}',
+  '.dsh-pet-bubble .pet-notify-dot{position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border-radius:999px;' +
+    'background:#3b82f6;border:2px solid #fff;box-shadow:0 1px 3px rgba(15,23,42,.22)}',
+  '.dsh-pet-bubble .pet-notify-dot.is-success{background:#10b981}',
+  '.dsh-pet-bubble .pet-notify-dot.is-error{background:#ef4444}',
+  '.dsh-pet-bubble .pet-notify-dot.is-waiting{background:#f59e0b}',
+  '.dsh-pet-bubble .pet-notify-body{min-width:0;flex:1 1 auto;display:flex;flex-direction:column;gap:2px}',
+  '.dsh-pet-bubble .pet-notify-head{font-size:12px;font-weight:600;line-height:1.3;letter-spacing:.01em;color:#1d4ed8}',
+  '.dsh-pet-bubble .pet-notify-head.is-success{color:#047857}',
+  '.dsh-pet-bubble .pet-notify-head.is-error{color:#dc2626}',
+  '.dsh-pet-bubble .pet-notify-head.is-waiting{color:#b45309}',
+  `.dsh-pet-bubble .pet-notify-text{font-size:max(${WHISPER_FONT_MIN_PX}px,calc(var(--f)*${WHISPER_FONT_SCALE}));line-height:1.45;color:#334155;white-space:normal;overflow-wrap:break-word}`,
+  '.dsh-pet-bubble .pet-notify-close{flex:none;align-self:flex-start;width:24px;height:24px;margin:-1px -2px 0 2px;padding:0;' +
+    'border:none;border-radius:999px;background:transparent;color:rgba(71,85,105,.56);cursor:pointer;' +
+    'display:inline-flex;align-items:center;justify-content:center;transition:background-color .16s ease,color .16s ease}',
+  '.dsh-pet-bubble .pet-notify-close:hover{background:rgba(15,23,42,.07);color:#0f172a}',
+  '.dsh-pet-bubble .pet-notify-close svg{width:13px;height:13px;display:block}',
+  '@media (prefers-reduced-motion:reduce){.dsh-pet-bubble{transition:opacity .15s ease;transform:translateX(-50%)}.dsh-pet-bubble.is-on,.dsh-pet-bubble.is-on.is-clickable:hover{transform:translateX(-50%)}}',
   // 配图样式在 shared 的 MEME_BUBBLE_CSS，这里只保留标题与行样式。
   '.dsh-pet-bubble .pet-bub-title{font-size:calc(var(--f)*0.7692);color:rgba(43,43,43,.6);margin-bottom:calc(var(--f)*0.1978)}',
   '.dsh-pet-bubble .pet-bub-row{display:flex;justify-content:space-between;gap:calc(var(--f)*0.6593);flex-wrap:wrap}',
@@ -352,9 +386,14 @@ export function makeWhisperBubble(rt: {
   url?: string;
   assetRoot?: string;
   on: boolean;
+  /** 语音状态角标（仅手动播报时提供）。 */
   voiceState?: 'idle' | 'loading' | 'ready' | 'failed';
+  /** 工作状态档位：传入时渲染带 3D 图标的精致通知卡片。 */
+  workState?: string;
   /** 可点时的回调；工作状态气泡用它跳会话，缺省即不可点。 */
   onClick?: (e: ReactNS.MouseEvent<HTMLDivElement>) => void;
+  /** 关闭通知气泡回调（独立热区，不触发跳会话）。 */
+  onDismiss?: () => void;
   /** 戳破回调：消失动画播完才调它；缺省即不可戳破。 */
   onPop?: () => void;
 }) => ReactNode {
@@ -369,7 +408,9 @@ export function makeWhisperBubble(rt: {
     assetRoot,
     on,
     voiceState = 'idle',
+    workState,
     onClick,
+    onDismiss,
     onPop,
   }: {
     text: string;
@@ -378,7 +419,9 @@ export function makeWhisperBubble(rt: {
     assetRoot?: string;
     on: boolean;
     voiceState?: 'idle' | 'loading' | 'ready' | 'failed';
+    workState?: string;
     onClick?: (e: ReactNS.MouseEvent<HTMLDivElement>) => void;
+    onDismiss?: () => void;
     onPop?: () => void;
   }) {
     // 戳破中：内容仍挂着，只是正在播消失动画；动画走完才由 onPop 收掉气泡。
@@ -405,23 +448,84 @@ export function makeWhisperBubble(rt: {
     const href = String(url ?? '').trim();
     // 配图二选一：url 直接用，image 按素材根拼路径；判别位在字段名上，不靠 startsWith 嗅探。
     const src = href || (key ? memeImageUrl(key, ROUTE_PATH, assetRoot) : '');
-    const body = src
-      ? [
-          h('img', {
-            key: 'img',
-            className: MEME_IMG_CLASS,
-            // 名称形态拼本页路由前缀；url 形态是完整地址，与本页 origin 无关。
-            src,
-            alt: key || href,
-          }),
-          rowsToNodes(h, rows),
-        ]
-      : rowsToNodes(h, rows);
-    // 两种可点语义共用命中样式：跳会话（工作气泡）与戳破（说话气泡）。
-    const interactive = onPop !== undefined || onClick !== undefined;
+    const notifyTitle = src ? null : workBubbleTitle(workState);
+    const toneClass =
+      workState === 'success'
+        ? ' is-success'
+        : workState === 'error'
+          ? ' is-error'
+          : workState === 'waiting'
+            ? ' is-waiting'
+            : '';
+    const body = notifyTitle
+      ? h('div', {
+          className: 'pet-notify-card',
+          children: [
+            h('div', {
+              key: 'icon',
+              className: 'pet-notify-icon-wrap',
+              children: [
+                h('img', {
+                  key: 'img',
+                  className: 'pet-notify-icon',
+                  src: notifyIconUrl(ROUTE_PATH),
+                  alt: '',
+                }),
+                h('span', { key: 'dot', className: 'pet-notify-dot' + toneClass, 'aria-hidden': 'true' }),
+              ],
+            }),
+            h('div', {
+              key: 'body',
+              className: 'pet-notify-body',
+              children: [
+                h('div', { key: 'head', className: 'pet-notify-head' + toneClass, children: notifyTitle }),
+                h('div', { key: 'text', className: 'pet-notify-text', children: text }),
+              ],
+            }),
+            onDismiss
+              ? h('button', {
+                  key: 'close',
+                  type: 'button',
+                  className: 'pet-notify-close',
+                  'aria-label': '关闭通知',
+                  onClick: (e: ReactNS.MouseEvent<HTMLButtonElement>) => {
+                    e.stopPropagation();
+                    onDismiss();
+                  },
+                  children: h('svg', {
+                    viewBox: '0 0 16 16',
+                    fill: 'none',
+                    stroke: 'currentColor',
+                    strokeWidth: 1.8,
+                    strokeLinecap: 'round',
+                    children: [
+                      h('line', { key: 'a', x1: 4, y1: 4, x2: 12, y2: 12 }),
+                      h('line', { key: 'b', x1: 12, y1: 4, x2: 4, y2: 12 }),
+                    ],
+                  }),
+                })
+              : null,
+          ],
+        })
+      : src
+        ? [
+            h('img', {
+              key: 'img',
+              className: MEME_IMG_CLASS,
+              // 名称形态拼本页路由前缀；url 形态是完整地址，与本页 origin 无关。
+              src,
+              alt: key || href,
+            }),
+            rowsToNodes(h, rows),
+          ]
+        : rowsToNodes(h, rows);
+    // 两种可点语义共用命中样式：跳会话（工作气泡）与戳破（说话气泡）；带关闭按钮的通知卡也需要 pointer-events。
+    const interactive =
+      onPop !== undefined || onClick !== undefined || (notifyTitle !== null && onDismiss !== undefined);
     return h('div', {
       className:
         'dsh-pet-bubble dsh-pet-whisper' +
+        (notifyTitle ? ' dsh-pet-notify-card' : '') +
         (src ? ' ' + MEME_BUBBLE_CLASS : '') +
         (on ? ' is-on' : '') +
         (interactive ? ' is-clickable' : '') +

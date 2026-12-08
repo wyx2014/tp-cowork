@@ -366,13 +366,6 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({
         name: 'settings.general.item', id: 'current-version', priority: -10,
       }, () => null));
-      // Native notifications belong to the desktop shell; a plain browser has no bridge.
-      const notifications = window.dshDesktop?.notifications;
-      if (notifications) {
-        ctx.inject(['sessions', 'uiSession', 'uiWorkspace'], scope => {
-          scope.effect(() => watchSessionNotifications(scope, notifications, ctx.locale.bind('tpcowork'), () => generalPreferences.get().notificationSound), 'tpcowork: session notifications');
-        });
-      }
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
         name: 'conversation.input.dock', id: 'todo', order: 0, priority: -10, locale: 'tpcowork',
       }, TaskDock));

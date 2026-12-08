@@ -100,8 +100,12 @@ export type WhisperBubbleComponent = (props: {
   url?: string;
   assetRoot?: string;
   on: boolean;
+  /** 工作状态档位：传入时渲染带 3D 图标的精致通知卡片。 */
+  workState?: string;
   /** 可点时的回调；工作气泡用它跳会话，缺省即不可点。 */
   onClick?: (e: ReactNS.MouseEvent<HTMLDivElement>) => void;
+  /** 关闭通知气泡回调。 */
+  onDismiss?: () => void;
   /** 戳破回调；只有说话气泡给，工作状态气泡给的是 onClick。 */
   onPop?: () => void;
 }) => ReactNode;
@@ -148,6 +152,8 @@ export interface BubbleSlotsInput {
   workStatusEnabled: boolean;
   /** 工作状态是否处于终态。 */
   workTerminal: boolean;
+  /** 当前工作状态档位（用于通知气泡语义标题与状态点）。 */
+  workState?: string | null;
   /** 当前展示条目所属会话；有值才把工作气泡做成可点。 */
   workSessionId?: string | null;
   /** 点工作气泡时跳过去；缺省即不可点（网页端直接切，桌面端由容器转发）。 */
@@ -385,6 +391,8 @@ export function createBubbleSlots(rt: BubbleSlotsRuntime, components: BubbleComp
         return h(WhisperBubble, {
           text: workText,
           on: workOn,
+          ...(input.workState ? { workState: input.workState } : {}),
+          onDismiss: hideWork,
           ...(onClick === undefined ? {} : { onClick }),
         });
       }

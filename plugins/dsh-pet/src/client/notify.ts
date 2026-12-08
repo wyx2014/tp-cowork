@@ -9,7 +9,13 @@
  * @module dsh-pet/src/client/notify
  */
 
-import { frameToToast, truncate, NOTIFY_ICONS as ICON_NAMES, type NotifyFrame } from '../shared/notify.ts';
+import {
+  frameToToast,
+  truncate,
+  notifyIconUrl,
+  NOTIFY_ICONS as ICON_NAMES,
+  type NotifyFrame,
+} from '../shared/notify.ts';
 import { BUILTIN_NOTIFY_ICON_VERSION, ROUTE_PATH } from '../shared/constants.ts';
 
 let pageVisible = typeof document !== 'undefined' && !document.hidden;
@@ -58,6 +64,9 @@ export function shouldRemind(whenFocused: boolean, pageActive: boolean): boolean
 
 /** 图标 URL；pic 路由由宿主提供（`assets/pic` → `/dsh-pet-7340/pic/<file>`），附带版本号避免升级后命中旧缓存。 */
 const PIC = (name: string): string => `${ROUTE_PATH}/pic/${name}.png?assets=${BUILTIN_NOTIFY_ICON_VERSION}`;
+
+/** 统一 3D 通知图标地址（系统通知与桌宠通知气泡共用）。 */
+export const NOTIFY_ICON_URL = notifyIconUrl(ROUTE_PATH);
 
 /** 图标 URL 表；文件名以 shared 为单一来源，设置页的测试通知也用它。 */
 export const NOTIFY_ICONS = {

@@ -34,8 +34,9 @@ interface NotifySessionLike {
  * 判据不可用（session / header 缺失或形状不对）→ 放行：宿主换字段形状不该让通知整体失效。
  */
 export function shouldNotifySession(session: unknown): boolean {
-  // 桌宠内部 Agent 会话不弹系统通知，避免每次和桌宠聊天都弹出「对话完成」。
-  if (isPetSessionId(sessionIdOf(session))) return false;
+  const id = sessionIdOf(session);
+  // 桌宠内部 Agent 会话与定时自动化会话各自有独立反馈通道，不走通用会话通知，避免重复弹窗。
+  if (isPetSessionId(id) || id.startsWith('automation-')) return false;
   const header = (session as NotifySessionLike | null)?.header;
   if (!header || typeof header !== 'object') return true;
   if (header.origin === 'subagent') return false;

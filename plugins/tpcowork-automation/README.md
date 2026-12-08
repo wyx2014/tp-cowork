@@ -27,7 +27,7 @@ node scripts/desktop-plugin.mjs install automation
 
 首次成功目录只建立终态基线，不弹历史通知。后续按 runId 去重 completed/error，running/run_bound 与带 skippedReason 的跳过记录不通知且不计未读，已读终态不再通知；重连、Host revision 重置、离页及临时移除不清空去重集合。结果只以系统通知告知，不在页面内绘制 Toast；通知点击选择 schedules 下的指定 task/run 详情，不创建 Session。none 详情等待明确确认；once reminder 的确认移除任务和记录，循环提醒保留已读历史。目标已不在最近20条记录中时显示记录已移除。
 
-桌面应用中经 `dshDesktop.notifications` 由主进程显示原生系统通知（参照 ZCode：任一应用窗口聚焦时不显示，同一运行三秒内去重，点击先恢复并聚焦窗口再打开详情）；Windows 安装版以安装器快捷方式的 AppUserModelID 投递。普通浏览器中回退到 Web Notification，仅在现有权限为 granted 时尝试，不请求或修改系统权限。设置 › 通用中的“任务通知”开关同时控制自动化结果与会话通知。Client 卸载清除刷新定时器、订阅、通知点击订阅及原生处理器；Host 停用也会唤醒并结束等待中的订阅。数据仍由 Host 保留。
+桌面应用中经 `dshDesktop.notifications` 由主进程显示原生系统通知（参照 ZCode：任一应用窗口聚焦时不显示，同一运行三秒内去重，点击先恢复并聚焦窗口再打开详情）；Windows 安装版以安装器快捷方式的 AppUserModelID 投递。普通浏览器中回退到 Web Notification，仅在现有权限为 granted 时尝试，不请求或修改系统权限；默认开启（普通会话通知统一由 `dsh-pet` 负责）。Client 卸载清除刷新定时器、订阅、通知点击订阅及原生处理器；Host 停用也会唤醒并结束等待中的订阅。数据仍由 Host 保留。
 
 `tests/run-monitor.spec.ts` 和 `tests/transport.spec.ts` 覆盖终态去重、初次失败后基线、旧读/推送/写入竞争、已读单调、两秒离页刷新、晚响应、真实 Gateway 流与双端卸载。`tests/sync-browser-smoke.mjs` 验证构建产物的真实 Host/Client Gateway、JSON 存储、HTTP 流、跨页系统通知（页面内以桥接桩记录）、第二客户端已读/删除、断线和 Host 重开；外层 layout 是夹具。`--electron` 额外要求真实原生 show 事件；`--native-click` 还要求120秒内发生可信系统点击，并验证窗口由失焦转为聚焦及准确的 task/run 详情（同一任务含多条运行），none 仍须显式确认。本机 Electron 43 主进程仍返回 `Notifications are not allowed for this application`。成员已授权开启 Electron 通知，但 macOS 拒绝 osascript 辅助访问，无法操作系统开关及横幅；历史08交付曾因该缺口 blocked；当前状态与复验结果以 TPCO-10-delivery.md 为准。需人工开启通知并点击，或取得辅助功能访问后复验；未更改系统权限。
 

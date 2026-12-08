@@ -133,6 +133,7 @@ export function createCardRuntime(rt: PetRuntime) {
       env: env ?? null,
       workStatusEnabled: cfg.workStatusEnabled,
       workTerminal: workStatus?.state === 'success' || workStatus?.state === 'error',
+      workState: workStatus?.state ?? null,
       workSessionId: workStatus?.sessionId ?? null,
       ...(onFocusSession === undefined ? {} : { onFocusSession }),
     });

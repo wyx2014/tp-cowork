@@ -165,8 +165,9 @@ describe('shouldNotifySession —— 会话门（issue #82）', () => {
     },
   };
 
-  test('子代理（origin=subagent）→ 不发', () => {
+  test('子代理（origin=subagent）与自动化会话（automation-*）→ 不发', () => {
     assert.equal(shouldNotifySession(subagent), false);
+    assert.equal(shouldNotifySession({ id: 'automation-run-1', header: { id: 'automation-run-1' } }), false);
   });
 
   test('origin 缺失但 delegationDepth>0（子代理被 fork 后）→ 不发', () => {

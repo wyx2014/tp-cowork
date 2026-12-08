@@ -169,8 +169,14 @@ Object.assign(PetSprite.prototype, {
     this.hit.setAttribute('aria-label', this.pet.name);
     this.bubble = document.createElement('div');
     this.bubble.className = 'pet-bubble';
-    // 气泡点击按当前槽位分流：说话气泡戳破、工作气泡跳会话、余额气泡切页。都就地吞掉事件，别落到下面的本体命中层。
+    // 气泡点击按当前槽位分流：关闭按钮收起工作气泡、说话气泡戳破、工作气泡跳会话、余额气泡切页。都就地吞掉事件，别落到下面的本体命中层。
     this.bubble.addEventListener('click', (e) => {
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest('[data-pet-notify-close]')) {
+        e.stopPropagation();
+        e.preventDefault();
+        this.dismissWorkBubble();
+        return;
+      }
       if (this.whisperClickable()) {
         e.stopPropagation();
         e.preventDefault();
@@ -201,6 +207,16 @@ Object.assign(PetSprite.prototype, {
     this.el.appendChild(stage);
     rootEl.appendChild(this.el);
     this.position();
+  },
+
+  /** 收起当前工作状态通知气泡（关闭按钮点击时调用，不影响动画与会话状态）。 */
+  dismissWorkBubble() {
+    if (this.workTimer !== null) {
+      window.clearTimeout(this.workTimer);
+      this.workTimer = null;
+    }
+    this.workOn = false;
+    this.renderBubble();
   },
 
   /** 绑定指针、窗口与碰撞广播；一次性 AbortController 在 dispose 里统一取消。 */

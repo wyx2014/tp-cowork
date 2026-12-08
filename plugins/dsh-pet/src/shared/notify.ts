@@ -5,15 +5,51 @@
  * 纯函数无副作用：帧形状不匹配或不认识的类型一律返回 null，不弹也不报错。
  * @module dsh-pet/src/shared/notify
  */
+import { BUILTIN_NOTIFY_ICON_VERSION } from './constants.ts';
+
+/** 统一 3D 通知图标文件名（不含扩展名）；对应包内 `assets/pic/notify-icon.png`。 */
+export const NOTIFY_ICON_NAME = 'notify-icon';
+
 /** 通知图标文件名（不含扩展名）；浏览器半侧拼完整 URL：/dsh-pet-7340/pic/<name>.png。 */
 export const NOTIFY_ICONS = {
-  done: 'notify-done',
-  error: 'notify-error',
-  truncated: 'notify-truncated',
-  approval: 'notify-approval',
-  question: 'notify-question',
-  test: 'notify-test',
+  done: NOTIFY_ICON_NAME,
+  error: NOTIFY_ICON_NAME,
+  truncated: NOTIFY_ICON_NAME,
+  approval: NOTIFY_ICON_NAME,
+  question: NOTIFY_ICON_NAME,
+  test: NOTIFY_ICON_NAME,
 } as const;
+
+/**
+ * 拼出 3D 通知图标的完整 URL，并附带缓存刷新版本参数。
+ *
+ * @param basePath - 路由前缀（网页端传 `ROUTE_PATH`，桌面 Helper 传 `BASE`）。
+ * @returns 可直接赋给 `<img src>` 或 `NotificationOptions.icon` 的地址。
+ */
+export function notifyIconUrl(basePath: string): string {
+  return `${basePath}/pic/${NOTIFY_ICON_NAME}.png?assets=${BUILTIN_NOTIFY_ICON_VERSION}`;
+}
+
+/** 工作状态气泡卡片的语义标题；两端（网页与桌面 Helper）共享同一套文案。 */
+const WORK_BUBBLE_TITLES: Readonly<Record<string, string>> = {
+  thinking: '正在思考',
+  working: '正在处理',
+  result: '阶段完成',
+  waiting: '等待你的确认',
+  success: '任务已完成',
+  error: '执行遇到问题',
+};
+
+/**
+ * 取工作状态对应的气泡通知标题。
+ *
+ * @param state - 当前工作状态档位（thinking / working / result / waiting / success / error）。
+ * @returns 语义标题；未知或空闲态返回 `null`。
+ */
+export function workBubbleTitle(state: string | null | undefined): string | null {
+  if (!state) return null;
+  return WORK_BUBBLE_TITLES[state] ?? null;
+}
 
 /** 文案截断长度上限（字符）。 */
 export const MAX_BODY = 80;
@@ -80,7 +116,7 @@ export function frameToToast(
         // 再缀一个「对话完成」只是占位，多会话时反而挤掉了认人的信息。
         return {
           title: sessionNameOf(sessionTitle) ?? '对话完成',
-          body: text ? truncate(text) : '',
+          body: text ? truncate(text) : '任务已完成，点击查看详情',
           icon: NOTIFY_ICONS.done,
         };
       }
