@@ -532,8 +532,8 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     mode = 'fallback'
     await login()
     await vi.waitFor(() => expect(ctx.tpcoworkGateway.status).toBe('active'))
+    await vi.waitFor(() => expect(loadingEvents).toEqual([true, false]))
     expect(currentLoading).toBe(false)
-    expect(loadingEvents).toEqual([true, false])
 
     // 5. Account switch triggers loading=true -> false even when gateway MCP fetch returns 500.
     loadingEvents.length = 0

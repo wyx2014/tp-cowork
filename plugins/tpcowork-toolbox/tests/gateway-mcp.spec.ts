@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadGatewayMcps } from '../src/host/mcp/gateway.ts'
+import { DEFAULT_HUB_TOKEN_BINDINGS, loadGatewayMcps, parseSkillHubMcpCatalog } from '../src/host/mcp/gateway.ts'
 
 const base = 'https://gateway.example/modelgw/v1'
 const expiresAt = Date.now() + 60_000
@@ -68,5 +68,170 @@ describe('gateway MCP discovery', () => {
     mockGateway({ 'my-servers': () => new Response(null, { status: 500 }) })
     await expect(loadGatewayMcps(base, 'sk-key', expiresAt, new AbortController().signal)).rejects.toThrow('unavailable')
     expect(await loadGatewayMcps('https://gateway.example/other', 'sk-key', expiresAt, new AbortController().signal)).toEqual([])
+  })
+})
+
+describe('parseSkillHubMcpCatalog', () => {
+  it('parses enveloped and raw managed catalogs across none, fixed, and hub-token auth modes', () => {
+    const rawCatalog = {
+      managed: true,
+      revision: 'rev-42',
+      servers: [
+        {
+          name: 'a'.repeat(32),
+          displayName: '',
+          description: null,
+          protocolType: 'streamableHttp',
+          endpoint: 'https://open.example/mcp',
+          authMode: 'none',
+        },
+        {
+          name: 'juyuan-ds-mcp',
+          displayName: '聚源金融数据',
+          description: '金融行情与财务数据',
+          protocolType: 'streamableHttp',
+          endpoint: 'https://api.gildata.com/mcp-servers/juyuan',
+          authMode: 'fixed',
+          query: { token: 'fixed-q' },
+          headers: { 'X-Vendor-Key': 'fixed-h' },
+          timeoutSeconds: 90,
+        },
+        {
+          name: 'erp_assistant',
+          displayName: '内部 ERP',
+          protocolType: 'streamableHttp',
+          endpoint: 'https://erp.internal.example/mcp',
+          authMode: 'hub-token',
+        },
+        {
+          name: 'oa-gateway',
+          displayName: '内部 OA',
+          protocolType: 'streamableHttp',
+          endpoint: 'https://oa.internal.example/mcp',
+          authMode: 'hub-token',
+          headers: { 'X-Client': 'tpcowork' },
+          hubTokenBindings: [
+            { target: 'header', key: 'X-Hub-Token', format: 'raw' },
+            { target: 'query', key: 'access_token', format: 'raw' },
+          ],
+        },
+      ],
+    }
+
+    const fromEnvelope = parseSkillHubMcpCatalog({ code: 200, message: 'ok', data: rawCatalog }, expiresAt)
+    const fromRaw = parseSkillHubMcpCatalog(rawCatalog, expiresAt)
+    expect(fromEnvelope).toEqual(fromRaw)
+    expect(fromEnvelope).toEqual({
+      managed: true,
+      revision: 'rev-42',
+      servers: [
+        {
+          name: 'a'.repeat(32),
+          endpoint: 'https://open.example/mcp',
+          label: 'a'.repeat(32),
+          query: {},
+          headers: {},
+          authMode: 'none',
+          source: 'skillhub',
+          expiresAt,
+        },
+        {
+          name: 'juyuan-ds-mcp',
+          endpoint: 'https://api.gildata.com/mcp-servers/juyuan',
+          label: '聚源金融数据',
+          description: '金融行情与财务数据',
+          query: { token: 'fixed-q' },
+          headers: { 'X-Vendor-Key': 'fixed-h' },
+          authMode: 'fixed',
+          timeoutSeconds: 90,
+          source: 'skillhub',
+          expiresAt,
+        },
+        {
+          name: 'erp_assistant',
+          endpoint: 'https://erp.internal.example/mcp',
+          label: '内部 ERP',
+          query: {},
+          headers: {},
+          authMode: 'hub-token',
+          hubTokenBindings: [...DEFAULT_HUB_TOKEN_BINDINGS],
+          source: 'skillhub',
+          expiresAt,
+        },
+        {
+          name: 'oa-gateway',
+          endpoint: 'https://oa.internal.example/mcp',
+          label: '内部 OA',
+          query: {},
+          headers: { 'X-Client': 'tpcowork' },
+          authMode: 'hub-token',
+          hubTokenBindings: [
+            { target: 'header', key: 'X-Hub-Token', format: 'raw' },
+            { target: 'query', key: 'access_token', format: 'raw' },
+          ],
+          source: 'skillhub',
+          expiresAt,
+        },
+      ],
+    })
+  })
+
+  it('handles managed: false cleanly without requiring servers', () => {
+    expect(parseSkillHubMcpCatalog({ code: 200, data: { managed: false } }, expiresAt)).toEqual({
+      managed: false,
+      servers: [],
+    })
+    expect(parseSkillHubMcpCatalog({ managed: false, revision: 'rev-0', servers: [] }, expiresAt)).toEqual({
+      managed: false,
+      revision: 'rev-0',
+      servers: [],
+    })
+  })
+
+  it('skips malformed individual entries with credential-free warnings without failing valid siblings', () => {
+    const skipped = vi.fn()
+    const log = vi.fn()
+    const valid = {
+      name: 'good_server',
+      displayName: 'Good Server',
+      protocolType: 'streamableHttp',
+      endpoint: 'https://good.example/mcp',
+      authMode: 'none',
+    }
+    const result = parseSkillHubMcpCatalog({
+      managed: true,
+      servers: [
+        valid,
+        { ...valid, name: 'good_server' }, // duplicate
+        { ...valid, name: 'x'.repeat(33) }, // 33 chars (> 32)
+        { ...valid, name: 'UpperCase' }, // uppercase
+        { ...valid, name: '-leading-dash' }, // invalid leading char
+        { ...valid, name: 'sse_server', protocolType: 'sse' }, // unsupported protocol
+        { ...valid, name: 'userinfo_url', endpoint: 'https://user:TOP_SECRET_1@bad.example/mcp' },
+        { ...valid, name: 'query_url', endpoint: 'https://bad.example/mcp?token=TOP_SECRET_2' },
+        { ...valid, name: 'fragment_url', endpoint: 'https://bad.example/mcp#frag' },
+        { ...valid, name: 'ftp_url', endpoint: 'ftp://bad.example/mcp' },
+        { ...valid, name: 'bad_auth', authMode: 'oauth' },
+        { ...valid, name: 'bad_header', authMode: 'fixed', headers: { 'X-Test': 'val\r\ninjected' } },
+        { ...valid, name: 'bad_binding', authMode: 'hub-token', hubTokenBindings: [{ target: 'cookie', key: 'sid', format: 'raw' }] },
+      ],
+    }, expiresAt, { skipped, log })
+
+    expect(result.managed).toBe(true)
+    expect(result.servers).toHaveLength(1)
+    expect(result.servers[0]?.name).toBe('good_server')
+    expect(skipped).toHaveBeenCalledTimes(12)
+    expect(log).toHaveBeenCalledTimes(12)
+    expect(JSON.stringify(skipped.mock.calls)).not.toContain('TOP_SECRET')
+    expect(JSON.stringify(log.mock.calls)).not.toContain('TOP_SECRET')
+  })
+
+  it('throws on invalid top-level catalog shapes or non-200 envelopes', () => {
+    expect(() => parseSkillHubMcpCatalog(null, expiresAt)).toThrow()
+    expect(() => parseSkillHubMcpCatalog([], expiresAt)).toThrow()
+    expect(() => parseSkillHubMcpCatalog({ code: 500, data: { managed: true, servers: [] } }, expiresAt)).toThrow()
+    expect(() => parseSkillHubMcpCatalog({ managed: 'yes', servers: [] }, expiresAt)).toThrow()
+    expect(() => parseSkillHubMcpCatalog({ managed: true, servers: 'not-array' }, expiresAt)).toThrow()
+    expect(() => parseSkillHubMcpCatalog({ managed: true, revision: 123, servers: [] }, expiresAt)).toThrow()
   })
 })

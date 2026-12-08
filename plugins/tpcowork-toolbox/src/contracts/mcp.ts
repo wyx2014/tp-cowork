@@ -17,6 +17,7 @@ export interface McpItem {
   label: string
   origin: 'bundled' | 'custom'
   managed?: true
+  authMode?: 'none' | 'fixed' | 'hub-token'
   configRevision: number
   installed: boolean
   enabled: boolean

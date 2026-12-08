@@ -1,6 +1,6 @@
 export const mcpZh = {
   addMcpServer: '添加 MCP 服务', editMcpServer: '编辑 MCP 服务', mcpMethod: '添加方式', mcpRemote: '远程服务', mcpLocal: '本地程序', mcpImportConfig: '导入配置',
-  mcpServiceName: '服务名称', mcpServiceNamePlaceholder: '例如：公司知识库', mcpServerUrl: '服务地址', mcpAuth: '认证方式', mcpAuthNone: '无需认证', mcpAuthHeaders: 'API Key / 自定义请求头', mcpAccessToken: '访问令牌', mcpHeaders: '请求头',
+  mcpServiceName: '服务名称', mcpServiceNamePlaceholder: '例如：公司知识库', mcpServerUrl: '服务地址', mcpAuth: '认证方式', mcpAuthNone: '无需认证', mcpAuthHeaders: 'API Key / 自定义请求头', mcpAuthHubToken: '使用当前登录凭证', mcpAccessToken: '访问令牌', mcpHeaders: '请求头',
   mcpExecutable: '启动程序', mcpArguments: '启动参数', mcpAddArgument: '添加参数', mcpArgumentNumber: '参数 {number}', mcpRemoveArgument: '删除参数 {number}', mcpEnvironment: '环境变量',
   mcpAdvanced: '高级设置', mcpServerId: '服务标识', mcpAutoId: '自动生成', mcpProtocol: '传输协议', mcpWorkingDirectory: '工作目录', mcpOptional: '可选', mcpConnectTimeout: '连接超时（秒）', mcpToolTimeout: '工具超时（秒）',
   mcpTestConnection: '测试连接', mcpSaveConnect: '保存并连接', mcpSaveChanges: '保存修改', mcpTestPassed: '测试通过，发现 {count} 个工具', mcpTestFailed: '连接测试失败', mcpSavedConnectionFailed: '配置已保存，连接尚未成功。可以修改后重试，或关闭窗口稍后查看状态。',
@@ -12,7 +12,7 @@ export const mcpZh = {
 } as const
 export const mcpEn: Record<keyof typeof mcpZh, string> = {
   addMcpServer: 'Add MCP server', editMcpServer: 'Edit MCP server', mcpMethod: 'Connection method', mcpRemote: 'Remote server', mcpLocal: 'Local program', mcpImportConfig: 'Import config',
-  mcpServiceName: 'Service name', mcpServiceNamePlaceholder: 'e.g. Company knowledge base', mcpServerUrl: 'Server URL', mcpAuth: 'Authentication', mcpAuthNone: 'None', mcpAuthHeaders: 'API key / Custom headers', mcpAccessToken: 'Access token', mcpHeaders: 'Headers',
+  mcpServiceName: 'Service name', mcpServiceNamePlaceholder: 'e.g. Company knowledge base', mcpServerUrl: 'Server URL', mcpAuth: 'Authentication', mcpAuthNone: 'None', mcpAuthHeaders: 'API key / Custom headers', mcpAuthHubToken: 'Uses sign-in session', mcpAccessToken: 'Access token', mcpHeaders: 'Headers',
   mcpExecutable: 'Executable', mcpArguments: 'Arguments', mcpAddArgument: 'Add argument', mcpArgumentNumber: 'Argument {number}', mcpRemoveArgument: 'Remove argument {number}', mcpEnvironment: 'Environment variables',
   mcpAdvanced: 'Advanced settings', mcpServerId: 'Server identifier', mcpAutoId: 'Generated automatically', mcpProtocol: 'Transport', mcpWorkingDirectory: 'Working directory', mcpOptional: 'Optional', mcpConnectTimeout: 'Connection timeout (s)', mcpToolTimeout: 'Tool timeout (s)',
   mcpTestConnection: 'Test connection', mcpSaveConnect: 'Save and connect', mcpSaveChanges: 'Save changes', mcpTestPassed: 'Test passed, {count} tools found', mcpTestFailed: 'Connection test failed', mcpSavedConnectionFailed: 'Configuration saved, but connection has not succeeded. Retry after editing or close to check status later.',

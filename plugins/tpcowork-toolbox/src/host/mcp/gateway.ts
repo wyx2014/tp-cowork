@@ -2,26 +2,87 @@ import { z } from 'zod'
 import { maskSecrets } from '../../../../tpcowork-diagnostics/src/mask-secrets.ts'
 import { sanitizeUrlForLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 
+export type GatewayMcpAuthMode = 'none' | 'fixed' | 'hub-token'
+
+export interface GatewayMcpHubTokenBinding {
+  target: 'header' | 'query'
+  key: string
+  format: 'bearer' | 'raw'
+}
+
+export type HubMcpTokenBinding = GatewayMcpHubTokenBinding
+
+export interface HubMcpServerEntry {
+  name: string
+  displayName: string
+  description?: string | null
+  protocolType: 'streamableHttp'
+  endpoint: string
+  authMode: GatewayMcpAuthMode
+  headers?: Record<string, string>
+  query?: Record<string, string>
+  hubTokenBindings?: HubMcpTokenBinding[]
+  timeoutSeconds?: number
+}
+
+export interface HubMcpCatalogResponse {
+  managed: boolean
+  revision?: string
+  servers: HubMcpServerEntry[]
+}
+
+export interface ParsedSkillHubMcpCatalog {
+  managed: boolean
+  revision?: string
+  servers: GatewayMcpConnection[]
+}
+
+export const DEFAULT_HUB_TOKEN_BINDINGS: readonly GatewayMcpHubTokenBinding[] = [
+  { target: 'header', key: 'Authorization', format: 'bearer' },
+]
+
 /**
  * One authorized MCP server reached directly from the desktop Host. The upstream query
- * parameters and headers carry credentials, so they stay in Host memory and are never
- * part of a definition, a public catalog entry or a log line.
+ * parameters, headers and live token bindings carry credentials, so they stay in Host memory
+ * and are never part of a definition, a public catalog entry or a log line.
  */
 export interface GatewayMcpConnection {
-  /** The New API server name; also the preferred catalog id. */
+  /** The server name (SkillHub or New API); also the preferred catalog id. */
   name: string
   endpoint: string
   label: string
+  description?: string
   query: Readonly<Record<string, string>>
   headers: Readonly<Record<string, string>>
+  authMode?: GatewayMcpAuthMode
+  hubTokenBindings?: readonly GatewayMcpHubTokenBinding[]
+  source?: 'skillhub' | 'new-api'
+  timeoutSeconds?: number
   expiresAt: number
 }
 
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
+const skillHubName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)
 const headerName = z.string().regex(/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$/)
 const headerValue = z.string().max(8192).refine(value => !/[\r\n\0]/.test(value))
 const queryName = z.string().min(1).max(128)
 const queryValue = z.string().max(8192)
+const hubTokenBindingSchema = z.discriminatedUnion('target', [
+  z.object({ target: z.literal('header'), key: headerName, format: z.enum(['bearer', 'raw']) }).strict(),
+  z.object({ target: z.literal('query'), key: queryName, format: z.enum(['bearer', 'raw']) }).strict(),
+])
+const skillHubServerSchema = z.object({
+  name: skillHubName,
+  displayName: z.string().max(120).nullish(),
+  description: z.string().max(2000).nullish(),
+  protocolType: z.literal('streamableHttp'),
+  endpoint: z.string().min(1).max(2048),
+  authMode: z.enum(['none', 'fixed', 'hub-token']),
+  headers: z.record(headerName, headerValue).nullish(),
+  query: z.record(queryName, queryValue).nullish(),
+  hubTokenBindings: z.array(hubTokenBindingSchema).max(16).nullish(),
+  timeoutSeconds: z.number().int().min(1).max(600).nullish(),
+}).passthrough()
 const myServers = z.object({ success: z.literal(true), data: z.array(z.object({ name: identifier, protocol_type: z.string() }).passthrough()) })
 const directConfig = z.object({ success: z.literal(true), data: z.object({
   name: identifier,
@@ -154,4 +215,117 @@ export async function loadGatewayMcps(baseURL: string, apiKey: string, expiresAt
     }
   })
   return connections
+}
+
+function skipSkillHubEntry(
+  rawEntry: unknown,
+  index: number,
+  reason: string,
+  options: LoadGatewayMcpOptions,
+): void {
+  const rawName = rawEntry && typeof rawEntry === 'object' && typeof (rawEntry as { name?: unknown }).name === 'string'
+    ? (rawEntry as { name: string }).name.slice(0, 64)
+    : `#${String(index)}`
+  const cleanReason = maskSecrets(reason).replace(/\s+/gu, ' ').trim().slice(0, 160)
+  options.log?.('warn', 'mcp.skillhub.server_skipped', `SkillHub MCP '${rawName}' was skipped: ${cleanReason}.`, { serverName: rawName, reason: cleanReason })
+  options.skipped?.(rawName, cleanReason)
+}
+
+/**
+ * Parses and validates SkillHub's `/tpcoworkapi/mcp/my-servers` catalog (enveloped or raw).
+ * Throws when the top-level catalog envelope or shape is invalid; malformed individual entries
+ * are skipped with a credential-free warning so one bad row cannot hide valid servers.
+ */
+export function parseSkillHubMcpCatalog(
+  raw: unknown,
+  expiresAt: number,
+  options: LoadGatewayMcpOptions = {},
+): ParsedSkillHubMcpCatalog {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('SkillHub MCP catalog payload must be an object')
+  }
+  let payload: unknown = raw
+  if ('code' in raw) {
+    const envelope = raw as { code?: unknown; data?: unknown }
+    if (envelope.code !== 200) {
+      throw new Error(`SkillHub MCP catalog envelope returned code ${String(envelope.code)}`)
+    }
+    payload = envelope.data
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('SkillHub MCP catalog data must be an object')
+  }
+  const obj = payload as Record<string, unknown>
+  if (typeof obj.managed !== 'boolean') {
+    throw new Error('SkillHub MCP catalog missing boolean managed flag')
+  }
+  let revision: string | undefined
+  if (obj.revision !== undefined && obj.revision !== null) {
+    if (typeof obj.revision !== 'string') {
+      throw new Error('SkillHub MCP catalog revision must be a string')
+    }
+    const trimmed = obj.revision.trim()
+    if (trimmed) revision = trimmed
+  }
+  if (!obj.managed) {
+    if (obj.servers !== undefined && obj.servers !== null && !Array.isArray(obj.servers)) {
+      throw new Error('SkillHub MCP catalog servers must be an array')
+    }
+    return { managed: false, ...(revision !== undefined ? { revision } : {}), servers: [] }
+  }
+  if (!Array.isArray(obj.servers)) {
+    throw new Error('SkillHub MCP catalog missing servers array')
+  }
+
+  const seenNames = new Set<string>()
+  const servers: GatewayMcpConnection[] = []
+  obj.servers.forEach((rawEntry, index) => {
+    const parsed = skillHubServerSchema.safeParse(rawEntry)
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0]
+      const field = issue?.path?.length ? issue.path.join('.') : 'entry'
+      skipSkillHubEntry(rawEntry, index, `invalid ${field}`, options)
+      return
+    }
+    const entry = parsed.data
+    if (seenNames.has(entry.name)) {
+      skipSkillHubEntry(rawEntry, index, 'duplicate server name', options)
+      return
+    }
+    let endpointUrl: URL
+    try {
+      endpointUrl = new URL(entry.endpoint)
+    } catch {
+      skipSkillHubEntry(rawEntry, index, 'invalid endpoint URL', options)
+      return
+    }
+    if (!['http:', 'https:'].includes(endpointUrl.protocol)
+      || endpointUrl.username || endpointUrl.password || endpointUrl.search || endpointUrl.hash) {
+      skipSkillHubEntry(rawEntry, index, 'unsupported endpoint URL', options)
+      return
+    }
+    seenNames.add(entry.name)
+    const label = entry.displayName?.trim() || entry.name
+    const description = entry.description?.trim() || undefined
+    const bindings = entry.authMode === 'hub-token'
+      ? (entry.hubTokenBindings && entry.hubTokenBindings.length > 0
+        ? entry.hubTokenBindings.map(b => ({ target: b.target, key: b.key, format: b.format }))
+        : DEFAULT_HUB_TOKEN_BINDINGS.map(b => ({ ...b })))
+      : undefined
+    servers.push({
+      name: entry.name,
+      endpoint: endpointUrl.toString(),
+      label,
+      ...(description !== undefined ? { description } : {}),
+      query: entry.query ? { ...entry.query } : {},
+      headers: entry.headers ? { ...entry.headers } : {},
+      authMode: entry.authMode,
+      ...(bindings !== undefined ? { hubTokenBindings: bindings } : {}),
+      ...(entry.timeoutSeconds !== undefined && entry.timeoutSeconds !== null ? { timeoutSeconds: entry.timeoutSeconds } : {}),
+      source: 'skillhub',
+      expiresAt,
+    })
+  })
+
+  return { managed: true, ...(revision !== undefined ? { revision } : {}), servers }
 }

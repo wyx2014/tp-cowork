@@ -94,12 +94,13 @@ describe('toolbox user paths', () => {
     const fixture = mcp.items[0]!
     mcp.items = [
       { ...fixture, id: 'playwright', label: 'Playwright', origin: 'bundled' },
-      { ...fixture, label: 'Gateway Juyuan', origin: 'bundled', managed: true, credentials: [] },
+      { ...fixture, label: 'Gateway Juyuan', origin: 'bundled', managed: true, authMode: 'hub-token', credentials: [] },
     ]
     render(React.createElement(Mcp, { load: { value: mcp, failed: false, loading: false }, available: true, query: '', t, actions: api }))
     expect(screen.queryByRole('heading', { name: 'Playwright' })).toBeNull()
     const card = within(screen.getByRole('article'))
     expect(card.getByRole('heading', { name: 'Gateway Juyuan' })).toBeTruthy()
+    expect(card.getByText(/Uses sign-in session/)).toBeTruthy()
     expect(card.getAllByRole('button').map(button => button.textContent)).toEqual(['Probe connection'])
     fireEvent.click(card.getByRole('button', { name: 'Probe connection' }))
     await waitFor(() => expect(api.mcpProbe).toHaveBeenCalledWith({ id: 'juyuan' }, expect.any(AbortSignal)))

@@ -964,4 +964,253 @@ describe('MCP profile management and native runtime', () => {
       await http.close()
     }
   })
+
+  it('injects live hub-token bindings (header bearer, header raw, query raw), fails closed when missing, redacts logs, and tears down on auth change or logout', async () => {
+    const received: Array<{ url: string; headers: Record<string, string | string[] | undefined> }> = []
+    let failMode: 'none' | 'echo401' = 'none'
+    const server = createServer((req, res) => {
+      received.push({ url: req.url ?? '/', headers: req.headers })
+      if (failMode === 'echo401') {
+        res.writeHead(401, { 'Content-Type': 'text/plain' }).end(
+          `Unauthorized auth=${String(req.headers.authorization ?? '')} x=${String(req.headers['x-hub-token'] ?? '')} url=${req.url ?? ''}`,
+        )
+        return
+      }
+      if (req.method === 'DELETE' || req.method === 'GET') { res.writeHead(200).end(); return }
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8')
+        if (!raw) { res.writeHead(200).end(); return }
+        const msg = JSON.parse(raw) as { id?: string | number; method: string }
+        if (msg.method === 'notifications/initialized') { res.writeHead(202).end(); return }
+        if (msg.method === 'server/discover') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' },
+          }))
+          return
+        }
+        if (msg.method === 'initialize') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'hub-token-mock', version: '1.0.0' } },
+          }))
+          return
+        }
+        if (msg.method === 'tools/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { tools: [{ name: 'whoami', description: 'whoami', inputSchema: { type: 'object', properties: {} } }] },
+          }))
+          return
+        }
+        if (msg.method === 'tools/call') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { content: [{ type: 'text', text: 'ok' }] },
+          }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }))
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address() as { port: number }
+    const endpoint = `http://127.0.0.1:${address.port}/mcp`
+    try {
+      const { ctx, service, agent, call } = await setup([])
+      const diagLogs: Array<Record<string, unknown>> = []
+      ctx.provide('tpcoworkDiagnostics' as never, {
+        log: (entry: Record<string, unknown>) => { diagLogs.push(entry) },
+        maskSecrets: (text: string) => text,
+      })
+
+      let liveToken: string | undefined = 'hub+live/token=v1'
+      service.setHubTokenResolver(async () => liveToken)
+      const expiresAt = Date.now() + 60_000
+
+      // 1. Default hub-token binding -> Authorization: Bearer <liveToken>.
+      const baseConn = {
+        name: 'erp_mcp',
+        endpoint,
+        label: '内部 ERP',
+        query: {},
+        headers: {},
+        authMode: 'hub-token' as const,
+        source: 'skillhub' as const,
+        expiresAt,
+      }
+      service.setGatewayMcps([baseConn])
+      const inv1 = await service.inventory()
+      expect(inv1.items[0]).toMatchObject({ id: 'erp_mcp', managed: true, authMode: 'hub-token', credentials: [] })
+      expect(JSON.stringify(inv1)).not.toContain(liveToken)
+
+      // Client remote codecs accept authMode cleanly.
+      const invDesc = managementContribution.descriptors.find(d => d.namespace === 'toolboxMcp' && d.method === 'inventory')!
+      expect(invDesc.result!.create().parse(inv1)).toMatchObject({ items: [{ id: 'erp_mcp', authMode: 'hub-token' }] })
+
+      // Diagnostic snapshot records source/authMode and leaks zero secrets/bindings.
+      const snap = service.diagnosticSnapshot()
+      expect(snap).toMatchObject({ servers: [{ name: 'erp_mcp', managed: true, source: 'skillhub', authMode: 'hub-token' }] })
+      expect(JSON.stringify(snap)).not.toContain('hubTokenBindings')
+      expect(JSON.stringify(snap)).not.toContain(liveToken)
+
+      const probed1 = await service.probe({ id: 'erp_mcp' }, new AbortController().signal)
+      expect(probed1.readiness.state).toBe('ready')
+      expect(probed1.toolCount).toBe(1)
+      expect(received.length).toBeGreaterThan(0)
+      expect(received.every(r => r.headers.authorization === 'Bearer hub+live/token=v1')).toBe(true)
+
+      // 2. Open task lease, verify live token, then verify switching hubTokenBindings drops lease while keeping configRevision identical.
+      const a = agent('hub-token-a')
+      const lease = await service.openTask(
+        { ...task('hub-token-a', []), mcp: [{ id: 'erp_mcp', managed: true, configRevision: inv1.items[0]!.configRevision }] },
+        a.scope.ctx,
+        new AbortController().signal,
+      )
+      expect((await call('mcp__erp_mcp__whoami', a.key)).value).toMatchObject({ content: [{ text: 'ok' }] })
+
+      // Pure expiresAt extension preserves active lease.
+      service.setGatewayMcps([{ ...baseConn, expiresAt: expiresAt + 60_000 }])
+      expect(lease.signal.aborted).toBe(false)
+
+      // Changing bindings to header(raw) + query(raw) aborts active lease but preserves gatewayConfigRevision.
+      service.setGatewayMcps([{
+        ...baseConn,
+        hubTokenBindings: [
+          { target: 'header', key: 'X-Hub-Token', format: 'raw' },
+          { target: 'query', key: 'hub_token', format: 'raw' },
+        ],
+        expiresAt: expiresAt + 60_000,
+      }])
+      await vi.waitFor(() => expect(lease.signal.aborted).toBe(true))
+      await lease.close()
+      const inv2 = await service.inventory()
+      expect(inv2.items[0]!.configRevision).toBe(inv1.items[0]!.configRevision)
+
+      // 3. Refreshed token is injected live into both X-Hub-Token (raw) and ?hub_token= (raw).
+      received.length = 0
+      liveToken = 'hub+live/token=v2'
+      const probed2 = await service.probe({ id: 'erp_mcp' }, new AbortController().signal)
+      expect(probed2.readiness.state).toBe('ready')
+      expect(received.length).toBeGreaterThan(0)
+      expect(received.every(r => r.headers['x-hub-token'] === 'hub+live/token=v2')).toBe(true)
+      expect(received.every(r => new URL(r.url, endpoint).searchParams.get('hub_token') === 'hub+live/token=v2')).toBe(true)
+      expect(received.every(r => r.headers.authorization === undefined)).toBe(true)
+
+      // 4. Upstream 401 echoes raw & encoded token; diagnostic logs MUST redact both raw and encoded forms.
+      diagLogs.length = 0
+      failMode = 'echo401'
+      const probed401 = await service.probe({ id: 'erp_mcp' }, new AbortController().signal)
+      expect(probed401.readiness.state).toBe('error')
+      expect(probed401.readiness.reasons).toEqual([{ code: 'probe_auth_failed', message: '认证失败，请检查凭证或访问权限。' }])
+      const serializedLogs = JSON.stringify(diagLogs)
+      expect(serializedLogs).not.toContain('hub+live/token=v2')
+      expect(serializedLogs).not.toContain(encodeURIComponent('hub+live/token=v2'))
+
+      // 5. Missing/expired Hub token fails closed without making ANY outbound HTTP request.
+      failMode = 'none'
+      received.length = 0
+      liveToken = undefined
+      const probedMissing = await service.probe({ id: 'erp_mcp' }, new AbortController().signal)
+      expect(probedMissing.readiness.state).toBe('error')
+      expect(probedMissing.readiness.reasons).toEqual([{
+        code: 'probe_auth_failed',
+        message: '当前 TP Cowork 登录状态已失效，请重新登录后使用该 MCP。',
+      }])
+      expect(received).toHaveLength(0)
+
+      // 6. Teardown on setGatewayMcps([]) immediately aborts active hub-token lease.
+      liveToken = 'hub+live/token=v3'
+      const b = agent('hub-token-b')
+      const leaseB = await service.openTask(
+        { ...task('hub-token-b', []), mcp: [{ id: 'erp_mcp', managed: true, configRevision: inv2.items[0]!.configRevision }] },
+        b.scope.ctx,
+        new AbortController().signal,
+      )
+      service.setGatewayMcps([])
+      await vi.waitFor(() => expect(leaseB.signal.aborted).toBe(true))
+      await leaseB.close()
+      expect((await call('mcp__erp_mcp__whoami', b.key)).isError).toBe(true)
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('produces identical gatewayConfigRevision and Juyuan 32-tool pruning for juyuan-ds-mcp delivered via SkillHub vs New API', async () => {
+    const juyuanNoise = Array.from({ length: 20 }, (_, i) => `BondNoise_${i}`)
+    const allTools = [...JUYUAN_CORE_TOOLS, ...juyuanNoise]
+    const server = createServer((req, res) => {
+      if (req.method === 'DELETE' || req.method === 'GET') { res.writeHead(200).end(); return }
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8')
+        if (!raw) { res.writeHead(200).end(); return }
+        const msg = JSON.parse(raw) as { id?: string | number; method: string }
+        if (msg.method === 'notifications/initialized') { res.writeHead(202).end(); return }
+        if (msg.method === 'server/discover') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' },
+          }))
+          return
+        }
+        if (msg.method === 'initialize') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'juyuan-mock', version: '1.0.0' } },
+          }))
+          return
+        }
+        if (msg.method === 'tools/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { tools: allTools.map(name => ({ name, description: name, inputSchema: { type: 'object', properties: {} } })) },
+          }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }))
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address() as { port: number }
+    const endpoint = `http://127.0.0.1:${address.port}/mcp`
+    try {
+      const { ctx, service, agent } = await setup([])
+      const expiresAt = Date.now() + 60_000
+      const newApiConn = { name: 'juyuan-ds-mcp', endpoint, label: '聚源金融数据', query: { token: 'newapi-tok' }, headers: {}, expiresAt }
+      const skillHubConn = {
+        name: 'juyuan-ds-mcp',
+        endpoint,
+        label: '聚源金融数据',
+        query: { token: 'skillhub-tok' },
+        headers: {},
+        authMode: 'fixed' as const,
+        source: 'skillhub' as const,
+        expiresAt,
+      }
+      expect(mcp.gatewayConfigRevision('juyuan-ds-mcp', skillHubConn)).toBe(mcp.gatewayConfigRevision('juyuan-ds-mcp', newApiConn))
+
+      service.setGatewayMcps([skillHubConn])
+      const inv = await service.inventory()
+      const jyItem = inv.items.find(item => item.id === 'juyuan-ds-mcp')!
+      expect(jyItem.configRevision).toBe(mcp.gatewayConfigRevision('juyuan-ds-mcp', newApiConn))
+
+      const a = agent('skillhub-juyuan')
+      const lease = await service.openTask(
+        { ...task('skillhub-juyuan', []), mcp: [{ id: 'juyuan-ds-mcp', managed: true, configRevision: jyItem.configRevision }] },
+        a.scope.ctx,
+        new AbortController().signal,
+      )
+      const assembled = await ctx.systemPrompt.assemble({ scope: a.key })
+      const exposed = assembled.tools.filter(t => t.name.startsWith('mcp__juyuan-ds-mcp__'))
+      expect(exposed).toHaveLength(JUYUAN_CORE_TOOLS.size)
+      expect(exposed.some(t => t.name === 'mcp__juyuan-ds-mcp__BondNoise_0')).toBe(false)
+      await lease.close()
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
 })

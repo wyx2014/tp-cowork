@@ -40,7 +40,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import { bundledPythonPath } from '../../runtime-paths.ts'
 import { dialCisco, type CiscoContact, type CiscoEndpoints } from '../skills/cisco-call.ts'
-import { loadGatewayMcps, type GatewayMcpConnection } from '../mcp/gateway.ts'
+import { loadGatewayMcps, parseSkillHubMcpCatalog, type GatewayMcpConnection } from '../mcp/gateway.ts'
 import type {} from '../mcp/index.ts'
 import {
   matchAllowedTarget,
@@ -280,9 +280,13 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private activeSessionEndpoint: string | undefined
   private gatewayMcps: readonly GatewayMcpConnection[] = []
   private gatewayLoading = false
+  private mcpSource: 'skillhub' | 'new-api' | null = null
+  private lastMcpManaged: boolean | undefined = undefined
+  private lastMcpRevision: string | undefined = undefined
   private lastFallbackRevision: string | null = null
   private lastLoggedIn = false
   private resetGatewaySession: (() => void) | undefined
+  private triggerMcpRefresh: (() => void) | undefined
   private readonly clientMetadata: ClientMetadata
   private readonly presence: PresenceController
   private presenceSyncSeq = 0
@@ -346,6 +350,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     })
     ctx.on('credentials/record-updated', key => {
       if (key !== sessionKey) return
+      this.resetMcpState()
       this.setGatewayMcps([])
       this.clearSkillAuthState()
       this.authLifetime.abort(); this.authLifetime = new AbortController(); this.pages.clear(); this.changed()
@@ -402,7 +407,11 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     ctx.inject(['toolboxMcpRuntime'], scope => {
       scope.toolboxMcpRuntime.setGatewayMcps?.(this.gatewayMcps)
       scope.toolboxMcpRuntime.setGatewayLoading?.(this.gatewayLoading)
+      scope.toolboxMcpRuntime.setHubTokenResolver?.(async () => {
+        try { return await this.token() } catch { return undefined }
+      })
       scope.effect(() => () => {
+        scope.toolboxMcpRuntime.setHubTokenResolver?.(undefined)
         scope.toolboxMcpRuntime.setGatewayMcps?.([])
         scope.toolboxMcpRuntime.setGatewayLoading?.(false)
       })
@@ -415,7 +424,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       let configuredSessionId: string | undefined
       let nextFullRefresh = 0
       let fallbackRevision: string | null = null
-      this.resetGatewaySession = () => { configuredSessionId = undefined; fallbackRevision = null }
+      this.resetGatewaySession = () => { configuredSessionId = undefined; fallbackRevision = null; this.resetMcpState() }
       const refresh = (): Promise<void> => {
         const current = ++revision
         checkController?.abort()
@@ -441,6 +450,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             fallbackRevision = null
             this.lastFallbackRevision = null
             this.lastLoggedIn = false
+            this.resetMcpState()
             this.setGatewayMcps([])
             this.clearSkillAuthState()
             finishGatewayLoading()
@@ -449,16 +459,19 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           }
           this.lastLoggedIn = true
           const sessionId = `${record.endpoint}\0${record.user.id}\0${record.token}`
-          if (configuredSessionId !== sessionId) {
+          const previouslyConfigured = configuredSessionId === sessionId
+          if (!previouslyConfigured) {
             configuredSessionId = undefined
             fallbackRevision = null
             this.lastFallbackRevision = null
             scope.tpcoworkGateway.clear('loading')
+            this.resetMcpState()
             this.setGatewayMcps([])
             this.clearSkillAuthState()
             this.setGatewayLoading(true)
           }
-          const config = await this.request('/tpcoworkapi/client-config', { method: 'GET' }, active, await this.token(), false, record.endpoint)
+          const liveToken = await this.token()
+          const config = await this.request('/tpcoworkapi/client-config', { method: 'GET' }, active, liveToken, false, record.endpoint)
           active.throwIfAborted()
           if (current !== revision) return
           if (!config || typeof config !== 'object' || (config as { userId?: unknown }).userId !== record.user.id) {
@@ -470,6 +483,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             configuredSessionId = undefined
             throw new TpcoworkHubError('protocol')
           }
+          const mcpHints = this.parseClientConfigMcpHints(config)
           this.applyClientConfigSkillAuth(config, this.sessionTagFor(record))
           await scope.tpcoworkGateway.configure(config, record.expiresAt)
           active.throwIfAborted()
@@ -487,48 +501,19 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           }
           fallbackRevision = nextFallbackRevision
           this.lastFallbackRevision = nextFallbackRevision
-          if (fallbackRevision !== null) {
-            this.setGatewayMcps([])
-            finishGatewayLoading()
-            return
-          }
-          const connection = scope.tpcoworkGateway.modelConnection()
-          const key = connection && scope.tpcoworkGateway.readModelKey(connection.grantId)
-          const mcpStartedAt = Date.now()
+          if (mcpHints.mcpManaged !== undefined) this.lastMcpManaged = mcpHints.mcpManaged
+          if (mcpHints.mcpRevision !== undefined) this.lastMcpRevision = mcpHints.mcpRevision
           try {
-            const mcps = connection && key && record.expiresAt !== undefined
-              ? await loadGatewayMcps(connection.baseURL, key, record.expiresAt, active, {
-                skipped: (name, reason) => scope.logger.warn(`Personal gateway MCP '${name}' was skipped: ${reason}.`),
-                log: (level, event, msg, data, error) => {
-                  emitDiagnosticLog(scope, {
-                    level,
-                    module: 'mcp',
-                    event,
-                    msg,
-                    ...(typeof data?.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
-                    ...(data !== undefined ? { data } : {}),
-                    ...(error !== undefined ? { error } : {}),
-                  })
-                },
-              }) : []
-            active.throwIfAborted()
-            if (current === revision) this.setGatewayMcps(mcps)
-          } catch (error) {
-            if (current === revision && !active.aborted) {
-              this.setGatewayMcps([])
-              emitDiagnosticLog(scope, {
-                level: 'warn',
-                module: 'mcp',
-                event: 'mcp.gateway.catalog_failed',
-                msg: 'Personal gateway MCP catalog is unavailable.',
-                durationMs: Date.now() - mcpStartedAt,
-                data: {
-                  ...(connection ? { baseOrigin: safeOrigin(connection.baseURL) } : {}),
-                  ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
-                },
-                error,
-              })
-            }
+            await this.syncGatewayMcps({
+              endpoint: record.endpoint,
+              token: liveToken,
+              expiresAt: record.expiresAt,
+              fallbackRevision,
+              wasConfigured: previouslyConfigured,
+              signal: active,
+              isCurrent: () => current === revision,
+              gateway: scope.tpcoworkGateway,
+            })
           } finally {
             finishGatewayLoading()
           }
@@ -559,6 +544,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           this.lastFallbackRevision = null
           const expired = error instanceof TpcoworkHubError && error.code === 'tpcoworkhub/session-expired'
           if (expired) this.lastLoggedIn = false
+          this.resetMcpState()
           this.setGatewayMcps([])
           if (authLost || expired) this.clearSkillAuthState()
           finishGatewayLoading()
@@ -582,6 +568,9 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         })
         inFlight = { controller: loading, promise }
         return promise
+      }
+      this.triggerMcpRefresh = () => {
+        if (!inFlight) void refresh()
       }
       const ensureReady = async (signal?: AbortSignal): Promise<void> => {
         let pending = inFlight?.promise
@@ -611,13 +600,20 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           const result = await this.request('/tpcoworkapi/model-fallback/status', { method: 'GET' }, active, record.token, false, record.endpoint)
           active.throwIfAborted()
           const marker = (result as { revision?: unknown } | null)?.revision
-          if ((marker === null || typeof marker === 'string') && marker !== fallbackRevision && checkController === checking) {
+          const mcpHints = this.parseClientConfigMcpHints(result)
+          const mcpHintChanged = (mcpHints.mcpManaged !== undefined && mcpHints.mcpManaged !== this.lastMcpManaged)
+            || (mcpHints.mcpRevision !== undefined && mcpHints.mcpRevision !== this.lastMcpRevision)
+          if ((((marker === null || typeof marker === 'string') && marker !== fallbackRevision) || mcpHintChanged) && checkController === checking) {
             emitDiagnosticLog(scope, {
               level: 'info',
               module: 'model-config',
               event: 'model_config.fallback.revision_changed',
-              msg: `Model fallback status changed (${fallbackRevision ?? 'none'} -> ${marker ?? 'none'}); triggering refresh`,
-              data: { previousRevision: fallbackRevision, nextRevision: marker },
+              msg: `Model fallback/MCP status changed (fallback ${fallbackRevision ?? 'none'} -> ${String(marker ?? 'none')}); triggering refresh`,
+              data: {
+                previousRevision: fallbackRevision,
+                nextRevision: marker,
+                ...(mcpHintChanged ? { mcpHintChanged: true } : {}),
+              },
             })
             checkController = undefined
             void refresh()
@@ -648,12 +644,14 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         return () => {
           revision++
           if (this.resetGatewaySession) this.resetGatewaySession = undefined
+          if (this.triggerMcpRefresh) this.triggerMcpRefresh = undefined
           scope.tpcoworkGateway.setLoader?.(undefined)
           inFlight?.controller.abort()
           inFlight = undefined
           checkController?.abort()
           checkController = undefined
           clearInterval(timer)
+          this.resetMcpState()
           this.setGatewayMcps([])
           this.setGatewayLoading(false)
           scope.tpcoworkGateway.clear()
@@ -785,6 +783,227 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     this.gatewayLoading = loading
     this.ctx.get('toolboxMcpRuntime')?.setGatewayLoading?.(loading)
   }
+  private resetMcpState(): void {
+    this.mcpSource = null
+    this.lastMcpManaged = undefined
+    this.lastMcpRevision = undefined
+  }
+  private parseClientConfigMcpHints(config: unknown): { hasHint: boolean; mcpManaged?: boolean; mcpRevision?: string } {
+    if (!config || typeof config !== 'object') return { hasHint: false }
+    const obj = config as { mcpManaged?: unknown; mcpRevision?: unknown }
+    const mcpManaged = typeof obj.mcpManaged === 'boolean' ? obj.mcpManaged : undefined
+    const mcpRevision = typeof obj.mcpRevision === 'string' && obj.mcpRevision.trim() ? obj.mcpRevision.trim() : undefined
+    return {
+      hasHint: mcpManaged !== undefined || mcpRevision !== undefined,
+      ...(mcpManaged !== undefined ? { mcpManaged } : {}),
+      ...(mcpRevision !== undefined ? { mcpRevision } : {}),
+    }
+  }
+  private async fetchSkillHubMcps(
+    endpoint: string,
+    token: string,
+    expiresAt: number,
+    signal: AbortSignal,
+  ): Promise<{ outcome: 'managed'; revision?: string; servers: GatewayMcpConnection[] } | { outcome: 'unmanaged' }> {
+    const raw = await this.request(
+      '/tpcoworkapi/mcp/my-servers',
+      { method: 'GET', cache: 'no-store', headers: { Accept: 'application/json', 'Cache-Control': 'no-store' } },
+      signal,
+      token,
+      false,
+      endpoint,
+      { expireOn401: true, silentStatuses: [404, 405] },
+    )
+    signal.throwIfAborted()
+    if (raw && typeof raw === 'object' && 'code' in raw && (raw as { code?: unknown }).code === 401) {
+      await this.expire(token, undefined, endpoint)
+      throw withHttpStatus(new TpcoworkHubError('session-expired'), 401)
+    }
+    const parsed = parseSkillHubMcpCatalog(raw, expiresAt, {
+      skipped: (name, reason) => this.ctx.logger.warn(`SkillHub MCP '${name}' was skipped: ${reason}.`),
+      log: (level, event, msg, data, error) => {
+        emitDiagnosticLog(this.ctx, {
+          level,
+          module: 'mcp',
+          event,
+          msg,
+          ...(typeof data?.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
+          ...(data !== undefined ? { data } : {}),
+          ...(error !== undefined ? { error } : {}),
+        })
+      },
+    })
+    if (!parsed.managed) return { outcome: 'unmanaged' }
+    return {
+      outcome: 'managed',
+      ...(parsed.revision !== undefined ? { revision: parsed.revision } : {}),
+      servers: parsed.servers,
+    }
+  }
+  private async syncGatewayMcps(options: {
+    endpoint: string
+    token: string
+    expiresAt: number | undefined
+    fallbackRevision: string | null
+    wasConfigured: boolean
+    signal: AbortSignal
+    isCurrent: () => boolean
+    gateway: {
+      modelConnection(): { baseURL: string; grantId: string } | null
+      readModelKey(grantId: string): string | undefined
+    }
+  }): Promise<void> {
+    const { endpoint, token, expiresAt, fallbackRevision, wasConfigured, signal, isCurrent, gateway } = options
+    const mcpStartedAt = Date.now()
+    if (expiresAt === undefined) {
+      if (isCurrent()) {
+        this.mcpSource = null
+        this.setGatewayMcps([])
+      }
+      return
+    }
+
+    // 1. Always attempt SkillHub-managed MCP catalog first, even during model fallback or non-active LLM quota.
+    let shouldFallbackToNewApi = false
+    try {
+      const skillHub = await this.fetchSkillHubMcps(endpoint, token, expiresAt, signal)
+      signal.throwIfAborted()
+      if (!isCurrent()) return
+      if (skillHub.outcome === 'managed') {
+        this.mcpSource = 'skillhub'
+        this.lastMcpManaged = true
+        if (skillHub.revision !== undefined) this.lastMcpRevision = skillHub.revision
+        this.setGatewayMcps(skillHub.servers)
+        const authModes: Record<string, number> = {}
+        for (const server of skillHub.servers) {
+          const mode = server.authMode ?? 'fixed'
+          authModes[mode] = (authModes[mode] ?? 0) + 1
+        }
+        emitDiagnosticLog(this.ctx, {
+          level: 'info',
+          module: 'mcp',
+          event: 'mcp.sync.skillhub',
+          msg: `Synchronized ${String(skillHub.servers.length)} SkillHub-managed MCP server(s).`,
+          durationMs: Date.now() - mcpStartedAt,
+          data: {
+            count: skillHub.servers.length,
+            ...(skillHub.revision !== undefined ? { revision: skillHub.revision } : {}),
+            authModes,
+          },
+        })
+        return
+      }
+      this.lastMcpManaged = false
+      shouldFallbackToNewApi = true
+    } catch (error) {
+      if (error instanceof TpcoworkHubError && error.code === 'tpcoworkhub/session-expired') {
+        throw error
+      }
+      if (signal.aborted || !isCurrent()) return
+      const status = httpStatusOf(error)
+      if (status === 404 || status === 405 || (error instanceof TpcoworkHubError && error.code === 'tpcoworkhub/unsupported')) {
+        shouldFallbackToNewApi = true
+      } else {
+        if (wasConfigured) {
+          emitDiagnosticLog(this.ctx, {
+            level: 'warn',
+            module: 'mcp',
+            event: 'mcp.sync.skillhub.failed_kept_active',
+            msg: `SkillHub MCP catalog refresh failed; keeping active MCPs (${sanitizeErrorCause(error)}).`,
+            durationMs: Date.now() - mcpStartedAt,
+            data: {
+              ...(status !== undefined ? { httpStatus: status } : {}),
+              ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
+            },
+            error,
+          })
+          return
+        }
+        this.mcpSource = null
+        this.setGatewayMcps([])
+        emitDiagnosticLog(this.ctx, {
+          level: 'warn',
+          module: 'mcp',
+          event: 'mcp.sync.skillhub.failed',
+          msg: `SkillHub MCP catalog is unavailable (${sanitizeErrorCause(error)}).`,
+          durationMs: Date.now() - mcpStartedAt,
+          data: {
+            ...(status !== undefined ? { httpStatus: status } : {}),
+            ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
+          },
+          error,
+        })
+        return
+      }
+    }
+
+    if (!shouldFallbackToNewApi) return
+
+    // 2. Legacy New API fallback path (SkillHub returned managed: false or HTTP 404/405).
+    if (fallbackRevision !== null) {
+      if (isCurrent()) {
+        this.mcpSource = 'new-api'
+        this.setGatewayMcps([])
+      }
+      return
+    }
+    const connection = gateway.modelConnection()
+    const key = connection && gateway.readModelKey(connection.grantId)
+    try {
+      const mcps = connection && key
+        ? await loadGatewayMcps(connection.baseURL, key, expiresAt, signal, {
+          skipped: (name, reason) => this.ctx.logger.warn(`Personal gateway MCP '${name}' was skipped: ${reason}.`),
+          log: (level, event, msg, data, error) => {
+            emitDiagnosticLog(this.ctx, {
+              level,
+              module: 'mcp',
+              event,
+              msg,
+              ...(typeof data?.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
+              ...(data !== undefined ? { data } : {}),
+              ...(error !== undefined ? { error } : {}),
+            })
+          },
+        }) : []
+      signal.throwIfAborted()
+      if (isCurrent()) {
+        this.mcpSource = 'new-api'
+        this.setGatewayMcps(mcps)
+      }
+    } catch (error) {
+      if (isCurrent() && !signal.aborted) {
+        if (wasConfigured && this.mcpSource === 'new-api') {
+          emitDiagnosticLog(this.ctx, {
+            level: 'warn',
+            module: 'mcp',
+            event: 'mcp.gateway.catalog_failed_kept_active',
+            msg: 'Personal gateway MCP catalog refresh failed; keeping active MCPs.',
+            durationMs: Date.now() - mcpStartedAt,
+            data: {
+              ...(connection ? { baseOrigin: safeOrigin(connection.baseURL) } : {}),
+              ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
+            },
+            error,
+          })
+          return
+        }
+        this.mcpSource = 'new-api'
+        this.setGatewayMcps([])
+        emitDiagnosticLog(this.ctx, {
+          level: 'warn',
+          module: 'mcp',
+          event: 'mcp.gateway.catalog_failed',
+          msg: 'Personal gateway MCP catalog is unavailable.',
+          durationMs: Date.now() - mcpStartedAt,
+          data: {
+            ...(connection ? { baseOrigin: safeOrigin(connection.baseURL) } : {}),
+            ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
+          },
+          error,
+        })
+      }
+    }
+  }
   private sessionTagFor(record: Session): string {
     return `${record.endpoint}\0${record.user?.id ?? ''}\0${record.token ? sha256(record.token) : ''}`
   }
@@ -815,6 +1034,12 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         async active => {
           const config = await this.request('/tpcoworkapi/client-config', { method: 'GET' }, active, record.token, false, record.endpoint)
           this.applyClientConfigSkillAuth(config, tag)
+          const hints = this.parseClientConfigMcpHints(config)
+          if (hints.hasHint
+            && ((hints.mcpManaged !== undefined && hints.mcpManaged !== this.lastMcpManaged)
+              || (hints.mcpRevision !== undefined && hints.mcpRevision !== this.lastMcpRevision))) {
+            this.triggerMcpRefresh?.()
+          }
         },
       ).catch(error => {
         if (error instanceof TpcoworkHubError && error.code === 'tpcoworkhub/session-expired') throw error
@@ -1184,6 +1409,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       loggedIn: this.lastLoggedIn,
       fallbackRevision: this.lastFallbackRevision,
       gatewayMcpCount: this.gatewayMcps.length,
+      ...(this.mcpSource ? { mcpSource: this.mcpSource } : {}),
+      ...(this.lastMcpRevision !== undefined ? { mcpRevision: this.lastMcpRevision } : {}),
       skillAuthPolicyRevision: this.skillAuthPolicy.revision() ?? null,
       skillAuthTargetCount: this.skillAuthPolicy.current()?.targets.filter(t => t.enabled).length ?? 0,
       skillAuthRevokedCount: this.skillAuthPolicy.revokedVersionIds().length,
@@ -1794,6 +2021,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         this.activeSessionEndpoint = undefined
         this.lastLoggedIn = false
         this.loginChannel = 'internal'
+        this.resetMcpState()
+        this.setGatewayMcps([])
         this.clearSkillAuthState()
         this.pages.clear(); this.changed()
         if (offlineSession) await this.presence.goOffline(offlineSession)
@@ -2102,7 +2331,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     token?: string,
     enveloped = true,
     base = this.endpoint(),
-    options?: { timeoutMs?: number; expireOn401?: boolean; log?: { op?: string; stage?: string; file?: string } },
+    options?: { timeoutMs?: number; expireOn401?: boolean; silentStatuses?: readonly number[]; log?: { op?: string; stage?: string; file?: string } },
   ): Promise<unknown> {
     const startedAt = Date.now()
     const route = safeRoute(path)
@@ -2176,7 +2405,9 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
                 : response.status === 408
                   ? 'timeout'
                   : 'remote-rejected'
-        logHttpFailure(`tpcoworkhub/${code}`, { status: response.status })
+        if (!options?.silentStatuses?.includes(response.status)) {
+          logHttpFailure(`tpcoworkhub/${code}`, { status: response.status })
+        }
         const error = withHttpStatus(new TpcoworkHubError(code), response.status)
         if (!publishing && (response.status >= 500 || response.status === 408 || response.status === 429)) {
           markRetryable(error)
@@ -2267,6 +2498,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           this.verified.delete(tokenHash)
           this.resetGatewaySession?.()
           this.ctx.get('tpcoworkGateway')?.clear('expired')
+          this.resetMcpState()
           this.setGatewayMcps([])
           return { kind: 'grant', payload: { endpoint, expired: true } }
         })
@@ -2278,6 +2510,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           this.verified.delete(tokenHash)
           this.resetGatewaySession?.()
           this.ctx.get('tpcoworkGateway')?.clear('expired')
+          this.resetMcpState()
           this.setGatewayMcps([])
         }
       }
