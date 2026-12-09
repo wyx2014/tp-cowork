@@ -6,9 +6,9 @@
     "scripts/whoami.py"
   ],
   "checksums": {
-    "SKILL.md": "92b9cf50902c25449cc6d416cfca8411106b667fb69e82421452cb62031ff317",
-    "references/auth-guide.md": "3c1da4cb75d361cac517175660012bd2ee3cd8eda11faa8b422051e117b381f3",
-    "scripts/tpcowork_api.py": "a3e14d84dc97117447579c24b8f2df8e5f072ed0faa4fb4e4da065dfaaee9ad2",
+    "SKILL.md": "6803a6565feb8f6540f98710c8773d7e8a651957f23be043f0f82d6fcaf6a82a",
+    "references/auth-guide.md": "a3f6dddcf7e070936a89472e5bb652c560aa027b265e1b91f7fcccc0b9d671a9",
+    "scripts/tpcowork_api.py": "a4a010885cfea9dac847c5374126cf02806dd6b3ef6e5e7744bf08609dae2de6",
     "scripts/whoami.py": "2be3be21ef5749e44ea6fc21f9adb696747d137df34ac8e1c99414ad0f068e70"
   },
   "tools": [],

@@ -64,7 +64,10 @@ def forward(method, target_url, params=None, json=None, data=None, headers=None,
     """Forward an HTTP request to an enterprise-allowlisted `target_url` via Relay v2 (`/forward`).
 
     Placeholders (`BEARER_PLACEHOLDER` / `TOKEN_PLACEHOLDER`) may appear in `headers`, `params`,
-    or JSON `json` fields; when omitted and `auth_mode="auto"`, Host injects `Authorization: Bearer`.
+    or JSON `json` fields. When another field substitutes a placeholder on a non-Hub target, both
+    `auth_mode="placeholder-only"` (recommended) and `auth_mode="auto"` preserve a fixed upstream
+    `Authorization` header; when no placeholder is present, `auth_mode="auto"` injects
+    `Authorization: Bearer <user-token>` and `auth_mode="placeholder-only"` fails with 400.
     Returns `(status, parsed_data)`.
     """
     base = os.environ.get("DSH_TPCOWORK_API_URL")

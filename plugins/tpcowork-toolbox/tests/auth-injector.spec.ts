@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   AuthInjectionError,
   executeAuthenticatedRequest,
+  inspectAuthRequest,
   MAX_AUTH_REQUEST_BYTES,
   prepareAuthenticatedRequest,
   redactTokenFromText,
@@ -47,6 +48,198 @@ describe('auth-injector', () => {
     expect(prepared.headers.get('x-trace')).toBe('trace-123')
     expect(prepared.injectModes).toEqual(['header'])
     expect(prepared.tokenForms).toEqual(['bearer'])
+    expect(prepared.passthroughAuthorization).toBe(false)
+    expect(prepared.strippedInboundAuthorization).toBe(true)
+  })
+
+  it('preserves vetted fixed Authorization in placeholder-only, template, and auto modes when another field substitutes a user token placeholder', () => {
+    const fixedServiceAuth = 'Bearer fixed-gateway-service-token'
+    const userToken = 'hub-user-token-secret-999'
+
+    for (const mode of ['placeholder-only', 'template', 'auto'] as const) {
+      const prepared = prepareAuthenticatedRequest({
+        url: 'http://10.17.11.192/data/api/mcp/service/example',
+        method: 'POST',
+        headers: {
+          accept: 'application/json, text/event-stream',
+          'content-type': 'application/json',
+          Authorization: fixedServiceAuth,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'query_stock', arguments: { apiKey: '{{RAW_TOKEN}}', code: '000001' } },
+        }),
+        token: userToken,
+        placeholders,
+        mode,
+        rule: fullRule,
+        allowedInject: ['jsonBody'],
+        isHubTarget: false,
+        relayLeaseKey: 'relay-lease-key-hex-1234',
+      })
+
+      expect(prepared.headers.get('authorization')).toBe(fixedServiceAuth)
+      expect(prepared.headers.get('accept')).toBe('application/json, text/event-stream')
+      expect(JSON.parse(Buffer.from(prepared.body!).toString('utf8')).params.arguments).toEqual({
+        apiKey: userToken,
+        code: '000001',
+      })
+      expect(prepared.injectModes).toEqual(['jsonBody'])
+      expect(prepared.tokenForms).toEqual(['raw'])
+      expect(prepared.passthroughAuthorization).toBe(true)
+      expect(prepared.strippedInboundAuthorization).toBe(false)
+
+      const inspected = inspectAuthRequest({
+        url: 'http://10.17.11.192/data/api/mcp/service/example',
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: fixedServiceAuth,
+        },
+        body: JSON.stringify({ params: { apiKey: '{{RAW_TOKEN}}' } }),
+        placeholders,
+        mode,
+        rule: fullRule,
+        allowedInject: ['jsonBody'],
+        isHubTarget: false,
+        relayLeaseKey: 'relay-lease-key-hex-1234',
+      })
+      expect(inspected).toEqual({
+        injectModes: ['jsonBody'],
+        tokenForms: ['raw'],
+        passthroughAuthorization: true,
+        strippedInboundAuthorization: false,
+      })
+    }
+  })
+
+  it('rejects placeholder-only/template with fixed Authorization when no placeholder exists, and overwrites or denies in header and no-placeholder auto modes', () => {
+    const fixedServiceAuth = 'Bearer fixed-gateway-service-token'
+    const userToken = 'hub-user-token-secret-999'
+
+    // 1. placeholder-only & template MUST still throw 400 placeholder-required when no placeholder is present (never an open proxy).
+    for (const mode of ['placeholder-only', 'template'] as const) {
+      expect(() => prepareAuthenticatedRequest({
+        url: 'http://10.17.11.192/data/api/mcp/service/example',
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: fixedServiceAuth },
+        body: JSON.stringify({ params: { code: '000001' } }),
+        token: userToken,
+        placeholders,
+        mode,
+        rule: fullRule,
+      })).toThrowError(expect.objectContaining({ code: 'placeholder-required', status: 400 }))
+    }
+
+    // 2. auto without any placeholder -> overwrites Authorization with user token (or 403 inject-mode-denied if header is disallowed).
+    const autoNoPlaceholder = prepareAuthenticatedRequest({
+      url: 'http://10.17.11.192/data/api/mcp/service/example',
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: fixedServiceAuth },
+      body: JSON.stringify({ params: { code: '000001' } }),
+      token: userToken,
+      placeholders,
+      mode: 'auto',
+      rule: fullRule,
+    })
+    expect(autoNoPlaceholder.headers.get('authorization')).toBe(`Bearer ${userToken}`)
+    expect(autoNoPlaceholder.injectModes).toEqual(['header'])
+    expect(autoNoPlaceholder.passthroughAuthorization).toBe(false)
+    expect(autoNoPlaceholder.strippedInboundAuthorization).toBe(true)
+
+    expect(() => prepareAuthenticatedRequest({
+      url: 'http://10.17.11.192/data/api/mcp/service/example',
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: fixedServiceAuth },
+      body: JSON.stringify({ params: { code: '000001' } }),
+      token: userToken,
+      placeholders,
+      mode: 'auto',
+      rule: fullRule,
+      allowedInject: ['jsonBody'],
+    })).toThrowError(expect.objectContaining({ code: 'inject-mode-denied', status: 403 }))
+
+    // 3. header mode ALWAYS overwrites Authorization with user token even when JSON body also contains a placeholder.
+    const headerWithBodyPlaceholder = prepareAuthenticatedRequest({
+      url: 'http://10.17.11.192/data/api/mcp/service/example',
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: fixedServiceAuth },
+      body: JSON.stringify({ params: { apiKey: '{{RAW_TOKEN}}' } }),
+      token: userToken,
+      placeholders,
+      mode: 'header',
+      rule: fullRule,
+    })
+    expect(headerWithBodyPlaceholder.headers.get('authorization')).toBe(`Bearer ${userToken}`)
+    expect(headerWithBodyPlaceholder.injectModes.sort()).toEqual(['header', 'jsonBody'])
+    expect(headerWithBodyPlaceholder.passthroughAuthorization).toBe(false)
+    expect(headerWithBodyPlaceholder.strippedInboundAuthorization).toBe(true)
+  })
+
+  it('never passes through caller Authorization to Hub targets and blocks control chars, relayLeaseKey, or raw user token in Authorization', () => {
+    const fixedServiceAuth = 'Bearer fixed-gateway-service-token'
+    const userToken = 'hub-user-token-secret-999'
+    const leaseKey = 'relay-lease-secret-deadbeef1234'
+
+    // 1. isHubTarget=true always strips non-placeholder Authorization even when body has a valid placeholder.
+    for (const mode of ['placeholder-only', 'auto'] as const) {
+      const hubPrepared = prepareAuthenticatedRequest({
+        url: 'https://isp.tpasset.com/tpcoworkapi/convex/query',
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: fixedServiceAuth },
+        body: JSON.stringify({ args: { apiKey: '{{RAW_TOKEN}}' } }),
+        token: userToken,
+        placeholders,
+        mode,
+        rule: fullRule,
+        isHubTarget: true,
+        relayLeaseKey: leaseKey,
+      })
+      expect(hubPrepared.headers.get('authorization')).toBeNull()
+      expect(hubPrepared.passthroughAuthorization).toBe(false)
+      expect(hubPrepared.strippedInboundAuthorization).toBe(true)
+    }
+
+    // 2. Authorization containing relayLeaseKey is explicitly blocked with 400 lease-key-leak-blocked.
+    expect(() => prepareAuthenticatedRequest({
+      url: 'http://10.17.11.192/data/api/mcp/service/example',
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${leaseKey}` },
+      body: JSON.stringify({ params: { apiKey: '{{RAW_TOKEN}}' } }),
+      token: userToken,
+      placeholders,
+      mode: 'placeholder-only',
+      rule: fullRule,
+      relayLeaseKey: leaseKey,
+    })).toThrowError(expect.objectContaining({ code: 'lease-key-leak-blocked', status: 400 }))
+
+    // 3. Authorization containing raw user token is blocked with 400 invalid-authorization-header.
+    expect(() => prepareAuthenticatedRequest({
+      url: 'http://10.17.11.192/data/api/mcp/service/example',
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({ params: { apiKey: '{{RAW_TOKEN}}' } }),
+      token: userToken,
+      placeholders,
+      mode: 'placeholder-only',
+      rule: fullRule,
+      relayLeaseKey: leaseKey,
+    })).toThrowError(expect.objectContaining({ code: 'invalid-authorization-header', status: 400 }))
+
+    // 4. Authorization containing CR/LF control characters is blocked with 400 invalid-authorization-header.
+    expect(() => prepareAuthenticatedRequest({
+      url: 'http://10.17.11.192/data/api/mcp/service/example',
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: 'Bearer ok\r\nX-Injected: evil' },
+      body: JSON.stringify({ params: { apiKey: '{{RAW_TOKEN}}' } }),
+      token: userToken,
+      placeholders,
+      mode: 'placeholder-only',
+      rule: fullRule,
+      relayLeaseKey: leaseKey,
+    })).toThrowError(expect.objectContaining({ code: 'invalid-authorization-header', status: 400 }))
   })
 
   it('substitutes placeholders across custom header, query params, and nested JSON-RPC body', () => {

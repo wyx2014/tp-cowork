@@ -15,6 +15,26 @@ Pre-installed into TP Cowork's managed Python (`$DSH_TPCOWORK_PYTHON`), so skill
         auth_mode="placeholder-only",
     )
     print(resp.json())
+
+    # 3. Dual-auth gateway/MCP (fixed upstream service Authorization + user hub-token in JSON body)
+    #    In both auth_mode="placeholder-only" (recommended) and auth_mode="auto", Host preserves a
+    #    fixed non-Hub Authorization header whenever another field substitutes a user token placeholder.
+    #    Declare only `inject: [jsonBody]` in SKILL.md (do NOT add `header` for fixed service auth).
+    resp = post(
+        "http://10.17.11.192/data/api/mcp/service/example",
+        headers={
+            "Accept": "application/json, text/event-stream",
+            "Authorization": "Bearer <fixed-service-token>",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "query_stock", "arguments": {"apiKey": TOKEN_PLACEHOLDER}},
+        },
+        auth_mode="placeholder-only",
+    )
+    print(resp.json())
 """
 from __future__ import annotations
 
@@ -133,6 +153,14 @@ def request(
     timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     """Send an HTTP request through TP Cowork Relay v2 (`ANY /forward`).
+
+    Dual-auth support:
+        When any header, query parameter, or JSON body field contains `TOKEN_PLACEHOLDER` or
+        `BEARER_PLACEHOLDER`, both `auth_mode="placeholder-only"` (recommended) and
+        `auth_mode="auto"` preserve a caller-supplied non-placeholder `Authorization` header on
+        non-Hub targets (control characters, `$DSH_TPCOWORK_API_KEY`, and raw user tokens are
+        blocked with HTTP 400). When no placeholder is present, `auth_mode="auto"` overwrites
+        `Authorization` with `Bearer <user-token>` and `auth_mode="placeholder-only"` returns 400.
 
     Raises:
         LoginRequired: User is not signed in or login expired.

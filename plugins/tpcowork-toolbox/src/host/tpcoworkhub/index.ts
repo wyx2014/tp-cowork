@@ -257,6 +257,7 @@ export interface SkillAuthExecuteInput {
   signal?: AbortSignal | undefined
   sessionId?: string | undefined
   agent?: Agent | undefined
+  relayLeaseKey?: string | undefined
   source: 'relay-forward' | 'tp_auth_fetch'
 }
 
@@ -710,6 +711,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             maxResponseBytes: config.maxResponseBytes,
             ...(request.signal ? { signal: request.signal } : {}),
             sessionId: request.lease.sessionId,
+            relayLeaseKey: request.relayLeaseKey,
             source: 'relay-forward',
           }),
           timeoutMs: config.requestTimeoutMs,
@@ -1257,6 +1259,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       mode: input.mode,
       rule: effectiveRule,
       ...(allowedInject ? { allowedInject } : {}),
+      isHubTarget: enterpriseMatch.isHubTarget,
+      ...(input.relayLeaseKey ? { relayLeaseKey: input.relayLeaseKey } : {}),
     })
 
     // 7. Consent modal gate when session is not auto-trusted
@@ -1316,6 +1320,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       mode: input.mode,
       rule: effectiveRule,
       ...(allowedInject ? { allowedInject } : {}),
+      isHubTarget: enterpriseMatch.isHubTarget,
+      ...(input.relayLeaseKey ? { relayLeaseKey: input.relayLeaseKey } : {}),
       timeoutMs: input.timeoutMs ?? this.config.requestTimeoutMs,
       maxResponseBytes: input.maxResponseBytes ?? this.config.maxResponseBytes,
       signal: input.signal,
@@ -1334,6 +1340,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       tokenForms: executed.tokenForms,
       httpStatus: executed.status,
       redacted: executed.redacted,
+      passthroughAuthorization: executed.passthroughAuthorization,
+      strippedInboundAuthorization: executed.strippedInboundAuthorization,
       activeSkills: trust.activeSkills.map(s => s.name),
     })
 

@@ -57,9 +57,12 @@ metadata:
 ```
 
 模型直接调用 Host 原生工具 `tp_auth_fetch`（支持 `{{BEARER_TOKEN}}` 与 `{{RAW_TOKEN}}`）：
-- **默认自动 Header 注入**（`injectAuth: "auto"`，未写占位符时自动附加 `Authorization: Bearer <token>`）；
+- **默认自动 Header 注入**（`injectAuth: "auto"`，全请求未写占位符时由 Host 自动写入 `Authorization: Bearer <用户token>`；若其他位置写了占位符，则在非 Hub 目标上同时保留调用方传入的固定上游 `Authorization` 头）；
 - **Query 注入**（`query: { token: "{{RAW_TOKEN}}" }`, `injectAuth: "template"`）；
-- **JSON / JSON-RPC Body 注入**（`body: { jsonrpc: "2.0", params: { authorization: "{{BEARER_TOKEN}}" } }`, `injectAuth: "template"`；Host 先 `JSON.parse` 后递归替换字符串节点，再 `JSON.stringify`，免疫 JSON 注入）。
+- **JSON / JSON-RPC Body 注入**（`body: { jsonrpc: "2.0", params: { authorization: "{{BEARER_TOKEN}}" } }`, `injectAuth: "template"`；Host 先 `JSON.parse` 后递归替换字符串节点，再 `JSON.stringify`，免疫 JSON 注入）；
+- **双层鉴权（固定上游业务 `Authorization` + JSON Body / Query 占位符）**：当内网网关/MCP 需要外层固定服务 `Authorization` 头且内层字段携带当前用户 Token 时，在 `headers` 传入固定 `Authorization` 并在 `body`/`query` 写入占位符，`injectAuth: "template"`（推荐）与 `injectAuth: "auto"` 均会原样保留透传该固定 `Authorization` 头（仅非 Hub 目标），且**不计入 `inject: header`**。
+
+> 最小权限声明：`metadata.auth.inject` **仅声明当前登录用户 Token（`hub-token`）的注入位置**（省略时默认 `["header"]`）。例如双层鉴权技能仅在 JSON Body 注入 `apiKey` 时，`inject` **只写 `- jsonBody`**，切勿因固定业务 `Authorization` 头多写 `- header`（否则 SkillHub 审批页会多出不必要的 `header` 权限项）。
 
 ### 2. Python 脚本技能：预装 `tpcowork_auth` 或原生 `/forward`
 
@@ -77,24 +80,45 @@ rpc = post(
     json={"jsonrpc": "2.0", "id": 1, "params": {"auth": BEARER_PLACEHOLDER}},
     auth_mode="placeholder-only",
 )
+
+# 3) 双层鉴权：固定上游业务 Authorization + JSON Body 注入用户 Token
+#    auth_mode="placeholder-only"（推荐）与 auth_mode="auto" 均原样保留固定 Authorization 头；
+#    SKILL.md 仅需声明 inject: [jsonBody]，无需声明 header。
+dual = post(
+    "http://10.17.11.192/data/api/mcp/service/example",
+    headers={
+        "Accept": "application/json, text/event-stream",
+        "Authorization": "Bearer <固定业务Token>",
+    },
+    json={
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "query_stock", "arguments": {"apiKey": TOKEN_PLACEHOLDER}},
+    },
+    auth_mode="placeholder-only",
+)
 ```
 
-存量 `requests` 脚本也可仅改 3 行直连 `$DSH_TPCOWORK_API_URL/forward`（携带 `X-TPCowork-Key`、`X-TPCowork-Target-Url` 与可选 `X-TPCowork-Auth-Mode`）。
+存量 `requests` 脚本也可仅改 3 行直连 `$DSH_TPCOWORK_API_URL/forward`（携带 `X-TPCowork-Key`、`X-TPCowork-Target-Url` 与可选 `X-TPCowork-Auth-Mode`；双层鉴权时直接附带固定上游 `Authorization` 头即可）。
 
 ### 3. Shell / `curl` 脚本
 
 ```bash
 curl -sS -X POST "$DSH_TPCOWORK_API_URL/forward" \
   -H "X-TPCowork-Key: $DSH_TPCOWORK_API_KEY" \
-  -H "X-TPCowork-Target-Url: https://isp.tpasset.com/api/oa/mcp" \
+  -H "X-TPCowork-Target-Url: http://10.17.11.192/data/api/mcp/service/example" \
   -H "X-TPCowork-Auth-Mode: placeholder-only" \
+  -H "Authorization: Bearer <固定业务Token>" \
   -H "Content-Type: application/json" \
-  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"params\":{\"authorization\":\"$DSH_TPCOWORK_BEARER_PLACEHOLDER\"}}"
+  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"query_stock\",\"arguments\":{\"apiKey\":\"$DSH_TPCOWORK_TOKEN_PLACEHOLDER\"}}}"
 ```
 
-### 4. 向后兼容旧别名路由（`/<api>/<path>`）
+### 4. 向后兼容旧别名路由（`/<api>/<path>`）与常见避坑
 
-`hub` 别名（如 `/hub/tpcoworkapi/convex/query`）及 `cordis.patch.yml` 中静态配置的 `tpcoworkhub.apis` 别名路由保持 100% 向后兼容；内置 `tpcowork-api-auth/scripts/tpcowork_api.py` 同时提供 `call()` 与 `forward()`。
+- `hub` 别名（如 `/hub/tpcoworkapi/convex/query`）及 `cordis.patch.yml` 中静态配置的 `tpcoworkhub.apis` 别名路由保持 100% 向后兼容；内置 `tpcowork-api-auth/scripts/tpcowork_api.py` 同时提供 `call()` 与 `forward()`。
+- **登录态探测避坑**：技能获批自动放行后，通过 `/forward` 或 `tp_auth_fetch` 发出的 URL 会受 `metadata.auth.targets` 约束。如需在技能里探测登录态（`whoami`），**不要**通过 `/forward` 请求未声明在 `targets` 中的 Hub URL（会报 `403 declared-target-mismatch`），请直接调用业务接口捕获 `LoginRequired`，或走 Relay v1 内置 `hub` 别名（`$DSH_TPCOWORK_API_URL/hub/tpcoworkapi/convex/query`）。
+- **打包避坑**：打包 `.zip` / `.skill` 上传 SkillHub 或分享给他人本地导入时，**严禁从已安装目录直接压缩带入 `.toolbox-install.json`**，否则会被 SkillHub 上传预检与客户端本地导入直接拒绝。
 
 ## 三、动态企业白名单与分级信任治理
 
@@ -121,6 +145,7 @@ Host 注册只读 `SessionProjection`（`tpcowork-toolbox/active-skills`）追�
 | `consent-denied` / `consent-timeout` / `consent-no-client` | 403 | 用户拒绝授权、确认超时（60s）或无已连接桌面窗口 |
 | `inject-mode-denied` / `token-form-denied` | 403 | 目标规则或技能声明不允许该注入位置或 Token 形态 |
 | `invalid-json-body` / `placeholder-required` | 400 | 含占位符的请求体不是合法 JSON，或 `placeholder-only` 模式未提供占位符 |
+| `invalid-authorization-header` / `lease-key-leak-blocked` | 400 | 入站 `Authorization` 含控制字符、明文用户 Token 或误含本地租约口令 `$DSH_TPCOWORK_API_KEY` |
 | `bad-key` / `bad-url` / `bad-auth-mode` | 403/400 | 租约口令无效/已回收，或请求头格式不合法 |
 | `too-large` | 413 | `/forward` 与 `tp_auth_fetch` 请求体上限 2 MiB，或响应体超出上限 |
 | `upstream-unreachable` | 502 | 目标接口无法连接或请求超时 |
@@ -128,7 +153,8 @@ Host 注册只读 `SessionProjection`（`tpcowork-toolbox/active-skills`）追�
 
 ## 五、安全须知与源码位置
 
-- 强制 `redirect: 'manual'`，绝不带 Token 跟随 3xx 重定向；剥离入站 Cookie / Key / 非占位符 Authorization 与响应 `Set-Cookie`。
-- 响应体与错误信息中的真实 Token 原文及 URL 编码形式会自动替换为 `[REDACTED]`；诊断日志仅记录脱敏审计事件（`skill-auth.allow` / `skill-auth.deny` / `skill-auth.consent`）。
+- 强制 `redirect: 'manual'`，绝不带 Token 跟随 3xx 重定向；无条件剥离入站 `Cookie` / `Proxy-Authorization` / `X-TPCowork-*` 与响应 `Set-Cookie`。
+- **双层鉴权 `Authorization` 安全边界**：仅在**非 Hub 目标**且请求其他位置（`jsonBody`/`query`/自定义头）已发生合法用户 Token 占位符替换的 `placeholder-only` / `template` / `auto` 模式下，通过安全校验（禁止 `[\r\n]`、禁止包含 `$DSH_TPCOWORK_API_KEY` 与原始用户 Token）的固定 `Authorization` 头才会原样透传（且不计入 `injectModes`）；`header` 模式、无占位符的 `auto` 模式以及指向 TP Cowork Hub 自身的请求一律剥离或由 Host 覆盖为 `Authorization: Bearer <用户token>`。
+- 响应体与错误信息中的真实 Token 原文及 URL 编码形式会自动替换为 `[REDACTED]`；诊断日志仅记录脱敏审计事件（`skill-auth.allow` / `skill-auth.deny` / `skill-auth.consent`，含 `passthroughAuthorization` / `strippedInboundAuthorization` 布尔观测标记，不记录头值）。
 - 源码实现：`plugins/tpcowork-toolbox/src/host/tpcoworkhub/{skill-auth-policy,active-skills,auth-injector,skill-auth-consent,relay,index}.ts`、`plugins/tpcowork-toolbox/src/host/skills/auth-fetch.ts`、`plugins/tpcowork-toolbox/src/ui/SkillAuthConsentModal.tsx`、`plugins/tpcowork-toolbox/resources/python/tpcowork_auth.py`。
 - 测试套件：`plugins/tpcowork-toolbox/tests/{skill-auth-policy,auth-injector,relay-v2-and-auth-fetch,skill-api-relay}.spec.ts` 与 `scripts/tests/skill-api-auth.spec.mjs`。

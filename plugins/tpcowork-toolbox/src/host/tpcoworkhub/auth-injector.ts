@@ -17,6 +17,8 @@ export interface AuthPlaceholders {
 export type AuthInjectionErrorCode =
   | 'body-too-large'
   | 'invalid-json-body'
+  | 'invalid-authorization-header'
+  | 'lease-key-leak-blocked'
   | 'inject-mode-denied'
   | 'token-form-denied'
   | 'placeholder-required'
@@ -38,6 +40,8 @@ function defaultStatusFor(code: AuthInjectionErrorCode): number {
     case 'response-too-large':
       return 413
     case 'invalid-json-body':
+    case 'invalid-authorization-header':
+    case 'lease-key-leak-blocked':
     case 'placeholder-required':
       return 400
     case 'inject-mode-denied':
@@ -98,6 +102,10 @@ export interface PrepareAuthRequestInput {
   /** Optional intersection from active skill `metadata.auth.inject`. */
   allowedInject?: readonly SkillAuthInjectMode[]
   maxRequestBytes?: number
+  /** True when the target origin is the active TP Cowork Hub itself (never passthrough caller Authorization). */
+  isHubTarget?: boolean
+  /** Active Relay v2 lease key (`X-TPCowork-Key`) used to block accidental control-plane key leakage in Authorization. */
+  relayLeaseKey?: string
 }
 
 export interface PreparedAuthRequest {
@@ -107,11 +115,17 @@ export interface PreparedAuthRequest {
   body?: Uint8Array
   injectModes: SkillAuthInjectMode[]
   tokenForms: SkillAuthTokenForm[]
+  /** True when a vetted non-placeholder inbound Authorization header was preserved for a dual-auth upstream call. */
+  passthroughAuthorization: boolean
+  /** True when a non-placeholder inbound Authorization header was stripped or overwritten by Host. */
+  strippedInboundAuthorization: boolean
 }
 
 export interface InspectAuthRequestResult {
   injectModes: SkillAuthInjectMode[]
   tokenForms: SkillAuthTokenForm[]
+  passthroughAuthorization: boolean
+  strippedInboundAuthorization: boolean
 }
 
 export interface ExecuteAuthRequestInput extends PrepareAuthRequestInput {
@@ -130,6 +144,8 @@ export interface ExecutedAuthResponse {
   injectModes: SkillAuthInjectMode[]
   tokenForms: SkillAuthTokenForm[]
   redacted: boolean
+  passthroughAuthorization: boolean
+  strippedInboundAuthorization: boolean
 }
 
 function isJsonContentType(contentType: string | undefined): boolean {
@@ -236,13 +252,18 @@ function substituteJsonNode(
  * Useful before presenting a consent modal so invalid requests fail immediately and the modal shows exact inject modes.
  */
 export function inspectAuthRequest(input: Omit<PrepareAuthRequestInput, 'token'>): InspectAuthRequestResult {
-  const prepared = prepareAuthenticatedRequest({ ...input, token: 'preview-token-check' })
-  return { injectModes: prepared.injectModes, tokenForms: prepared.tokenForms }
+  const prepared = prepareAuthenticatedRequest({ ...input, token: '__tpcowork_inspect_preview_token__' })
+  return {
+    injectModes: prepared.injectModes,
+    tokenForms: prepared.tokenForms,
+    passthroughAuthorization: prepared.passthroughAuthorization,
+    strippedInboundAuthorization: prepared.strippedInboundAuthorization,
+  }
 }
 
 /**
  * Sanitize inbound headers, safely substitute auth placeholders across headers/query/parsed JSON body,
- * and apply `auto` / `header` default Bearer injection when appropriate.
+ * and apply `auto` / `header` default Bearer injection or dual-auth fixed Authorization passthrough.
  */
 export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): PreparedAuthRequest {
   const method = input.method.toUpperCase()
@@ -259,6 +280,9 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
   const usedForms = new Set<SkillAuthTokenForm>()
   let anyReplaced = false
   let authHeaderSubstituted = false
+  let inboundPassthroughAuth: string | undefined
+  let passthroughAuthorization = false
+  let strippedInboundAuthorization = false
 
   // 1. Headers
   const headers = new Headers()
@@ -267,13 +291,39 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
     if (STRIPPED_REQUEST_HEADERS.has(name)) continue
     if (name === 'content-type' && !observedContentType) observedContentType = value
     if (name === 'authorization') {
-      // Strip any inbound Authorization unless it explicitly carries a valid auth placeholder.
-      if (!hasPlaceholder(value, input.placeholders)) continue
-      const substituted = substituteInString(value, 'header', input.placeholders, input.token, effectiveInject, input.rule.tokenForms, usedLocations, usedForms)
-      if (substituted.replaced) {
-        anyReplaced = true
-        authHeaderSubstituted = true
-        headers.set(name, substituted.value)
+      if (hasPlaceholder(value, input.placeholders)) {
+        const substituted = substituteInString(value, 'header', input.placeholders, input.token, effectiveInject, input.rule.tokenForms, usedLocations, usedForms)
+        if (substituted.replaced) {
+          anyReplaced = true
+          authHeaderSubstituted = true
+          headers.set(name, substituted.value)
+        }
+        continue
+      }
+      // Security redlines for non-placeholder inbound Authorization before deciding passthrough vs strip.
+      if (/[\r\n]/u.test(value)) {
+        throw new AuthInjectionError('invalid-authorization-header', 'Inbound Authorization header contains invalid control characters.')
+      }
+      if (input.relayLeaseKey && input.relayLeaseKey.length > 0 && value.includes(input.relayLeaseKey)) {
+        throw new AuthInjectionError(
+          'lease-key-leak-blocked',
+          'Inbound Authorization header must not contain the TP Cowork relay key ($DSH_TPCOWORK_API_KEY).',
+        )
+      }
+      if (input.token.length >= 4 && value.includes(input.token)) {
+        throw new AuthInjectionError(
+          'invalid-authorization-header',
+          'Inbound Authorization header must not contain a raw TP Cowork login token; use auth placeholders instead.',
+        )
+      }
+      if (input.isHubTarget) {
+        strippedInboundAuthorization = true
+        continue
+      }
+      if (value.trim().length > 0) {
+        inboundPassthroughAuth = value
+      } else {
+        strippedInboundAuthorization = true
       }
       continue
     }
@@ -343,8 +393,9 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
     }
   }
 
-  // 4. Default / explicit header Bearer injection
+  // 4. Default / explicit header Bearer injection vs safe fixed Authorization passthrough
   if ((!anyReplaced && (input.mode === 'auto' || input.mode === 'header')) || (input.mode === 'header' && !authHeaderSubstituted)) {
+    if (inboundPassthroughAuth !== undefined) strippedInboundAuthorization = true
     if (!effectiveInject.includes('header')) {
       throw new AuthInjectionError('inject-mode-denied', 'Auth injection into "header" is not allowed by the target allowlist rule.')
     }
@@ -360,6 +411,16 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
       'placeholder-required',
       'No auth placeholder was found in headers, query, or JSON body while running in placeholder-only/template mode.',
     )
+  } else if (inboundPassthroughAuth !== undefined) {
+    if (!authHeaderSubstituted && !input.isHubTarget) {
+      // Another location (jsonBody / query / custom header) already substituted a valid user hub-token
+      // placeholder, so preserve the caller's vetted fixed Authorization header verbatim without adding
+      // 'header' to usedLocations (least-privilege dual-auth).
+      headers.set('authorization', inboundPassthroughAuth)
+      passthroughAuthorization = true
+    } else {
+      strippedInboundAuthorization = true
+    }
   }
 
   return {
@@ -369,6 +430,8 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
     ...(finalBody !== undefined ? { body: finalBody } : {}),
     injectModes: [...usedLocations],
     tokenForms: [...usedForms],
+    passthroughAuthorization,
+    strippedInboundAuthorization,
   }
 }
 
@@ -481,5 +544,7 @@ export async function executeAuthenticatedRequest(input: ExecuteAuthRequestInput
     injectModes: prepared.injectModes,
     tokenForms: prepared.tokenForms,
     redacted: headerRedacted || bodyRedacted.redacted,
+    passthroughAuthorization: prepared.passthroughAuthorization,
+    strippedInboundAuthorization: prepared.strippedInboundAuthorization,
   }
 }

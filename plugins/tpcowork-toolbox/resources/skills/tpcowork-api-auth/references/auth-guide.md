@@ -58,9 +58,9 @@ metadata:
 ```
 
 - `mode`：固定为 `hub-token`。
-- `targets`：必填非空 URL 前缀数组。SkillHub 审核页会明确展示给管理员，且运行时会与服务端企业白名单取**交集**（最小权限原则）。
-- `inject`：可选，默认 `["header"]`，可选值 `header`、`query`、`jsonBody`。
-- `reason`：可选中文说明（最多 500 字），便于管理员审批。
+- `targets`：必填非空 URL 前缀数组（最多 20 条，禁止 userinfo、query、`#` 与路径穿越）。SkillHub 审核页会明确展示给管理员，且运行时会与服务端企业白名单取**交集**（最小权限原则）。
+- `inject`：可选，默认 `["header"]`，可选值 `header`、`query`、`jsonBody`。**重要：`inject` 仅声明当前登录用户 Token（`hub-token`）的注入位置！** 如果接口外层使用固定业务 `Authorization` 头、用户 Token 只填在 JSON Body（例如 `apiKey`）或 Query 参数里，`inject` **只需写 `- jsonBody`（或 `- query`），切勿多写 `- header`**，否则 SkillHub 审批页会多出不必要的 `header` 权限项。
+- `reason`：可选中文说明（SkillHub 上架限制最多 200 字），便于管理员审批。
 
 ---
 
@@ -70,9 +70,9 @@ metadata:
 
 `tp_auth_fetch` 支持固定模板占位符 `{{RAW_TOKEN}}` 和 `{{BEARER_TOKEN}}`：
 
-- `injectAuth: "auto"`（默认）：若 `headers` / `query` / `body` 中包含占位符则按占位符替换；若未写占位符，则自动注入 `Authorization: Bearer <token>`。
-- `injectAuth: "header"`：强制注入标准 `Authorization: Bearer <token>` 请求头。
-- `injectAuth: "template"`：仅替换显式占位符，绝不自动添加 `Authorization` 头（未写占位符直接报 400）。
+- `injectAuth: "auto"`（默认）：若 `headers` / `query` / `body` 中包含占位符则按占位符替换，**并在非 Hub 目标上原样保留调用方传入的固定业务 `Authorization` 头**；若全请求未写任何占位符，则由 Host 剥离/覆盖入站 `Authorization` 并自动写入 `Authorization: Bearer <用户token>`。
+- `injectAuth: "header"`：强制由 Host 独占并注入标准 `Authorization: Bearer <用户token>` 请求头（不透传调用方非占位符 `Authorization`）。
+- `injectAuth: "template"`：仅替换显式占位符，绝不自动写入用户 `Authorization: Bearer` 头（全请求未写任何占位符直接报 `400 placeholder-required`）；当其他位置（如 `jsonBody` / `query` / 自定义头）替换了用户 Token 占位符时，在非 Hub 目标上**原样保留透传**调用方传入的固定业务 `Authorization` 头。
 
 ```json
 {
@@ -186,6 +186,59 @@ Invoke-RestMethod -Method Post `
   -Body "{`"params`":{`"authorization`":`"$env:DSH_TPCOWORK_BEARER_PLACEHOLDER`"}}"
 ```
 
+### 方式四：双层鉴权标准范例（固定上游业务 `Authorization` + 占位符注入用户 Token）
+
+许多企业内网网关或 MCP 接口同时需要两层凭证：
+1. **外层网关/服务鉴权**：请求头携带固定的业务 `Authorization: Bearer <固定业务Token>`；
+2. **内层用户身份识别**：在 JSON Body（如 `params.arguments.apiKey`）或 Query 中携带当前 TP Cowork 登录用户的 `hub-token`。
+
+TP Cowork 原生支持该双层鉴权模式：只要请求其他位置（`jsonBody` / `query` / 自定义头）替换了合法用户 Token 占位符，**非 Hub 目标**下的固定 `Authorization` 头在 `auth_mode="placeholder-only"`（推荐显式声明）与 `auth_mode="auto"`（以及 `tp_auth_fetch` 的 `injectAuth="template"` / `"auto"`）中均会**原样保留透传**，且**不会**把 `header` 计入用户 Token 的 `inject` 权限集合。
+
+**1. `SKILL.md` 声明（最小权限，只写 `- jsonBody`，不要写 `- header`）：**
+```yaml
+---
+name: stock-basic-mcp
+description: 调用内网数据 MCP 查询股票基本信息（外层固定业务 Authorization，内层 apiKey 注入当前用户 Token）
+metadata:
+  auth:
+    mode: hub-token
+    targets:
+      - http://10.17.11.192/data/api/mcp/service/example
+    inject:
+      - jsonBody
+    reason: 调用内网 MCP 接口查询当前登录用户的股票基础数据，仅在 JSON Body 的 apiKey 字段注入用户 Token
+---
+```
+
+**2. Python 脚本（`tpcowork_auth`）：**
+```python
+from tpcowork_auth import TOKEN_PLACEHOLDER, LoginRequired, RelayError, post
+
+resp = post(
+    "http://10.17.11.192/data/api/mcp/service/example",
+    headers={
+        "Accept": "application/json, text/event-stream",
+        "Authorization": "Bearer <固定业务Token>",
+    },
+    json={
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "query_stock",
+            "arguments": {"apiKey": TOKEN_PLACEHOLDER, "code": "000001"},
+        },
+    },
+    auth_mode="placeholder-only",  # 推荐显式声明；传 auth_mode="auto" 同样会保留固定 Authorization 头
+)
+```
+
+**3. 零脚本 `tp_auth_fetch` 与 `curl`：**
+- `tp_auth_fetch`：在 `headers` 中传 `"Authorization": "Bearer <固定业务Token>"`，`body` 中填 `"apiKey": "{{RAW_TOKEN}}"`，`injectAuth` 设为 `"template"`（或 `"auto"`）。
+- `curl`：携带 `-H "Authorization: Bearer <固定业务Token>"`、`-H "X-TPCowork-Auth-Mode: placeholder-only"`，并在 `-d` JSON 体中放入 `$DSH_TPCOWORK_TOKEN_PLACEHOLDER`。
+
+> 安全边界：透传固定 `Authorization` 仍须满足全部红线——(1) 目标命中企业白名单且**不是 TP Cowork Hub 自身**；(2) 请求其他位置**必须实际替换了至少一处合法用户 Token 占位符**（`placeholder-only`/`template` 无占位符仍报 `400 placeholder-required`；`auto` 无占位符或 `header` 模式仍强制由 Host 覆盖为 `Bearer <用户token>`）；(3) `Authorization` 值禁止包含换行控制字符、`$DSH_TPCOWORK_API_KEY`（报 `400 lease-key-leak-blocked`）或明文用户 Token（报 `400 invalid-authorization-header`）。
+
 ---
 
 ## 4. 后端接口如何校验用户 Token
@@ -227,9 +280,14 @@ async def current_user(authorization: str = Header(...)):
 
 **SkillHub 上架审核清单**：
 1. 管理员在 SkillHub 管理后台配置 `skillAuth` 企业内网服务白名单（禁止 `*` 或任意公网 HTTP，仅允许 HTTPS 或私网/回环/配置测试 Hub 的 HTTP）。
-2. 开发者在 `SKILL.md` 准确填写最小化 `metadata.auth.targets` 与 `inject`，并通过「上传技能」发布。
+2. 开发者在 `SKILL.md` 准确填写最小化 `metadata.auth.targets` 与 `inject`（`inject` 只填用户 Token 注入位置，双层鉴权勿多填 `header`），并通过「上传技能」发布。
 3. 管理员在 `/admin/review` 核对目标前缀与注入方式，勾选确认授权后审批通过。
 4. 每次发布新版本均重新审核，不继承旧版本授权；管理员可随时撤销任意版本授权并经 `client-config` 同步立即生效。
+
+**高频踩坑与避雷清单**：
+1. **`metadata.auth.inject` 不要多写 `header`**：`inject` 仅约束当前登录用户 `hub-token` 的注入位置。若用户 Token 仅写在 JSON Body（如 `apiKey`），即使接口同时需要固定业务 `Authorization` 头，`inject` 也**只应写 `- jsonBody`**。
+2. **打包上传前严禁包含 `.toolbox-install.json`**：切勿从已安装目录（如个人技能目录）直接打 `.zip` 包；`.toolbox-install.json` 属于受保护的安装态元数据，带入压缩包会被 SkillHub 上传预检和 TP Cowork 本地导入直接拒绝。请始终从干净源码目录打包。
+3. **脚本探测登录态避免触发 `403 declared-target-mismatch`**：技能获批自动放行后，通过 `/forward` 或 `tp_auth_fetch` 发出的目标地址必须落在 `metadata.auth.targets` 声明范围内。如需检测当前登录态（`whoami`），**不要**用 `/forward` 请求未声明在 `targets` 中的 Hub URL——请直接调用业务接口并捕获 `LoginRequired`，或改用 Relay v1 内置 `hub` 别名（`$DSH_TPCOWORK_API_URL/hub/tpcoworkapi/convex/query`，参见 `scripts/whoami.py`）。
 
 ---
 
@@ -248,6 +306,8 @@ async def current_user(authorization: str = Header(...)):
 | `inject-mode-denied` | 403 | 目标规则或技能声明不允许该注入位置（`header`/`query`/`jsonBody`）。 |
 | `token-form-denied` | 403 | 目标规则不允许该 Token 形态（`bearer`/`raw`）。 |
 | `invalid-json-body` | 400 | 请求体包含占位符但不是合法 JSON。 |
+| `invalid-authorization-header` | 400 | 入站 `Authorization` 含换行控制字符或包含明文用户 Token（请改用占位符）。 |
+| `lease-key-leak-blocked` | 400 | 入站 `Authorization` 误包含了本地代理租约口令 `$DSH_TPCOWORK_API_KEY`，已被安全拦截。 |
 | `placeholder-required` | 400 | `placeholder-only` / `template` 模式下未检测到任何占位符。 |
 | `bad-url` / `bad-auth-mode` | 400 | `X-TPCowork-Target-Url` 含 userinfo/路径穿越，或模式值非法。 |
 | `bad-key` | 403 | `X-TPCowork-Key` 缺失、错误或单次执行租约已回收。 |
@@ -255,4 +315,4 @@ async def current_user(authorization: str = Header(...)):
 | `upstream-unreachable` | 502 | 目标接口无法连接或请求超时。 |
 | `not-configured` | 503 | 当前环境未配置 TP Cowork Hub 地址。 |
 
-> 安全约束：代理强制 `redirect: 'manual'`，绝不带 Token 跟随 3xx 重定向；剥离入站 Cookie / Key / 非占位符 Authorization 与响应 `Set-Cookie`；响应体与错误文本中的真实 Token 原文及 URL 编码形式会自动替换为 `[REDACTED]`。
+> 安全约束：代理强制 `redirect: 'manual'`，绝不带 Token 跟随 3xx 重定向；无条件剥离入站 `Cookie` / `Proxy-Authorization` / `X-TPCowork-*` 与响应 `Set-Cookie`；对于非占位符 `Authorization` 头，仅在**非 Hub 目标**且请求其他位置已发生合法用户 Token 占位符替换的 `placeholder-only` / `template` / `auto` 模式下通过安全校验后原样透传（禁止换行符、`$DSH_TPCOWORK_API_KEY` 与明文用户 Token），其余场景（`header` 模式、无占位符 `auto` 模式、Hub 目标）一律剥离或由 Host 覆盖为 `Bearer <用户token>`；响应体与错误文本中的真实 Token 原文及 URL 编码形式会自动替换为 `[REDACTED]`。
