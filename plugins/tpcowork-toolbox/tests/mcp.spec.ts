@@ -1213,4 +1213,24 @@ describe('MCP profile management and native runtime', () => {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
   })
+
+  it('keeps managed gateway MCPs without expiresAt (or Infinity) active without 1ms setTimeout overflow, and clears them immediately on setGatewayMcps([])', async () => {
+    const http = await startHttpMcpFixture()
+    try {
+      const { service } = await setup([])
+      service.setGatewayMcps([
+        { name: 'no_expiry_mcp', endpoint: http.url, label: 'No Expiry', query: {}, headers: {} },
+        { name: 'inf_expiry_mcp', endpoint: http.url, label: 'Infinite Expiry', query: {}, headers: {}, expiresAt: Infinity },
+      ])
+      // Wait longer than 1ms to prove Infinity did not overflow setTimeout to 1ms and wipe the catalog.
+      await new Promise(resolve => setTimeout(resolve, 30))
+      const inventory = await service.inventory()
+      expect(inventory.items.map(item => item.id).sort()).toEqual(['inf_expiry_mcp', 'no_expiry_mcp'])
+
+      service.setGatewayMcps([])
+      expect((await service.inventory()).items).toEqual([])
+    } finally {
+      await http.close()
+    }
+  })
 })

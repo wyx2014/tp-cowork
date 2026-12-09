@@ -4,7 +4,8 @@
  * deepseek-harness/apps/desktop/src/tpcoworkhub-plugin.ts) and never contains TP Cowork Hub logic itself. */
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type ServerResponse } from 'node:http'
-import { app, shell, type BrowserWindow } from 'electron'
+import * as electron from 'electron'
+import type { BrowserWindow } from 'electron'
 import { allowedHubUrl } from '../src/host/tpcoworkhub/hub-url.ts'
 import { JsonlLogSink } from '../../tpcowork-diagnostics/src/log-files.ts'
 import { serializeDiagnosticError } from '../../tpcowork-diagnostics/src/runtime-info.ts'
@@ -45,6 +46,13 @@ export interface DesktopOwnerWindow {
   setAlwaysOnTop?(flag: boolean, level?: DesktopOwnerAlwaysOnTopLevel): void
 }
 
+/** Minimal Electron powerMonitor surface used to re-verify account state on system wake/unlock. */
+export interface DesktopPowerMonitor {
+  on(event: 'resume' | 'unlock-screen', listener: () => void): unknown
+  off?(event: 'resume' | 'unlock-screen', listener: () => void): unknown
+  removeListener?(event: 'resume' | 'unlock-screen', listener: () => void): unknown
+}
+
 /** Native dependencies supplied by the desktop shell's loader. */
 export interface DesktopTpcoworkHubOptions {
   readonly owner: () => DesktopOwnerWindow | undefined
@@ -54,10 +62,11 @@ export interface DesktopTpcoworkHubOptions {
   readonly log?: DesktopAuthLogger
   readonly platform?: NodeJS.Platform
   readonly focusApp?: () => void
+  readonly powerMonitor?: DesktopPowerMonitor | null
 }
 
 function defaultFocusApp(): void {
-  if (typeof app?.focus === 'function') app.focus({ steal: true })
+  if (typeof electron.app?.focus === 'function') electron.app.focus({ steal: true })
 }
 
 function scrubSecretText(raw: string, secrets: readonly string[] = []): string {
@@ -74,7 +83,7 @@ function createMainAuthLogger(): { log: DesktopAuthLogger; close: () => void } {
     const fromEnv = process.env.DSH_DESKTOP_LOGS_DIR?.trim()
     if (fromEnv) return fromEnv
     try {
-      if (typeof app?.getPath === 'function') return app.getPath('logs')
+      if (typeof electron.app?.getPath === 'function') return electron.app.getPath('logs')
     } catch { /* app may be mocked or not ready in unit tests */ }
     return undefined
   }
@@ -167,16 +176,17 @@ export class DesktopTpcoworkHub {
   private readonly authLog: DesktopAuthLogger
   private readonly platform: NodeJS.Platform
   private readonly focusApp: () => void
+  private detachPowerMonitor: (() => void) | undefined
 
   /** @param owner - primary application window. @param invoke - private Host caller.
    * @param changed - safe state publisher. @param openBrowser - system website opener.
-   * @param log - optional structured auth logger. @param runtime - optional platform/app-focus hooks.
+   * @param log - optional structured auth logger. @param runtime - optional platform/app-focus/powerMonitor hooks.
    */
   constructor(private readonly owner: () => DesktopOwnerWindow | undefined, private readonly invoke: Invoke,
     private readonly changed: (state: TpcoworkHubAccountState) => void,
-    private readonly openBrowser: (url: string) => Promise<void> = url => shell.openExternal(url),
+    private readonly openBrowser: (url: string) => Promise<void> = url => electron.shell.openExternal(url),
     log?: DesktopAuthLogger,
-    runtime?: Pick<DesktopTpcoworkHubOptions, 'platform' | 'focusApp'>) {
+    runtime?: Pick<DesktopTpcoworkHubOptions, 'platform' | 'focusApp' | 'powerMonitor'>) {
     if (log) {
       this.authLog = log
     } else {
@@ -186,6 +196,36 @@ export class DesktopTpcoworkHub {
     }
     this.platform = runtime?.platform ?? process.platform
     this.focusApp = runtime?.focusApp ?? defaultFocusApp
+    let monitor: DesktopPowerMonitor | null | undefined
+    if (runtime && 'powerMonitor' in runtime) {
+      monitor = runtime.powerMonitor
+    } else {
+      try { monitor = (electron as { powerMonitor?: DesktopPowerMonitor }).powerMonitor }
+      catch { monitor = undefined }
+    }
+    if (monitor && typeof monitor.on === 'function') {
+      const onWake = (): void => {
+        if (this.disposed) return
+        void this.state()
+      }
+      try {
+        monitor.on('resume', onWake)
+        monitor.on('unlock-screen', onWake)
+        this.detachPowerMonitor = () => {
+          try {
+            if (typeof monitor.off === 'function') {
+              monitor.off('resume', onWake)
+              monitor.off('unlock-screen', onWake)
+            } else if (typeof monitor.removeListener === 'function') {
+              monitor.removeListener('resume', onWake)
+              monitor.removeListener('unlock-screen', onWake)
+            }
+          } catch { /* ignore cleanup errors in mocked/non-Electron environments */ }
+        }
+      } catch {
+        // Electron powerMonitor may throw before app readiness or in non-Electron test harnesses.
+      }
+    }
   }
 
   private emitLog(
@@ -482,9 +522,11 @@ export class DesktopTpcoworkHub {
     return this.signingOut
   }
 
-  /** Stop publishing, cancel pending authentication and await callback listener cleanup. */
+  /** Stop publishing, detach wake listeners, cancel pending authentication and await callback listener cleanup. */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.detachPowerMonitor?.()
+    this.detachPowerMonitor = undefined
     await this.cancel()
     await this.signingOut
     this.closeOwnedLogger?.()
@@ -502,6 +544,7 @@ export function createDesktopTpcoworkHub(options: DesktopTpcoworkHubOptions): De
     {
       ...(options.platform === undefined ? {} : { platform: options.platform }),
       ...(options.focusApp === undefined ? {} : { focusApp: options.focusApp }),
+      ...(options.powerMonitor === undefined ? {} : { powerMonitor: options.powerMonitor }),
     },
   )
 }

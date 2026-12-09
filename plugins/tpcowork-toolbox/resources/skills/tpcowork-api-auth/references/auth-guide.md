@@ -13,7 +13,7 @@
                                                           │
 Python / Shell 脚本 ──▶ 127.0.0.1/forward                 ▼
    (X-TPCowork-Key + X-TPCowork-Target-Url       TP Cowork Host（唯一持有真 Token）
-    + $DSH_TPCOWORK_*_PLACEHOLDER)               1. 实时读取登录态（午夜/登出/401 失效）
+    + $DSH_TPCOWORK_*_PLACEHOLDER)               1. 实时读取登录态（登出/401 立即失效）
                                                  2. 校验企业白名单 + 禁 userinfo/路径穿越/3xx 跳转
                                                  3. 评估活跃 Skill 信任等级 + 磁盘指纹校验
                                                     (bundled / 审核未篡改商店 Skill 自动放行；
@@ -238,7 +238,7 @@ async def current_user(authorization: str = Header(...)):
 | 错误码 | HTTP 状态 | 原因与处理 |
 | --- | --- | --- |
 | `login-required` | 401 | 用户未登录，请引导用户点击「连接使用」。 |
-| `login-expired` | 401 | 登录态已过期（午夜到期或上游 401），请重新登录。 |
+| `login-expired` | 401 | 登录态已过期（上游 401），请重新登录。 |
 | `target-not-allowed` | 403 | 目标域名/端口/路径未命中企业 `skillAuth` 白名单。 |
 | `http-not-allowed` | 403 | 明文 HTTP 仅允许回环、RFC1918 私网 IP 或配置的测试 Hub 主机。 |
 | `declared-target-mismatch` | 403 | 请求地址超出活跃技能 `metadata.auth.targets` 声明范围。 |

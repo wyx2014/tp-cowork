@@ -12,7 +12,7 @@
                                               │
 Python / Shell 脚本 ──▶ 本机环回 Relay v2     ▼
    127.0.0.1:<port>/forward           TP Cowork Host (SkillAuthGatekeeper)
-   X-TPCowork-Key +                   1. 实时读取登录态（午夜/登出/401 失效）
+   X-TPCowork-Key +                   1. 实时读取登录态（登出/401 立即失效）
    X-TPCowork-Target-Url +            2. 校验 SkillHub 下发的企业白名单（禁 userinfo/路径穿越/3xx 重定向）
    $DSH_TPCOWORK_*_PLACEHOLDER        3. 评估活跃 Skill 信任等级 + 实时磁盘 SHA-256 指纹校验
                                          - bundled / 审核未篡改商店 Skill：自动放行
@@ -100,7 +100,7 @@ curl -sS -X POST "$DSH_TPCOWORK_API_URL/forward" \
 
 ### 1. 企业白名单（`client-config.skillAuth`）
 
-登录 SkillHub 后，Host 通过 `GET /tpcoworkapi/client-config` 同步 `skillAuth`（含 `targets` 规则与 `revokedVersionIds`），并在登出、午夜到期、账号切换或 401 时立即清空：
+登录 SkillHub 后，Host 通过 `GET /tpcoworkapi/client-config` 同步 `skillAuth`（含 `targets` 规则与 `revokedVersionIds`），并在登出、账号切换或 401 时立即清空：
 - `hostPattern` 仅允许精确域名/IP 或至少两级后缀的子域通配符（如 `*.tpasset.com`，严禁 `*`、`*.com`）。
 - 明文 `http` 仅允许回环地址、RFC1918 私网 IP（`10/8`、`172.16/12`、`192.168/16`）或当前配置的非 HTTPS 测试 Hub 主机。
 - 拒绝 `userinfo`（`user:pass@`）、路径穿越（`..`、`%2e`、`%2f`、`\`）；非白名单地址直接 `403` 拒绝，即使用户也不可放行。

@@ -101,6 +101,8 @@ export const sessionKey = credentialKey(name, 'session')
 const VERIFY_INTERVAL_MS = 5 * 60_000
 /** Account reads never wait longer than this for the Hub; a slow or unreachable Hub keeps the stored login. */
 const VERIFY_TIMEOUT_MS = 5_000
+/** Short bounded backoff delays for background re-verification when startup/wake verification hits a transient network error. */
+const VERIFY_RETRY_DELAYS_MS = [3_000, 6_000, 15_000, 30_000] as const
 const MODEL_REFRESH_MS = 5 * 60_000
 const SKILL_AUTH_VERIFY_TTL_MS = 5 * 60_000
 const BACKGROUND_LEASE_TTL_MS = 30 * 60_000
@@ -242,11 +244,6 @@ function session(record: CredentialRecord | undefined): Session | undefined {
     ...(typeof raw.expiresAt === 'number' && Number.isSafeInteger(raw.expiresAt) ? { expiresAt: raw.expiresAt } : {}),
     ...(raw.expired === true ? { expired: true } : {}), ...(user.success ? { user: user.data } : {}) }
 }
-/** A desktop grant ends at the next local midnight, including daylight-saving calendar changes. */
-function desktopLoginDeadline(): number {
-  const now = new Date()
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime()
-}
 export interface SkillAuthExecuteInput {
   url: string
   method: string
@@ -273,9 +270,13 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private readonly pages = new Map<string, { query: string; items: TpcoworkHubSkill[]; expires: number }>()
   private readonly rejected = new Set<string>()
   private readonly expiring = new Map<string, Promise<void>>()
+  private expiringCredentials = false
   /** Tokens the Hub accepted recently (hash → check time), and checks in flight, so account reads stay cheap. */
   private readonly verified = new Map<string, number>()
   private readonly verifying = new Map<string, Promise<void>>()
+  private verifyRetryTimer: ReturnType<typeof setTimeout> | undefined
+  private verifyRetryKey: string | undefined
+  private verifyRetryAttempt = 0
   private loginChannel: TpcoworkHubLoginChannel = 'internal'
   private activeSessionEndpoint: string | undefined
   private gatewayMcps: readonly GatewayMcpConnection[] = []
@@ -286,7 +287,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private lastFallbackRevision: string | null = null
   private lastLoggedIn = false
   private resetGatewaySession: (() => void) | undefined
-  private triggerMcpRefresh: (() => void) | undefined
+  private triggerGatewayRefresh: (() => void) | undefined
   private readonly clientMetadata: ClientMetadata
   private readonly presence: PresenceController
   private presenceSyncSeq = 0
@@ -298,6 +299,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private activeRelay: RelayHandle | undefined
   private skillAuthSyncInFlight: Promise<void> | undefined
   protected retryDelays: readonly number[] = DEFAULT_DOWNLOAD_RETRY_DELAYS_MS
+  protected verifyRetryDelays: readonly number[] = VERIFY_RETRY_DELAYS_MS
   constructor(ctx: Context, readonly config: Config, readonly installer: SkillInstaller) {
     super(ctx, 'toolboxTpcoworkHub')
     this.skillAuthConsent = new SkillAuthConsentQueue({
@@ -350,10 +352,12 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     })
     ctx.on('credentials/record-updated', key => {
       if (key !== sessionKey) return
+      this.stopVerifyRetry()
       this.resetMcpState()
       this.setGatewayMcps([])
       this.clearSkillAuthState()
-      this.authLifetime.abort(); this.authLifetime = new AbortController(); this.pages.clear(); this.changed()
+      this.authLifetime.abort(this.expiringCredentials ? 'session-expired' : undefined)
+      this.authLifetime = new AbortController(); this.pages.clear(); this.changed()
       void this.syncPresence()
     })
     ctx.on('agent/disposed', ({ agent }) => {
@@ -382,6 +386,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       void this.syncPresence()
       return async () => {
         process.off('beforeExit', onBeforeExit)
+        this.stopVerifyRetry()
         await this.presence.dispose()
         this.clearSkillAuthState()
         this.skillAuthConsent.dispose()
@@ -389,12 +394,6 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         await Promise.allSettled([...this.pending])
         this.pages.clear()
       }
-    })
-    ctx.effect(() => {
-      const check = () => { void this.run(undefined, async () => { await this.stored() }, false).catch(() => undefined) }
-      check()
-      const timer = setInterval(check, 60_000)
-      return () => { clearInterval(timer) }
     })
     ctx.inject(['tpcoworkDiagnostics' as never], scope => {
       const diag = scope.get('tpcoworkDiagnostics' as never) as Partial<TpcoworkDiagnosticsService> | undefined
@@ -485,7 +484,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           }
           const mcpHints = this.parseClientConfigMcpHints(config)
           this.applyClientConfigSkillAuth(config, this.sessionTagFor(record))
-          await scope.tpcoworkGateway.configure(config, record.expiresAt)
+          await scope.tpcoworkGateway.configure(config)
           active.throwIfAborted()
           if (current !== revision) return
           configuredSessionId = sessionId
@@ -507,7 +506,6 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             await this.syncGatewayMcps({
               endpoint: record.endpoint,
               token: liveToken,
-              expiresAt: record.expiresAt,
               fallbackRevision,
               wasConfigured: previouslyConfigured,
               signal: active,
@@ -569,7 +567,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         inFlight = { controller: loading, promise }
         return promise
       }
-      this.triggerMcpRefresh = () => {
+      this.triggerGatewayRefresh = () => {
         if (!inFlight) void refresh()
       }
       const ensureReady = async (signal?: AbortSignal): Promise<void> => {
@@ -644,7 +642,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         return () => {
           revision++
           if (this.resetGatewaySession) this.resetGatewaySession = undefined
-          if (this.triggerMcpRefresh) this.triggerMcpRefresh = undefined
+          if (this.triggerGatewayRefresh) this.triggerGatewayRefresh = undefined
           scope.tpcoworkGateway.setLoader?.(undefined)
           inFlight?.controller.abort()
           inFlight = undefined
@@ -802,8 +800,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private async fetchSkillHubMcps(
     endpoint: string,
     token: string,
-    expiresAt: number,
     signal: AbortSignal,
+    expiresAt: number = Infinity,
   ): Promise<{ outcome: 'managed'; revision?: string; servers: GatewayMcpConnection[] } | { outcome: 'unmanaged' }> {
     const raw = await this.request(
       '/tpcoworkapi/mcp/my-servers',
@@ -815,10 +813,6 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       { expireOn401: true, silentStatuses: [404, 405] },
     )
     signal.throwIfAborted()
-    if (raw && typeof raw === 'object' && 'code' in raw && (raw as { code?: unknown }).code === 401) {
-      await this.expire(token, undefined, endpoint)
-      throw withHttpStatus(new TpcoworkHubError('session-expired'), 401)
-    }
     const parsed = parseSkillHubMcpCatalog(raw, expiresAt, {
       skipped: (name, reason) => this.ctx.logger.warn(`SkillHub MCP '${name}' was skipped: ${reason}.`),
       log: (level, event, msg, data, error) => {
@@ -843,7 +837,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private async syncGatewayMcps(options: {
     endpoint: string
     token: string
-    expiresAt: number | undefined
+    expiresAt?: number
     fallbackRevision: string | null
     wasConfigured: boolean
     signal: AbortSignal
@@ -854,19 +848,13 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     }
   }): Promise<void> {
     const { endpoint, token, expiresAt, fallbackRevision, wasConfigured, signal, isCurrent, gateway } = options
+    const effectiveExpiresAt = expiresAt ?? Infinity
     const mcpStartedAt = Date.now()
-    if (expiresAt === undefined) {
-      if (isCurrent()) {
-        this.mcpSource = null
-        this.setGatewayMcps([])
-      }
-      return
-    }
 
     // 1. Always attempt SkillHub-managed MCP catalog first, even during model fallback or non-active LLM quota.
     let shouldFallbackToNewApi = false
     try {
-      const skillHub = await this.fetchSkillHubMcps(endpoint, token, expiresAt, signal)
+      const skillHub = await this.fetchSkillHubMcps(endpoint, token, signal, effectiveExpiresAt)
       signal.throwIfAborted()
       if (!isCurrent()) return
       if (skillHub.outcome === 'managed') {
@@ -951,7 +939,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     const key = connection && gateway.readModelKey(connection.grantId)
     try {
       const mcps = connection && key
-        ? await loadGatewayMcps(connection.baseURL, key, expiresAt, signal, {
+        ? await loadGatewayMcps(connection.baseURL, key, effectiveExpiresAt, signal, {
           skipped: (name, reason) => this.ctx.logger.warn(`Personal gateway MCP '${name}' was skipped: ${reason}.`),
           log: (level, event, msg, data, error) => {
             emitDiagnosticLog(this.ctx, {
@@ -1038,7 +1026,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           if (hints.hasHint
             && ((hints.mcpManaged !== undefined && hints.mcpManaged !== this.lastMcpManaged)
               || (hints.mcpRevision !== undefined && hints.mcpRevision !== this.lastMcpRevision))) {
-            this.triggerMcpRefresh?.()
+            this.triggerGatewayRefresh?.()
           }
         },
       ).catch(error => {
@@ -1334,7 +1322,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     })
 
     if (executed.status === 401 && enterpriseMatch.isHubTarget) {
-      await this.expire(liveToken, undefined, activeHubEndpoint)
+      await this.expire(liveToken, activeHubEndpoint)
     }
 
     logAudit('info', 'skill-auth.allow', `Skill auth forwarded ${method} to ${effectiveRule.id} (HTTP ${String(executed.status)}).`, {
@@ -1385,7 +1373,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       try { active.throwIfAborted(); return await work(active) }
       catch (error) {
         if (error instanceof TpcoworkHubError || error instanceof SkillError) throw error
-        if (active.aborted) throw new TpcoworkHubError('cancelled')
+        if (active.aborted) throw new TpcoworkHubError(active.reason === 'session-expired' ? 'session-expired' : 'cancelled')
         this.ctx.logger.error(`[tpcoworkhub] operation-failed detail=${sanitizeErrorCause(error)}`)
         throw new TpcoworkHubError('operation-failed')
       }
@@ -1432,10 +1420,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         if (pendingExpire) await pendingExpire
         if (this.rejected.has(tokenHash)) return { endpoint: record.endpoint, expired: true }
       }
-      if (!record.token || record.expired || record.expiresAt !== undefined && Date.now() < record.expiresAt) return record
-      // Legacy grants have no deadline: require one fresh sign-in instead of extending their lifetime on restart.
-      await this.expire(record.token, record, record.endpoint)
-      return { endpoint: record.endpoint, expired: true }
+      return record
     }
     catch (error) {
       if (!this.lifetime.signal.aborted) {
@@ -1463,41 +1448,127 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   dialCisco(endpoints: CiscoEndpoints, contact: CiscoContact, signal: AbortSignal): Promise<string> {
     return this.run(signal, async active => dialCisco(endpoints, contact, await this.token(), active))
   }
+  private stopVerifyRetry(): void {
+    if (this.verifyRetryTimer !== undefined) {
+      clearTimeout(this.verifyRetryTimer)
+      this.verifyRetryTimer = undefined
+    }
+    this.verifyRetryKey = undefined
+    this.verifyRetryAttempt = 0
+  }
+  private scheduleVerifyRetry(endpoint: string, token: string, expectedUserId?: string): void {
+    if (this.lifetime.signal.aborted) return
+    const key = sha256(endpoint + '\0' + token)
+    const checked = this.verified.get(key)
+    if (this.rejected.has(key) || (checked !== undefined && Date.now() - checked < VERIFY_INTERVAL_MS)) {
+      if (this.verifyRetryKey === key) this.stopVerifyRetry()
+      return
+    }
+    if (this.verifyRetryKey !== key) {
+      this.stopVerifyRetry()
+      this.verifyRetryKey = key
+      this.verifyRetryAttempt = 0
+    }
+    if (this.verifyRetryTimer !== undefined) return
+    const delays = this.verifyRetryDelays
+    if (this.verifyRetryAttempt >= delays.length) return
+    const delayMs = delays[this.verifyRetryAttempt]!
+    this.verifyRetryAttempt++
+    this.verifyRetryTimer = setTimeout(() => {
+      this.verifyRetryTimer = undefined
+      if (this.lifetime.signal.aborted || this.verifyRetryKey !== key) return
+      void this.run(undefined, async () => {
+        const current = await this.stored()
+        if (!current?.token || current.expired || sha256(current.endpoint + '\0' + current.token) !== key) {
+          this.stopVerifyRetry()
+          return
+        }
+        const userId = current.user?.id ?? expectedUserId
+        await this.verify(current.endpoint, current.token, {
+          ...(userId !== undefined ? { expectedUserId: userId } : {}),
+          isBackgroundRetry: true,
+        })
+      }, false).catch(() => undefined)
+    }, delayMs)
+    this.verifyRetryTimer.unref?.()
+  }
   /**
-   * Ask the Hub whether a same-day desktop grant is still valid upstream. Otherwise a restored account would
-   * otherwise keep showing as signed in. A 401 marks the session expired through {@link request};
-   * network failures and timeouts keep the stored login, so being offline never signs the user out.
+   * Ask the Hub whether a stored desktop grant is still valid upstream. A 401, null users:me,
+   * or user mismatch marks the session expired immediately; transient network/timeout failures
+   * keep the stored login optimistically while scheduling bounded background re-verification.
    */
-  private verify(endpoint: string, token: string): Promise<void> {
+  private verify(
+    endpoint: string,
+    token: string,
+    options?: { expectedUserId?: string; isBackgroundRetry?: boolean },
+  ): Promise<void> {
     const key = sha256(endpoint + '\0' + token)
     const checked = this.verified.get(key)
     if (checked !== undefined && Date.now() - checked < VERIFY_INTERVAL_MS) return Promise.resolve()
     let pending = this.verifying.get(key)
     if (pending === undefined) {
       const startedAt = Date.now()
+      const isRetry = Boolean(options?.isBackgroundRetry || (this.verifyRetryKey === key && this.verifyRetryAttempt > 0))
       pending = this.run(AbortSignal.timeout(VERIFY_TIMEOUT_MS), async active => {
         const raw = await this.request('/tpcoworkapi/convex/query', { method: 'POST', body: JSON.stringify({ path: 'users:me', args: {} }) }, active, token, false, endpoint)
         // The Hub's convex/query is public, so an expired token reads as anonymous: users:me answers null with HTTP 200.
-        // Some deployments instead answer HTTP 200 with a 401 envelope.
-        if (raw === null || (raw && typeof raw === 'object' && (raw as { code?: unknown }).code === 401)) { await this.expire(token, undefined, endpoint); return }
+        if (raw === null) {
+          await this.expire(token, endpoint)
+          return
+        }
+        const parsed = websiteUserSchema.safeParse(raw)
+        if (!parsed.success) {
+          emitDiagnosticLog(this.ctx, {
+            level: isRetry ? 'debug' : 'warn',
+            module: 'auth',
+            event: 'auth.verify.invalid_payload',
+            msg: 'Hub session verification returned a non-user payload; keeping session unverified for retry',
+            durationMs: Date.now() - startedAt,
+            data: { origin: safeOrigin(endpoint), isRetry },
+          })
+          this.scheduleVerifyRetry(endpoint, token, options?.expectedUserId)
+          return
+        }
+        if (options?.expectedUserId !== undefined && parsed.data.id !== options.expectedUserId) {
+          emitDiagnosticLog(this.ctx, {
+            level: 'warn',
+            module: 'auth',
+            event: 'auth.verify.user_mismatch',
+            msg: 'Hub session verification returned a different user than stored credentials; expiring session',
+            durationMs: Date.now() - startedAt,
+            data: { origin: safeOrigin(endpoint) },
+          })
+          await this.expire(token, endpoint)
+          return
+        }
         this.verified.set(key, Date.now())
+        if (this.verifyRetryKey === key) this.stopVerifyRetry()
+        if (this.ctx.get('tpcoworkGateway')?.status === 'unavailable') {
+          this.triggerGatewayRefresh?.()
+        }
       }).catch(error => {
         if (this.lifetime.signal.aborted) return
         const errCode = error instanceof TpcoworkHubError ? error.code : undefined
+        if (errCode === 'tpcoworkhub/session-expired') {
+          if (this.verifyRetryKey === key) this.stopVerifyRetry()
+          return
+        }
         const httpStatus = httpStatusOf(error)
         emitDiagnosticLog(this.ctx, {
-          level: 'warn',
+          level: isRetry ? 'debug' : 'warn',
           module: 'auth',
           event: 'auth.verify.failed',
           msg: `Hub session verification failed (${errCode ?? sanitizeErrorCause(error)}); keeping stored login`,
           durationMs: Date.now() - startedAt,
           data: {
             origin: safeOrigin(endpoint),
+            isRetry,
             ...(errCode !== undefined ? { errCode } : {}),
             ...(httpStatus !== undefined ? { httpStatus } : {}),
           },
           error,
         })
+        this.scheduleVerifyRetry(endpoint, token, options?.expectedUserId)
       }).finally(() => { this.verifying.delete(key) })
       this.verifying.set(key, pending)
     }
@@ -1509,7 +1580,11 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     try {
       const restored = await this.stored()
       if (restored && allowed.has(restored.endpoint) && restored.token && !restored.expired
-        && !this.rejected.has(sha256(restored.endpoint + '\0' + restored.token))) await this.verify(restored.endpoint, restored.token)
+        && !this.rejected.has(sha256(restored.endpoint + '\0' + restored.token))) {
+        await this.verify(restored.endpoint, restored.token, {
+          ...(restored.user?.id !== undefined ? { expectedUserId: restored.user.id } : {}),
+        })
+      }
       const record = await this.stored()
       const { writable } = await this.ctx.credentials.describeRecord(sessionKey)
       const matched = record !== undefined && allowed.has(record.endpoint)
@@ -1848,7 +1923,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             await this.ctx.credentials.modifyRecord(sessionKey, async () => {
               // Clear the previous desktop rejection before the credential update starts model refresh.
               this.rejected.delete(sha256(endpoint + '\0' + token))
-              return { kind: 'grant', payload: { endpoint, token, user, expiresAt: desktopLoginDeadline() } }
+              return { kind: 'grant', payload: { endpoint, token, user } }
             })
           }
           catch (error) {
@@ -1862,6 +1937,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             })
             throw new TpcoworkHubError('credentials-unavailable')
           }
+          this.stopVerifyRetry()
           this.activeSessionEndpoint = endpoint
           this.lastLoggedIn = true
           this.verified.set(sha256(endpoint + '\0' + token), Date.now())
@@ -1920,7 +1996,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           try {
             await this.ctx.credentials.modifyRecord(sessionKey, async () => {
               this.rejected.delete(sha256(endpoint + '\0' + result.token))
-              return { kind: 'grant', payload: { endpoint, token: result.token, user: result.user, expiresAt: desktopLoginDeadline() } }
+              return { kind: 'grant', payload: { endpoint, token: result.token, user: result.user } }
             })
           }
           catch (error) {
@@ -1934,6 +2010,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             })
             throw new TpcoworkHubError('credentials-unavailable')
           }
+          this.stopVerifyRetry()
           this.activeSessionEndpoint = endpoint
           this.lastLoggedIn = true
           this.verified.set(sha256(endpoint + '\0' + result.token), Date.now())
@@ -2005,6 +2082,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             // Best-effort offline lookup must not block logout.
           }
         }
+        this.stopVerifyRetry()
         this.presence.stop()
         try { await this.ctx.credentials.deleteRecord(sessionKey) }
         catch (error) {
@@ -2145,8 +2223,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       const durationMs = Date.now() - startedAt
       if (response.status === 401) {
         await response.body?.cancel()
-        await this.expire(token, undefined, base)
-        throw new TpcoworkHubError('session-expired')
+        await this.expire(token, base)
+        throw withHttpStatus(new TpcoworkHubError('session-expired'), 401)
       }
       if (!response.ok) {
         await response.body?.cancel()
@@ -2174,6 +2252,18 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       } finally { await reader.cancel(); reader.releaseLock() }
       const bytes = Buffer.concat(chunks)
       if (bytes.byteLength < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+        // Some gateways return HTTP 200 with a JSON { code: 401 } error body instead of a ZIP archive.
+        if (bytes.byteLength > 0 && bytes.byteLength <= 65_536 && bytes[0] === 0x7b) {
+          try {
+            const parsed: unknown = JSON.parse(bytes.toString('utf8'))
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as { code?: unknown }).code === 401) {
+              await this.expire(token, base)
+              throw withHttpStatus(new TpcoworkHubError('session-expired'), 401)
+            }
+          } catch (err) {
+            if (err instanceof TpcoworkHubError) throw err
+          }
+        }
         this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} durationMs=${Date.now() - startedAt} reason=non-zip-payload`)
         return undefined
       }
@@ -2246,7 +2336,10 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       const opId = normalizedRequest.requestId.slice(0, 8)
       this.pendingConflicts.set(opId, normalizedRequest.conflict)
       const pending = this.installer.install(normalizedRequest)
-      const cancel = () => { void this.installer.cancel({ operationId: normalizedRequest.requestId }) }
+      const cancel = () => {
+        if (active.reason === 'session-expired') return
+        void this.installer.cancel({ operationId: normalizedRequest.requestId })
+      }
       active.addEventListener('abort', cancel, { once: true })
       if (active.aborted) cancel()
       try { return await pending }
@@ -2388,7 +2481,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           logHttpFailure('tpcoworkhub/login-failed', { status: 401 })
           throw withHttpStatus(new TpcoworkHubError('login-failed'), 401)
         }
-        if (options?.expireOn401 !== false) await this.expire(token, undefined, base)
+        if (options?.expireOn401 !== false) await this.expire(token, base)
         logHttpFailure('tpcoworkhub/session-expired', { status: 401 })
         throw withHttpStatus(new TpcoworkHubError('session-expired'), 401)
       }
@@ -2439,21 +2532,22 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         logHttpFailure('tpcoworkhub/protocol', { status: response.status, cause: 'invalid-json' })
         throw new TpcoworkHubError('protocol', { field: 'json' })
       }
+      // Intercept HTTP 200 with a plain-object { code: 401 } payload uniformly across both enveloped and non-enveloped routes.
+      if (payload && typeof payload === 'object' && !Array.isArray(payload) && (payload as { code?: unknown }).code === 401) {
+        if (!token) {
+          logHttpFailure('tpcoworkhub/login-failed', { status: response.status, envelopeCode: 401 })
+          throw withHttpStatus(new TpcoworkHubError('login-failed'), 401)
+        }
+        if (options?.expireOn401 !== false) await this.expire(token, base)
+        logHttpFailure('tpcoworkhub/session-expired', { status: response.status, envelopeCode: 401 })
+        throw withHttpStatus(new TpcoworkHubError('session-expired'), 401)
+      }
       if (!enveloped) return payload
       if (!payload || typeof payload !== 'object' || !('code' in payload)) {
         logHttpFailure('tpcoworkhub/protocol', { status: response.status, cause: 'missing-envelope' })
         throw new TpcoworkHubError('protocol', { field: 'envelope' })
       }
       const envelope = payload as { code: unknown; data?: unknown }
-      if (envelope.code === 401) {
-        if (!token) {
-          logHttpFailure('tpcoworkhub/login-failed', { status: response.status, envelopeCode: 401 })
-          throw new TpcoworkHubError('login-failed')
-        }
-        if (options?.expireOn401 !== false) await this.expire(token, undefined, base)
-        logHttpFailure('tpcoworkhub/session-expired', { status: response.status, envelopeCode: 401 })
-        throw new TpcoworkHubError('session-expired')
-      }
       if (envelope.code !== 200) {
         const code = publishing ? 'publish-rejected' : token ? 'remote-rejected' : 'login-failed'
         logHttpFailure(`tpcoworkhub/${code}`, { status: response.status, envelopeCode: envelope.code })
@@ -2471,8 +2565,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       throw markRetryable(new TpcoworkHubError('network'))
     }
   }
-  private async expire(token: string, expected?: Session, targetEndpoint?: string): Promise<void> {
-    const endpoint = targetEndpoint ?? expected?.endpoint ?? this.endpoint()
+  private async expire(token: string, targetEndpoint?: string): Promise<void> {
+    const endpoint = targetEndpoint ?? this.endpoint()
     const tokenHash = sha256(endpoint + '\0' + token)
     const inflight = this.expiring.get(tokenHash)
     if (inflight) return inflight
@@ -2484,30 +2578,30 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       if (active && active.endpoint === endpoint && active.token === token) {
         this.presence.stop()
       }
-      if (!expected) {
-        this.rejected.add(tokenHash)
-        this.verified.delete(tokenHash)
-      }
+      if (this.verifyRetryKey === tokenHash) this.stopVerifyRetry()
+      this.rejected.add(tokenHash)
+      this.verified.delete(tokenHash)
       let transitioned = false
       try {
-        await this.ctx.credentials.modifyRecord(sessionKey, async current => {
-          const value = session(current)
-          if (value?.endpoint !== endpoint || value.token !== token || value.expired || (expected && value.expiresAt !== expected.expiresAt)) return
-          transitioned = true
-          this.rejected.add(tokenHash)
-          this.verified.delete(tokenHash)
-          this.resetGatewaySession?.()
-          this.ctx.get('tpcoworkGateway')?.clear('expired')
-          this.resetMcpState()
-          this.setGatewayMcps([])
-          return { kind: 'grant', payload: { endpoint, expired: true } }
-        })
+        this.expiringCredentials = true
+        try {
+          await this.ctx.credentials.modifyRecord(sessionKey, async current => {
+            const value = session(current)
+            if (value?.endpoint !== endpoint || value.token !== token || value.expired) return
+            transitioned = true
+            this.resetGatewaySession?.()
+            this.ctx.get('tpcoworkGateway')?.clear('expired')
+            this.resetMcpState()
+            this.setGatewayMcps([])
+            return { kind: 'grant', payload: { endpoint, expired: true } }
+          })
+        } finally {
+          this.expiringCredentials = false
+        }
       } catch {
-        // A read-only credential store must not keep a past-day grant usable or trigger repeated expiry events.
+        // A read-only credential store must not keep an expired grant usable or trigger repeated expiry events.
         if (this.revision === revision && !transitioned) {
           transitioned = true
-          this.rejected.add(tokenHash)
-          this.verified.delete(tokenHash)
           this.resetGatewaySession?.()
           this.ctx.get('tpcoworkGateway')?.clear('expired')
           this.resetMcpState()
@@ -2515,14 +2609,15 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         }
       }
       if (transitioned) {
+        this.stopVerifyRetry()
         this.lastLoggedIn = false
         this.clearSkillAuthState()
         emitDiagnosticLog(this.ctx, {
           level: 'warn',
           module: 'auth',
           event: 'auth.session.expired',
-          msg: `Hub session marked expired (${expected ? 'deadline' : 'upstream-401'})`,
-          data: { origin: safeOrigin(endpoint), reason: expected ? 'deadline' : 'upstream-401' },
+          msg: 'Hub session marked expired (upstream-401)',
+          data: { origin: safeOrigin(endpoint), reason: 'upstream-401' },
         })
         this.changed()
       }

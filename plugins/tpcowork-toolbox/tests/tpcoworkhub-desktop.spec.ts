@@ -421,3 +421,52 @@ it('uses show, moveTop and focus on linux without toggling always-on-top or call
   expect(focusApp).not.toHaveBeenCalled()
   expect(native.appFocus).not.toHaveBeenCalled()
 })
+
+it('re-checks account state on Electron powerMonitor resume and unlock-screen events and cleans up listeners on dispose', async () => {
+  const listeners = new Map<string, Set<() => void>>()
+  const powerMonitor = {
+    on: vi.fn((event: 'resume' | 'unlock-screen', listener: () => void) => {
+      let set = listeners.get(event)
+      if (!set) { set = new Set(); listeners.set(event, set) }
+      set.add(listener)
+    }),
+    off: vi.fn((event: 'resume' | 'unlock-screen', listener: () => void) => {
+      listeners.get(event)?.delete(listener)
+    }),
+  }
+  const emit = (event: 'resume' | 'unlock-screen') => {
+    for (const listener of [...(listeners.get(event) ?? [])]) listener()
+  }
+
+  loggedIn = true
+  const wakeChanged = vi.fn<(state: TpcoworkHubAccountState) => void>()
+  const wakeAuth = new DesktopTpcoworkHub(() => owner, invoke, wakeChanged, undefined, () => {}, { powerMonitor })
+  extraAuths.push(wakeAuth)
+
+  expect(powerMonitor.on).toHaveBeenCalledWith('resume', expect.any(Function))
+  expect(powerMonitor.on).toHaveBeenCalledWith('unlock-screen', expect.any(Function))
+
+  // Wake from sleep triggers a fresh Host account check.
+  emit('resume')
+  await vi.waitFor(() => expect(wakeChanged).toHaveBeenCalledWith({ status: 'signed_in', phase: 'idle', user }))
+
+  // Server expires the session while locked; unlock-screen re-checks and publishes expired.
+  invoke.mockImplementationOnce(async (method) => {
+    expect(method).toBe('account')
+    return { configured: false, writable: true, state: 'expired' }
+  })
+  emit('unlock-screen')
+  await vi.waitFor(() => expect(wakeChanged).toHaveBeenCalledWith({ status: 'expired', phase: 'idle' }))
+
+  // Disposal removes both powerMonitor listeners and prevents further checks.
+  const callsBeforeDispose = invoke.mock.calls.length
+  await wakeAuth.dispose()
+  expect(powerMonitor.off).toHaveBeenCalledWith('resume', expect.any(Function))
+  expect(powerMonitor.off).toHaveBeenCalledWith('unlock-screen', expect.any(Function))
+  expect(listeners.get('resume')?.size ?? 0).toBe(0)
+  expect(listeners.get('unlock-screen')?.size ?? 0).toBe(0)
+  emit('resume')
+  emit('unlock-screen')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(invoke.mock.calls).toHaveLength(callsBeforeDispose)
+})

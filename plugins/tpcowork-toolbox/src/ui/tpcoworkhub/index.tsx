@@ -26,6 +26,17 @@ function isProtectedConflict(status: StoreSkillStatus): boolean {
   return status.kind === 'conflict-other-source' && status.reason === 'protected'
 }
 
+function isAuthExpiredError(error: unknown): boolean {
+  const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
+  return /session-expired|login-required/.test(code)
+}
+
+/** Ask the desktop shell to re-read the Hub account so LoginGate and sidebar sync immediately. */
+function syncDesktopAccountState(): void {
+  const bridge = (globalThis as { dshDesktop?: { tpcoworkHub?: { state?: () => Promise<unknown> } } }).dshDesktop?.tpcoworkHub
+  if (typeof bridge?.state === 'function') void bridge.state().catch(() => undefined)
+}
+
 function downloadable(item: TpcoworkHubSkill) {
   // Older public catalog responses omit moderation fields.
   return (!item.visibility && !item.approvalStatus) || (item.visibility === 'public' && item.approvalStatus === 'approved')
@@ -238,13 +249,20 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
         const status = await actions.hubAccount()
         if (!active) return
         setAccount(status)
+        if (status.state === 'expired') syncDesktopAccountState()
         if (!status.configured) { setDetail(null); setConfirm(null); return }
         const page = await actions.hubList({ query }, controller.signal)
         if (active) { setRows(page.items); setCursor(page.cursor) }
       } catch (error) {
         if (active) {
           setFailed(failureKey(error))
-          void actions.hubAccount().then(status => { if (active) setAccount(status) }, () => {})
+          const expiredErr = isAuthExpiredError(error)
+          if (expiredErr) syncDesktopAccountState()
+          void actions.hubAccount().then(status => {
+            if (!active) return
+            setAccount(status)
+            if (!expiredErr && status.state === 'expired') syncDesktopAccountState()
+          }, () => {})
         }
       } finally { if (active) setLoading(false) }
     })()
@@ -305,7 +323,13 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
             installToast.show('failure', t(failedKey, { name: item.name, reason: t(visible) }))
           } else {
             installToast.clear()
-            void actions.hubAccount().then(status => { if (mountedRef.current) setAccount(status) }, () => {})
+            const expiredErr = isAuthExpiredError(error)
+            if (expiredErr) syncDesktopAccountState()
+            void actions.hubAccount().then(status => {
+              if (!mountedRef.current) return
+              setAccount(status)
+              if (!expiredErr && status.state === 'expired') syncDesktopAccountState()
+            }, () => {})
           }
         }
       } finally {
@@ -395,9 +419,17 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
     })}</div>
     {cursor && <div className="tp-store-more"><Button disabled={loading || installing || operation.busy} onClick={() => { void operation.run(async signal => {
       const expected = generation.current
-      const page = await actions.hubList({ query, cursor }, signal)
-      if (generation.current !== expected) return
-      setRows(previous => [...previous, ...page.items.filter(item => !previous.some(row => row.id === item.id))]); setCursor(page.cursor)
+      try {
+        const page = await actions.hubList({ query, cursor }, signal)
+        if (generation.current !== expected) return
+        setRows(previous => [...previous, ...page.items.filter(item => !previous.some(row => row.id === item.id))]); setCursor(page.cursor)
+      } catch (error) {
+        if (isAuthExpiredError(error)) {
+          syncDesktopAccountState()
+          void actions.hubAccount().then(status => { if (mountedRef.current) setAccount(status) }, () => {})
+        }
+        throw error
+      }
     }, null) }}>{t('more')}</Button></div>}
     {confirmDialog}
   </SectionLayout>
@@ -408,7 +440,21 @@ function HubDetail({ item, refreshRevision, statusOf, actions, t, onClose, onDow
   const [detail, setDetail] = React.useState<Snapshot | null>(null)
   const [failed, setFailed] = React.useState<UiKey | null>(null)
   const [retry, setRetry] = React.useState(0)
-  React.useEffect(() => { let active = true; const controller = new AbortController(); setFailed(null); setDetail(null); void actions.hubDetail({ id: item.id, preview: true }, controller.signal).then(value => { if (active) setDetail(value) }, error => { if (active) setFailed(failureKey(error)) }); return () => { active = false; controller.abort() } }, [item.id, actions.hubDetail, retry, refreshRevision])
+  React.useEffect(() => {
+    let active = true
+    const controller = new AbortController()
+    setFailed(null)
+    setDetail(null)
+    void actions.hubDetail({ id: item.id, preview: true }, controller.signal).then(
+      value => { if (active) setDetail(value) },
+      error => {
+        if (!active) return
+        setFailed(failureKey(error))
+        if (isAuthExpiredError(error)) syncDesktopAccountState()
+      },
+    )
+    return () => { active = false; controller.abort() }
+  }, [item.id, actions.hubDetail, retry, refreshRevision])
   const current = { ...item, ...detail?.skill }
   const status = statusOf(current)
   const actionLabel = t(actionLabelKey(status))

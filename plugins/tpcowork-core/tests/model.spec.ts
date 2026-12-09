@@ -265,3 +265,46 @@ it('allows other configured models when a signed-in user has exhausted personal 
     'https://gateway.example/v1/chat/completions',
   ])
 })
+
+it('keeps gateway and custom models active across local midnight when configured without expiresAt, and blocks immediately on clear(expired/signed_out)', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 10, 17, 23, 59, 30))
+  const server = transport([textEvents, textEvents])
+  const ctx = new Context()
+  contexts.push(ctx)
+  await ctx.plugin(LlmRuntime).await()
+  await ctx.plugin(MemoryCredentials, { OWN_MODEL_KEY: 'private-own-key' }).await()
+  await ctx.plugin(PiAi, { providers: { own: { api: 'openai-completions', baseURL: 'https://own.example/v1',
+    apiKeyEnv: 'OWN_MODEL_KEY', models: [{ id: 'own-model' }] } } }).await()
+  await ctx.plugin(HubModel).await()
+  const configuration = { quotaStatus: 'active', apiKey: 'sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    baseURL: 'https://gateway.example/v1', models: [{ id: 'qwen-chat' }] }
+  await ctx.tpcoworkGateway.configure(configuration)
+
+  // Crossing local midnight (and even days later) keeps models and gateway connection active.
+  vi.setSystemTime(new Date(2026, 10, 20, 9, 0, 0))
+  const connection = ctx.tpcoworkGateway.modelConnection()
+  expect(connection).not.toBeNull()
+  expect(ctx.tpcoworkGateway.readModelKey(connection!.grantId)).toBe(configuration.apiKey)
+  expect((await assemble(ctx, { provider: HubModel.providerId, model: 'qwen-chat', messages: [] })).message.content)
+    .toEqual([{ type: 'text', text: 'hello' }])
+  expect((await assemble(ctx, { provider: 'own', model: 'own-model', messages: [] })).message.content)
+    .toEqual([{ type: 'text', text: 'hello' }])
+
+  // Explicit server-driven revocation immediately blocks both gateway and manual providers.
+  ctx.tpcoworkGateway.clear('expired')
+  expect(ctx.tpcoworkGateway.modelConnection()).toBeNull()
+  expect(ctx.tpcoworkGateway.readModelKey(connection!.grantId)).toBeUndefined()
+  await expect(assemble(ctx, { provider: HubModel.providerId, model: 'qwen-chat', messages: [] })).rejects.toMatchObject({ code: 'MISSING_CREDENTIAL' })
+  await expect(assemble(ctx, { provider: 'own', model: 'own-model', messages: [] })).rejects.toMatchObject({ code: 'MISSING_CREDENTIAL' })
+
+  await ctx.tpcoworkGateway.configure(configuration, Infinity)
+  expect(ctx.tpcoworkGateway.modelConnection()).not.toBeNull()
+  ctx.tpcoworkGateway.clear('signed_out')
+  expect(ctx.tpcoworkGateway.modelConnection()).toBeNull()
+  await expect(assemble(ctx, { provider: 'own', model: 'own-model', messages: [] })).rejects.toMatchObject({ code: 'MISSING_CREDENTIAL' })
+  expect(server.urls).toEqual([
+    'https://gateway.example/v1/chat/completions',
+    'https://own.example/v1/chat/completions',
+  ])
+})
