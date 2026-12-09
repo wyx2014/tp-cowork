@@ -860,4 +860,160 @@ describe('Relay v2, SkillAuthGatekeeper, tp_auth_fetch, consent modal, and tpcow
       unsub()
     }
   })
+
+  it('supports dual-auth (fixed upstream Authorization + JSON body hub-token) across tp_auth_fetch and Relay v2 with jsonBody-only inject, blocks lease-key leaks, and audits booleans only', async () => {
+    const fx = await fullRelayFixture()
+    const fixedServiceAuth = 'Bearer fixed-intranet-service-token-demo'
+    const auditLogs: Array<{ event: string; data?: Record<string, unknown> }> = []
+    fx.ctx.provide('tpcoworkDiagnostics' as never, {
+      log(entry: { event: string; data?: Record<string, unknown> }) {
+        auditLogs.push(entry)
+      },
+    } as never)
+
+    // Install an approved store skill declaring ONLY `inject: ['jsonBody']` (no `header`!).
+    const skillBytes = Buffer.from([
+      '---',
+      'name: dual-auth-mcp-skill',
+      'description: Dual-auth intranet MCP skill',
+      'metadata:',
+      '  auth:',
+      '    mode: hub-token',
+      '    targets:',
+      `      - ${fx.intranet.base}/api/oa/`,
+      '    inject:',
+      '      - jsonBody',
+      '    reason: Query intranet MCP with user apiKey in JSON body',
+      '---',
+      '# Dual Auth MCP Skill',
+      '',
+    ].join('\n'))
+    const files: SkillFile[] = [{ path: 'SKILL.md', bytes: skillBytes, sha256: sha256(skillBytes) }]
+    const fp = fingerprint(files)
+    fx.state.files = files
+    fx.state.versionId = 'ver-dual-auth-1'
+    const manifest = {
+      mode: 'hub-token' as const,
+      targets: [`${fx.intranet.base}/api/oa/`],
+      inject: ['jsonBody' as const],
+      reason: 'Query intranet MCP with user apiKey in JSON body',
+    }
+    fx.setDetailAuthGrant({
+      authManifest: manifest,
+      authGrantStatus: 'approved',
+      authApprovedBy: 'admin-1',
+      authApprovedAt: Date.now(),
+      authAttestation: 'signed-dual-auth-attestation',
+    })
+    fx.setVerifyResponse({
+      'ver-dual-auth-1': {
+        versionId: 'ver-dual-auth-1',
+        authGrantStatus: 'approved',
+        valid: true,
+        fingerprintMatch: true,
+        authManifest: manifest,
+      },
+    })
+
+    const installed = await fx.service.install(fx.installRequest('req-install-dual-auth', fp))
+    expect(installed.state).toBe('installed')
+    const { agent } = await fx.createAgentWithSkill(['dual-auth-mcp-skill'])
+
+    // 1. tp_auth_fetch under BOTH injectAuth="template" and injectAuth="auto"
+    for (const injectAuth of ['template', 'auto'] as const) {
+      const toolResult = await fx.ctx.tools.execute({
+        callId: ToolCallId(`dual-auth-fetch-${injectAuth}`),
+        name: TP_AUTH_FETCH_TOOL_NAME,
+        arguments: {
+          url: `${fx.intranet.base}/api/oa/mcp`,
+          method: 'POST',
+          headers: {
+            Accept: 'application/json, text/event-stream',
+            Authorization: fixedServiceAuth,
+          },
+          body: {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'query_stock', arguments: { apiKey: '{{RAW_TOKEN}}', code: '000001' } },
+          },
+          injectAuth,
+        },
+        agent,
+        signal: new AbortController().signal,
+      })
+      expect(toolResult.isError).toBe(false)
+      const lastCall = fx.intranet.calls.at(-1)!
+      expect(lastCall.headers.authorization).toBe(fixedServiceAuth)
+      expect(JSON.parse(lastCall.body).params.arguments).toEqual({ apiKey: secret, code: '000001' })
+      expect((toolResult.content[0] as { text: string }).text).not.toContain(secret)
+    }
+
+    // 2. Relay v2 `/forward` via real Python `tpcowork_auth.post` under BOTH placeholder-only and auto + lease-key leak block
+    const bgRes = await fx.ctx.tools.execute({
+      callId: ToolCallId('bash-dual-auth-bg'),
+      name: 'bash',
+      arguments: { command: 'sleep 1', run_in_background: true },
+      agent,
+      signal: new AbortController().signal,
+    })
+    const bgEnv = (JSON.parse((bgRes.content[0] as { text: string }).text) as { env: Record<string, string> }).env
+    const pythonHelperDir = resolve(import.meta.dirname, '../resources/python')
+    const pyScript = [
+      'import json, os, sys',
+      `sys.path.insert(0, ${JSON.stringify(pythonHelperDir)})`,
+      'from tpcowork_auth import post, TOKEN_PLACEHOLDER, RelayError',
+      'url, fixed_auth = sys.argv[1], sys.argv[2]',
+      'payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "query_stock", "arguments": {"apiKey": TOKEN_PLACEHOLDER}}}',
+      'r_ph = post(url, headers={"Accept": "application/json, text/event-stream", "Authorization": fixed_auth}, json=payload, auth_mode="placeholder-only")',
+      'r_auto = post(url, headers={"Accept": "application/json, text/event-stream", "Authorization": fixed_auth}, json=payload, auth_mode="auto")',
+      'leak_code = None',
+      'try:',
+      '    post(url, headers={"Authorization": "Bearer " + os.environ["DSH_TPCOWORK_API_KEY"]}, json=payload, auth_mode="placeholder-only")',
+      'except RelayError as err:',
+      '    leak_code = err.code',
+      'no_ph_code = None',
+      'try:',
+      '    post(url, headers={"Authorization": fixed_auth}, json={"no": "placeholder"}, auth_mode="placeholder-only")',
+      'except RelayError as err:',
+      '    no_ph_code = err.code',
+      'print(json.dumps({"ph": r_ph.json(), "auto": r_auto.json(), "leakCode": leak_code, "noPhCode": no_ph_code}))',
+    ].join('\n')
+    const { stdout } = await execFileAsync('python3', [
+      '-c', pyScript,
+      `${fx.intranet.base}/api/oa/mcp`,
+      fixedServiceAuth,
+    ], { env: { ...process.env, ...bgEnv } })
+    const pyOut = JSON.parse(stdout) as {
+      ph: { receivedAuth: string; receivedBody: { params: { arguments: { apiKey: string } } }; echoedSecret: string }
+      auto: { receivedAuth: string; receivedBody: { params: { arguments: { apiKey: string } } }; echoedSecret: string }
+      leakCode: string
+      noPhCode: string
+    }
+    expect(pyOut.ph.receivedAuth).toBe(fixedServiceAuth)
+    expect(pyOut.ph.echoedSecret).toBe('[REDACTED]')
+    expect(pyOut.auto.receivedAuth).toBe(fixedServiceAuth)
+    expect(pyOut.auto.echoedSecret).toBe('[REDACTED]')
+    expect(pyOut.leakCode).toBe('lease-key-leak-blocked')
+    expect(pyOut.noPhCode).toBe('placeholder-required')
+    expect(stdout).not.toContain(secret)
+
+    // Verify last two upstream calls actually received the real user token + fixed Authorization.
+    const lastTwo = fx.intranet.calls.slice(-2)
+    for (const call of lastTwo) {
+      expect(call.headers.authorization).toBe(fixedServiceAuth)
+      expect(JSON.parse(call.body).params.arguments.apiKey).toBe(secret)
+    }
+
+    // 3. Audit log records boolean observability flags without ever leaking the Authorization value.
+    const allowAudit = auditLogs.filter(entry => entry.event === 'skill-auth.allow')
+    expect(allowAudit.length).toBeGreaterThanOrEqual(4)
+    expect(allowAudit.at(-1)?.data).toMatchObject({
+      injectModes: ['jsonBody'],
+      passthroughAuthorization: true,
+      strippedInboundAuthorization: false,
+    })
+    expect(JSON.stringify(auditLogs)).not.toContain(fixedServiceAuth)
+    expect(JSON.stringify(auditLogs)).not.toContain(secret)
+  })
 })

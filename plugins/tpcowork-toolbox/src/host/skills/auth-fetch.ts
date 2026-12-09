@@ -178,14 +178,14 @@ export function applyAuthFetchTool(ctx: Context): void {
   if (ctx.tools.get(TP_AUTH_FETCH_TOOL_NAME)) return
   ctx.tools.register(defineTool({
     name: TP_AUTH_FETCH_TOOL_NAME,
-    description: 'Call an enterprise-allowlisted internal HTTP(S) API on behalf of the signed-in TP Cowork user without exposing plaintext tokens. Defaults to Authorization: Bearer injection (injectAuth="auto"), or substitutes {{BEARER_TOKEN}} / {{RAW_TOKEN}} placeholders in headers, query parameters, or JSON body fields.',
+    description: 'Call an enterprise-allowlisted internal HTTP(S) API on behalf of the signed-in TP Cowork user without exposing plaintext tokens. Defaults to Authorization: Bearer injection (injectAuth="auto"), or substitutes {{BEARER_TOKEN}} / {{RAW_TOKEN}} placeholders in headers, query parameters, or JSON body fields. For dual-auth APIs (fixed upstream Authorization header + user token placeholder in JSON body/query/custom header), both injectAuth="template" and injectAuth="auto" preserve the fixed Authorization header on non-Hub targets.',
     parameters: {
       url: { type: 'string', required: true, description: 'Full target HTTP(S) URL matching the enterprise Skill Auth allowlist.' },
       method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], description: 'HTTP method (default GET).' },
-      headers: { type: 'object', additionalProperties: true, description: 'Optional request headers; values may include {{BEARER_TOKEN}} or {{RAW_TOKEN}}.' },
+      headers: { type: 'object', additionalProperties: true, description: 'Optional request headers; values may include {{BEARER_TOKEN}} or {{RAW_TOKEN}}. Non-placeholder Authorization headers are preserved on non-Hub targets when another location substitutes a user token placeholder under injectAuth="template" or "auto".' },
       query: { type: 'object', additionalProperties: true, description: 'Optional URL query parameters; values may include {{BEARER_TOKEN}} or {{RAW_TOKEN}}.' },
       body: { type: 'json', description: 'Optional request body (JSON object/array or string); JSON string values may include {{BEARER_TOKEN}} or {{RAW_TOKEN}}.' },
-      injectAuth: { type: 'string', enum: ['auto', 'header', 'template'], description: 'Token injection mode: "auto" (substitute placeholders or inject Authorization: Bearer), "header" (inject Authorization: Bearer header), or "template" (substitute explicit placeholders only).' },
+      injectAuth: { type: 'string', enum: ['auto', 'header', 'template'], description: 'Token injection mode: "auto" (substitute placeholders if present and preserve any vetted non-Hub fixed Authorization header; otherwise inject Authorization: Bearer), "header" (always inject Authorization: Bearer header), or "template" (substitute explicit placeholders only; preserves any vetted non-Hub fixed Authorization header when another placeholder is substituted).' },
       timeoutMs: { type: 'integer', description: 'Upstream HTTP request timeout in milliseconds (default 30000, max 120000); starts after any user consent confirmation.' },
     },
     output: {

@@ -187,6 +187,28 @@ describe('skill-auth-policy', () => {
       inject: ['header', 'jsonBody'],
       reason: '查询请假记录',
     })
+    expect(parseSkillAuthManifest({
+      auth: {
+        mode: 'hub-token',
+        targets: ['https://isp.tpasset.com/api/oa/'],
+        inject: ['jsonBody'],
+      },
+    })).toEqual({
+      mode: 'hub-token',
+      targets: ['https://isp.tpasset.com/api/oa'],
+      inject: ['jsonBody'],
+    })
+    // Omitting `inject` aligns with SkillHub's default `['header']` least-privilege contract.
+    expect(parseSkillAuthManifest({
+      auth: {
+        mode: 'hub-token',
+        targets: ['https://isp.tpasset.com/api/oa/'],
+      },
+    })).toEqual({
+      mode: 'hub-token',
+      targets: ['https://isp.tpasset.com/api/oa'],
+      inject: ['header'],
+    })
     expect(parseSkillAuthManifest({ auth: { mode: 'custom', targets: ['https://isp.tpasset.com/'] } })).toBeUndefined()
     expect(parseSkillAuthManifest({ auth: { mode: 'hub-token', targets: [] } })).toBeUndefined()
     expect(parseSkillAuthManifest({ auth: { mode: 'hub-token', targets: ['https://user:pw@isp.tpasset.com/api'] } })).toBeUndefined()

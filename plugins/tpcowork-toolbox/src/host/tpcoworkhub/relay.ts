@@ -49,6 +49,8 @@ export type RelayErrorCode =
   | 'inject-mode-denied'
   | 'token-form-denied'
   | 'invalid-json-body'
+  | 'invalid-authorization-header'
+  | 'lease-key-leak-blocked'
   | 'placeholder-required'
   | 'login-required'
   | 'login-expired'
@@ -71,6 +73,8 @@ const MESSAGES: Record<RelayErrorCode, string> = {
   'inject-mode-denied': 'The requested token injection location (header/query/jsonBody) is not allowed for this target.',
   'token-form-denied': 'The requested token form (bearer/raw) is not allowed for this target.',
   'invalid-json-body': 'Request body contains auth placeholders but is not valid JSON.',
+  'invalid-authorization-header': 'Inbound Authorization header is invalid or contains forbidden credential material.',
+  'lease-key-leak-blocked': 'Inbound Authorization header must not contain the TP Cowork relay key ($DSH_TPCOWORK_API_KEY).',
   'placeholder-required': 'No auth placeholder was found while X-TPCowork-Auth-Mode is placeholder-only.',
   'login-required': '请先在 TP Cowork 中点击「连接使用」登录。',
   'login-expired': 'TP Cowork 登录已过期，请重新「连接使用」。',
@@ -94,6 +98,8 @@ const STATUS: Record<RelayErrorCode, number> = {
   'inject-mode-denied': 403,
   'token-form-denied': 403,
   'invalid-json-body': 400,
+  'invalid-authorization-header': 400,
+  'lease-key-leak-blocked': 400,
   'placeholder-required': 400,
   'login-required': 401,
   'login-expired': 401,
@@ -132,6 +138,7 @@ interface StoredLease extends RelayLease {
 
 export interface RelayForwardRequest {
   lease: RelayLease
+  relayLeaseKey: string
   method: string
   targetUrl: string
   authMode: 'auto' | 'placeholder-only'
@@ -303,6 +310,8 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
       placeholders: req.placeholders,
       mode: req.authMode,
       rule: matched.rule,
+      isHubTarget: matched.isHubTarget,
+      relayLeaseKey: req.relayLeaseKey,
       timeoutMs: options.timeoutMs,
       maxResponseBytes: options.maxBytes,
     })
@@ -345,6 +354,7 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
       const forwardFn = options.forward ?? defaultForward
       const executed = await forwardFn({
         lease,
+        relayLeaseKey: lease.key,
         method,
         targetUrl,
         authMode: modeHeader,

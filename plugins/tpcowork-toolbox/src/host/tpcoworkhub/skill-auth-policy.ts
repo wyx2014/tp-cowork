@@ -295,8 +295,8 @@ export function parseSkillAuthManifest(raw: unknown): SkillAuthManifest | undefi
     const normalized = `${checked.url.origin}${normalizedPath === '/' ? '/' : normalizedPath}`
     if (!targets.includes(normalized)) targets.push(normalized)
   }
-  let inject: SkillAuthInjectMode[] | undefined
-  if (auth.inject !== undefined) {
+  let inject: SkillAuthInjectMode[] = ['header']
+  if (auth.inject !== undefined && auth.inject !== null) {
     if (!Array.isArray(auth.inject) || auth.inject.length === 0) return undefined
     const parsedInject: SkillAuthInjectMode[] = []
     for (const mode of auth.inject) {
@@ -316,7 +316,7 @@ export function parseSkillAuthManifest(raw: unknown): SkillAuthManifest | undefi
   return {
     mode: 'hub-token',
     targets,
-    ...(inject ? { inject } : {}),
+    inject,
     ...(reason ? { reason } : {}),
   }
 }
