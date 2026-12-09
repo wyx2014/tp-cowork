@@ -200,3 +200,67 @@ it.each(['internal', 'outsource'])('selects %s on Host before starting browser s
   expect(order).toEqual([`channel:${channel}`, 'start'])
   await account.dispose()
 })
+
+it('re-checks account state on online, visibilitychange (visible), and focus with cooldown, and removes listeners on dispose', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    vi.setSystemTime(new Date(2026, 10, 17, 9, 0, 0))
+    const bridge = {
+      state: vi.fn(async () => ({ status: 'signed_in', phase: 'idle' })),
+      start: vi.fn(async () => ({ status: 'signed_in', phase: 'idle' })),
+      cancel: vi.fn(async () => ({ status: 'signed_out', phase: 'idle' })),
+      signOut: vi.fn(async () => ({ status: 'signed_out', phase: 'idle' })),
+      subscribe: () => () => {},
+    }
+    const account = createTpcoworkHubAccount(bridge, undefined, { focusCooldownMs: 20_000 })
+    await Promise.resolve()
+    expect(bridge.state).toHaveBeenCalledTimes(1)
+
+    // Focus within cooldown does NOT spam RPCs.
+    vi.setSystemTime(new Date(2026, 10, 17, 9, 0, 5))
+    window.dispatchEvent(new Event('focus'))
+    expect(bridge.state).toHaveBeenCalledTimes(1)
+
+    // Network coming back online always triggers an immediate re-check regardless of cooldown.
+    window.dispatchEvent(new Event('online'))
+    await Promise.resolve()
+    expect(bridge.state).toHaveBeenCalledTimes(2)
+
+    // After cooldown elapses, focus triggers a re-check.
+    vi.setSystemTime(new Date(2026, 10, 17, 9, 0, 30))
+    window.dispatchEvent(new Event('focus'))
+    await Promise.resolve()
+    expect(bridge.state).toHaveBeenCalledTimes(3)
+
+    // visibilitychange when hidden is ignored; when visible after cooldown it re-checks.
+    vi.setSystemTime(new Date(2026, 10, 17, 9, 1, 0))
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(bridge.state).toHaveBeenCalledTimes(3)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await Promise.resolve()
+    expect(bridge.state).toHaveBeenCalledTimes(4)
+
+    // Auto-refresh does NOT interfere while an interactive sign-in is in progress.
+    let finishStart!: (value: { status: string; phase: string }) => void
+    bridge.start.mockImplementationOnce(() => new Promise(resolve => { finishStart = resolve }))
+    const signingIn = account.startSignIn('internal')
+    vi.setSystemTime(new Date(2026, 10, 17, 9, 5, 0))
+    window.dispatchEvent(new Event('focus'))
+    window.dispatchEvent(new Event('online'))
+    expect(bridge.state).toHaveBeenCalledTimes(4)
+    finishStart({ status: 'signed_in', phase: 'idle' })
+    await signingIn
+
+    // Disposing removes all event listeners cleanly.
+    await account.dispose()
+    vi.setSystemTime(new Date(2026, 10, 17, 9, 10, 0))
+    window.dispatchEvent(new Event('online'))
+    window.dispatchEvent(new Event('focus'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(bridge.state).toHaveBeenCalledTimes(4)
+  } finally {
+    vi.useRealTimers()
+  }
+})

@@ -58,7 +58,8 @@ export interface GatewayMcpConnection {
   hubTokenBindings?: readonly GatewayMcpHubTokenBinding[]
   source?: 'skillhub' | 'new-api'
   timeoutSeconds?: number
-  expiresAt: number
+  /** Optional local expiry timestamp (ms). Defaults to Infinity when omitted (server-driven revocation). */
+  expiresAt?: number
 }
 
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
@@ -197,11 +198,12 @@ async function loadOne(root: URL, name: string, apiKey: string, expiresAt: numbe
  * configuration cannot be loaded is skipped so one bad entry cannot hide the others; a
  * failure to list the servers at all rejects.
  */
-export async function loadGatewayMcps(baseURL: string, apiKey: string, expiresAt: number, signal: AbortSignal, options: LoadGatewayMcpOptions = {}): Promise<GatewayMcpConnection[]> {
+export async function loadGatewayMcps(baseURL: string, apiKey: string, expiresAt: number | undefined, signal: AbortSignal, options: LoadGatewayMcpOptions = {}): Promise<GatewayMcpConnection[]> {
   const root = gatewayRoot(baseURL)
   if (!root) return []
+  const effectiveExpiresAt = expiresAt ?? Infinity
   const names = [...new Set(await authorizedNames(root, apiKey, signal, options.log))]
-  const settled = await Promise.allSettled(names.map(name => loadOne(root, name, apiKey, expiresAt, signal, options.log)))
+  const settled = await Promise.allSettled(names.map(name => loadOne(root, name, apiKey, effectiveExpiresAt, signal, options.log)))
   signal.throwIfAborted()
   const connections: GatewayMcpConnection[] = []
   settled.forEach((result, index) => {
@@ -238,7 +240,7 @@ function skipSkillHubEntry(
  */
 export function parseSkillHubMcpCatalog(
   raw: unknown,
-  expiresAt: number,
+  expiresAt: number = Infinity,
   options: LoadGatewayMcpOptions = {},
 ): ParsedSkillHubMcpCatalog {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {

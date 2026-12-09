@@ -577,3 +577,48 @@ it('uses subdued Reinstall button when installed and up to date, recovers full f
     source: { kind: 'tpcoworkhub', skillId: 'hub-ifind', versionId: 'v1' },
   }), expect.anything()))
 })
+
+it('syncs desktop account state immediately when Skill Store list, detail, install, or account reports session expiry', async () => {
+  const desktopState = vi.fn(async () => ({ status: 'expired', phase: 'idle' }))
+  const prevDesktop = (globalThis as { dshDesktop?: unknown }).dshDesktop
+  ;(globalThis as { dshDesktop?: unknown }).dshDesktop = { tpcoworkHub: { state: desktopState } }
+  try {
+    // 1. hubList rejects with session-expired.
+    const listApi = actions()
+    listApi.hubAccount = vi.fn().mockResolvedValueOnce({ configured: true, writable: true, state: 'signed_in' }).mockResolvedValue({ configured: false, writable: true, state: 'expired' })
+    listApi.hubList = vi.fn(async () => { throw { code: 'tpcoworkhub/session-expired', message: 'expired' } })
+    const first = render(React.createElement(TpcoworkHub, { available: true, epoch: 1, skills: catalog().skills, t, query: '', actions: listApi }))
+    await waitFor(() => expect(desktopState).toHaveBeenCalledTimes(1))
+    first.unmount()
+
+    // 2. hubAccount reports state === 'expired'.
+    desktopState.mockClear()
+    const acctApi = actions()
+    acctApi.hubAccount = vi.fn(async () => ({ configured: false, writable: true, state: 'expired' }))
+    const second = render(React.createElement(TpcoworkHub, { available: true, epoch: 1, skills: catalog().skills, t, query: '', actions: acctApi }))
+    await waitFor(() => expect(desktopState).toHaveBeenCalledTimes(1))
+    second.unmount()
+
+    // 3. hubDetail rejects with session-expired.
+    desktopState.mockClear()
+    const detailApi = actions()
+    detailApi.hubDetail = vi.fn(async () => { throw { code: 'tpcoworkhub/session-expired', message: 'expired' } })
+    const third = render(React.createElement(TpcoworkHub, { available: true, epoch: 1, skills: catalog().skills, t, query: '', actions: detailApi }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Details:/ }))
+    await waitFor(() => expect(desktopState).toHaveBeenCalledTimes(1))
+    third.unmount()
+
+    // 4. hubInstall fails with skills/tpcoworkhub-session-expired.
+    desktopState.mockClear()
+    const installApi = actions()
+    installApi.hubInstall = vi.fn(async () => ({ operationId: 'exp', state: 'failed', error: { code: 'skills/tpcoworkhub-session-expired', message: 'expired' } }))
+    const fourth = render(React.createElement('section', { className: 'tp-toolbox' },
+      React.createElement(TpcoworkHub, { available: true, epoch: 1, skills: catalog().skills, t, query: '', actions: installApi })))
+    fireEvent.click(await screen.findByRole('button', { name: 'Download to My skills: /Research skill' }))
+    await waitFor(() => expect(desktopState).toHaveBeenCalledTimes(1))
+    fourth.unmount()
+  } finally {
+    if (prevDesktop === undefined) delete (globalThis as { dshDesktop?: unknown }).dshDesktop
+    else (globalThis as { dshDesktop?: unknown }).dshDesktop = prevDesktop
+  }
+})

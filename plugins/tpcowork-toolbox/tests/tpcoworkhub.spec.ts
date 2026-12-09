@@ -841,40 +841,105 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     expect(await ctx.credentials.readRecord(sessionKey)).toBeUndefined()
     expect(await service.account()).toMatchObject({ state: 'signed_out' })
   })
-  it.each(['password', 'browser'])('restores %s login only on the same calendar day and requires explicit sign-in the next day', async method => {
+  it.each(['password', 'browser'])('persists %s login without a local midnight deadline and keeps it valid across midnight until the server expires it', async method => {
     vi.useFakeTimers({ toFake: ['Date'] })
     onTestFinished(() => vi.useRealTimers())
     vi.setSystemTime(new Date(2026, 10, 17, 12, 30))
-    const { ctx, service, login, start, attach, requests } = await hubFixture()
+    const { ctx, service, login, start, attach, state } = await hubFixture()
     if (method === 'password') await login()
     else await service.acceptBrowserSession({ token: secret })
     const saved = (await ctx.credentials.readRecord(sessionKey))!
-    expect(saved.payload).toMatchObject({ expiresAt: new Date(2026, 10, 18).getTime() })
+    expect(saved.payload).not.toHaveProperty('expiresAt')
     await ctx.fiber.dispose()
-    vi.setSystemTime(new Date(2026, 10, 17, 23, 59))
-    const sameDay = await start()
-    const sameDayService = (await attach(sameDay)).service
-    expect(await sameDayService.account()).toMatchObject({ state: 'signed_in' })
-    expect((await sameDay.credentials.readRecord(sessionKey))?.payload).toEqual(saved.payload)
-    await sameDay.fiber.dispose()
-    vi.setSystemTime(new Date(2026, 10, 18))
-    const checks = requests.length
+
+    // Crossing local midnight keeps the session valid when the server confirms the token.
+    vi.setSystemTime(new Date(2026, 10, 18, 8, 30))
     const nextDay = await start()
     const nextDayService = (await attach(nextDay)).service
-    expect(await nextDayService.account()).toMatchObject({ configured: false, state: 'expired' })
+    expect(await nextDayService.account()).toMatchObject({ configured: true, state: 'signed_in' })
+    expect((await nextDayService.list({})).items.length).toBe(2)
+
+    // Once the server expires the token (HTTP 401), the session is immediately expired and cleared.
+    state.expired = true
     await expect(nextDayService.list({})).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
-    expect(requests).toHaveLength(checks)
+    expect(await nextDayService.account()).toMatchObject({ configured: false, state: 'expired' })
     expect(JSON.stringify(await nextDay.credentials.readRecord(sessionKey))).not.toContain(secret)
-    // The website may still be signed in; only explicit browser confirmation creates today's desktop grant.
+
+    state.expired = false
     await nextDayService.acceptBrowserSession({ token: secret })
-    expect(await nextDayService.account()).toMatchObject({ state: 'signed_in' })
-    expect((await nextDay.credentials.readRecord(sessionKey))?.payload).toMatchObject({ expiresAt: new Date(2026, 10, 19).getTime() })
+    expect(await nextDayService.account()).toMatchObject({ configured: true, state: 'signed_in' })
+    expect((await nextDay.credentials.readRecord(sessionKey))?.payload).not.toHaveProperty('expiresAt')
   })
-  it('blocks model calls at midnight and expires an app left running without account requests', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  it('keeps model gateway and managed MCPs active across midnight and revokes them immediately on server 401 or logout', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     onTestFinished(() => vi.useRealTimers())
     vi.setSystemTime(new Date(2026, 10, 17, 23, 59, 30))
-    const { ctx, service, login, state, endpoint, requests } = await hubFixture()
+    const { ctx, service, login, state, endpoint } = await hubFixture()
+    const gatewayMcps: unknown[][] = []
+    ctx.provide('toolboxMcpRuntime', {
+      openTask: async () => { throw new Error('unused') },
+      setGatewayMcps: connections => { gatewayMcps.push([...connections]) },
+      setGatewayLoading: () => {},
+      setHubTokenResolver: () => {},
+    })
+    state.override = (request, response) => {
+      if (request.url === '/tpcoworkapi/client-config') {
+        if (state.expired) { response.statusCode = 401; response.end(JSON.stringify({ code: 401 })); return true }
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({ userId: 'user-1', quotaStatus: 'active', baseURL: endpoint + '/v1', apiKey: 'sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', models: [{ id: 'qwen-chat' }] }))
+        return true
+      }
+      if (request.url === '/tpcoworkapi/mcp/my-servers') {
+        if (state.expired) { response.statusCode = 401; response.end(JSON.stringify({ code: 401 })); return true }
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({
+          code: 200,
+          data: {
+            managed: true,
+            revision: 'rev-1',
+            servers: [{ name: 'juyuan_mcp', displayName: '聚源', protocolType: 'streamableHttp', endpoint: 'https://mcp.example/juyuan', authMode: 'none' }],
+          },
+        }))
+        return true
+      }
+      return false
+    }
+    await ctx.plugin(LlmRuntime).await()
+    await ctx.plugin(HubModel).await()
+    await login()
+    await vi.waitFor(async () => expect(await ctx.llm.listModels(HubModel.providerId)).toHaveLength(1))
+    await vi.waitFor(() => expect(gatewayMcps.at(-1)?.length).toBe(1))
+
+    // Crossing midnight keeps models and managed MCPs active.
+    vi.setSystemTime(new Date(2026, 10, 18, 0, 5, 0))
+    expect(await service.modelConnection()).not.toBeNull()
+    expect(await service.account()).toMatchObject({ configured: true, state: 'signed_in' })
+    expect(gatewayMcps.at(-1)?.length).toBe(1)
+
+    // Server 401 immediately revokes gateway models, managed MCPs, and credentials.
+    state.expired = true
+    await expect(service.list({})).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
+    await vi.waitFor(async () => expect((await ctx.credentials.readRecord(sessionKey))?.payload).toEqual({ endpoint, expired: true }))
+    expect(await service.account()).toMatchObject({ state: 'expired' })
+    expect(await service.modelConnection()).toBeNull()
+    expect(ctx.llm.listProviders()).toEqual([])
+    expect(gatewayMcps.at(-1)).toEqual([])
+    await expect(assemble(ctx, { provider: HubModel.providerId, model: 'qwen-chat', messages: [] })).rejects.toMatchObject({ code: 'MISSING_CREDENTIAL' })
+
+    // Re-login restores models and MCPs cleanly.
+    state.expired = false
+    await service.acceptBrowserSession({ token: secret })
+    await vi.waitFor(async () => expect(await ctx.llm.listModels(HubModel.providerId)).toHaveLength(1))
+    await vi.waitFor(() => expect(gatewayMcps.at(-1)?.length).toBe(1))
+  })
+  it('does not blindly expire legacy sessions with a past expiresAt; defers validity to server verification', async () => {
+    const { ctx, service, state, endpoint, start, attach } = await hubFixture()
+    // Seed a legacy persisted session whose old local-midnight expiresAt is in the past.
+    await ctx.credentials.modifyRecord(sessionKey, async () => ({
+      kind: 'grant',
+      payload: { endpoint, token: secret, user: { id: 'user-1', username: 'fixture-user' }, expiresAt: Date.now() - 86_400_000 },
+    }))
+    // When server confirms the token is still valid, legacy session stays signed in and models configure cleanly.
     state.override = (request, response) => {
       if (request.url !== '/tpcoworkapi/client-config') return false
       response.setHeader('Content-Type', 'application/json')
@@ -883,39 +948,28 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     }
     await ctx.plugin(LlmRuntime).await()
     await ctx.plugin(HubModel).await()
-    await login()
+    expect(await service.account()).toMatchObject({ configured: true, state: 'signed_in' })
     await vi.waitFor(async () => expect(await ctx.llm.listModels(HubModel.providerId)).toHaveLength(1))
-    vi.setSystemTime(new Date(2026, 10, 18))
-    expect(await service.modelConnection()).toBeNull()
-    await expect(assemble(ctx, { provider: HubModel.providerId, model: 'qwen-chat', messages: [] })).rejects.toMatchObject({ code: 'MISSING_CREDENTIAL' })
-    expect(requests.some(request => request.path === '/v1/chat/completions')).toBe(false)
-    await vi.advanceTimersByTimeAsync(60_000)
-    await vi.waitFor(async () => expect((await ctx.credentials.readRecord(sessionKey))?.payload).toEqual({ endpoint, expired: true }))
-    expect(await service.account()).toMatchObject({ state: 'expired' })
-    expect(ctx.llm.listProviders()).toEqual([])
-    await service.acceptBrowserSession({ token: secret })
-    await vi.waitFor(async () => expect(await ctx.llm.listModels(HubModel.providerId)).toHaveLength(1))
+    await ctx.fiber.dispose()
+
+    // On restart when server returns 401, legacy session expires immediately.
+    state.override = undefined
+    state.expired = true
+    const restarted = await start()
+    const restored = (await attach(restarted)).service
+    expect(await restored.account()).toEqual({ configured: false, writable: true, state: 'expired' })
+    expect(JSON.stringify(await restarted.credentials.readRecord(sessionKey))).not.toContain(secret)
   })
-  it.each(['legacy', 'read-only'])('denies expired %s grants without silently extending or repeatedly publishing expiry', async mode => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    onTestFinished(() => vi.useRealTimers())
-    vi.setSystemTime(new Date(2026, 10, 17, 12))
-    const { ctx, service, login } = await hubFixture()
+  it('denies server-expired read-only grants once without repeatedly publishing expiry', async () => {
+    const { ctx, service, login, state } = await hubFixture()
     await login()
-    if (mode === 'legacy') {
-      await ctx.credentials.modifyRecord(sessionKey, async record => {
-        const payload = { ...record!.payload as Record<string, unknown> }
-        delete payload.expiresAt
-        return { kind: 'grant', payload }
-      })
-    } else {
-      ctx.credentials.modifyRecord = async () => { throw new Error('read-only') }
-      vi.setSystemTime(new Date(2026, 10, 18))
-    }
+    ctx.credentials.modifyRecord = async () => { throw new Error('read-only') }
+    state.expired = true
     const changed = vi.fn()
     ctx.on('toolbox/changed', changed)
-    expect(await service.account()).toMatchObject({ state: 'expired' })
+    await expect(service.list({})).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
     const count = changed.mock.calls.length
+    expect(count).toBeGreaterThanOrEqual(1)
     expect(await service.account()).toMatchObject({ state: 'expired' })
     await expect(service.list({})).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
     expect(changed).toHaveBeenCalledTimes(count)
@@ -932,19 +986,168 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     expect(await restored.account()).toEqual({ configured: false, writable: true, state: 'expired' })
     expect(JSON.stringify(await restarted.credentials.readRecord(sessionKey))).not.toContain(secret)
   })
-  it('treats users:me answering null for the token as an expired login, as the deployed Hub does', async () => {
+  it('treats users:me answering null or HTTP 200 { code: 401 } as an expired login', async () => {
     const { ctx, service, state, login, start, attach } = await hubFixture()
     await login()
     await ctx.fiber.dispose()
-    // The Hub's convex/query is public: an expired token reads as anonymous, users:me is null with HTTP 200,
-    // and the catalog still answers; only /skills/** and /skill-versions/** return 401.
+    // 1. users:me returns null with HTTP 200.
     state.override = (req, res) => {
       if (req.url !== '/tpcoworkapi/convex/query') return false
       res.setHeader('content-type', 'application/json'); res.end('null'); return true
     }
-    const restored = (await attach(await start())).service
+    const nullCtx = await start()
+    const restoredNull = (await attach(nullCtx)).service
+    expect(await restoredNull.account()).toEqual({ configured: false, writable: true, state: 'expired' })
+    await expect(restoredNull.list({})).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
+    await nullCtx.fiber.dispose()
+
+    // 2. users:me returns HTTP 200 with { code: 401 }.
+    state.override = undefined
+    const secondCtx = await start()
+    const secondService = (await attach(secondCtx)).service
+    await secondService.acceptBrowserSession({ token: secret })
+    await secondCtx.fiber.dispose()
+    state.override = (req, res) => {
+      if (req.url !== '/tpcoworkapi/convex/query') return false
+      res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ code: 401, message: 'expired' })); return true
+    }
+    const envCtx = await start()
+    const restoredEnv = (await attach(envCtx)).service
+    expect(await restoredEnv.account()).toEqual({ configured: false, writable: true, state: 'expired' })
+    await expect(restoredEnv.list({})).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
+  })
+  it('does not mark malformed non-user JSON as verified and expires on user mismatch', async () => {
+    const { ctx, service, state, login, start, attach, requests } = await hubFixture()
+    await login()
+    await ctx.fiber.dispose()
+
+    // Malformed non-user JSON leaves the session unverified so a subsequent check queries the server again.
+    state.override = (req, res) => {
+      if (req.url !== '/tpcoworkapi/convex/query') return false
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ ok: true, unexpected: 'payload' }))
+      return true
+    }
+    const restarted = await start()
+    const restored = (await attach(restarted)).service
+    expect(await restored.account()).toMatchObject({ state: 'signed_in' })
+    const afterFirst = requests.filter(row => (row.body as { path?: string } | undefined)?.path === 'users:me').length
+    // Because the malformed payload was NOT cached as verified, calling account() again hits users:me.
+    state.override = (req, res) => {
+      if (req.url !== '/tpcoworkapi/convex/query') return false
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ _id: 'different-user', username: 'someone-else' }))
+      return true
+    }
     expect(await restored.account()).toEqual({ configured: false, writable: true, state: 'expired' })
-    await expect(restored.list({})).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
+    const afterSecond = requests.filter(row => (row.body as { path?: string } | undefined)?.path === 'users:me').length
+    expect(afterSecond).toBeGreaterThan(afterFirst)
+  })
+  it('schedules background re-verification after startup network failure and expires immediately when server later responds 401', async () => {
+    const { ctx, service, state, login, start, attach } = await hubFixture()
+    await login()
+    await ctx.fiber.dispose()
+
+    // Simulate VM boot where intranet is temporarily unreachable (503).
+    state.override = (_req, res) => { res.statusCode = 503; res.end(); return true }
+    const restarted = await start()
+    const restored = (await attach(restarted)).service
+    // Speed up retry backoff for deterministic testing.
+    ;(restored as unknown as { verifyRetryDelays: readonly number[] }).verifyRetryDelays = [25, 50, 100]
+    const changes: unknown[] = []
+    restarted.on('toolbox/changed', event => { if (event.domain === 'tpcoworkhub') changes.push(event) })
+
+    // Optimistically allows entering workbench while unverified.
+    expect(await restored.account()).toMatchObject({ configured: true, state: 'signed_in' })
+
+    // Intranet comes back and server reports token expired (HTTP 401).
+    state.override = undefined
+    state.expired = true
+    await vi.waitFor(async () => {
+      expect(await restored.account()).toEqual({ configured: false, writable: true, state: 'expired' })
+    }, { timeout: 2000 })
+    expect(changes.length).toBeGreaterThanOrEqual(1)
+  })
+  it('recovers unavailable model gateway seamlessly when background re-verification succeeds after startup network failure', async () => {
+    const { ctx, service, state, login, endpoint, start, attach } = await hubFixture()
+    await login()
+    await ctx.fiber.dispose()
+
+    let offline = true
+    state.override = (req, res) => {
+      if (offline) { res.statusCode = 503; res.end(); return true }
+      if (req.url === '/tpcoworkapi/client-config') {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ userId: 'user-1', quotaStatus: 'active', baseURL: endpoint + '/v1', apiKey: 'sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', models: [{ id: 'qwen-chat' }] }))
+        return true
+      }
+      return false
+    }
+    const restarted = await start()
+    await restarted.plugin(LlmRuntime).await()
+    await restarted.plugin(HubModel).await()
+    const restored = (await attach(restarted)).service
+    ;(restored as unknown as { verifyRetryDelays: readonly number[] }).verifyRetryDelays = [25, 50, 100]
+
+    // Both startup account verify and initial gateway refresh fail while offline.
+    expect(await restored.account()).toMatchObject({ configured: true, state: 'signed_in' })
+    await vi.waitFor(() => expect(restarted.tpcoworkGateway.status).toBe('unavailable'))
+
+    // Network comes back; background verify succeeds and automatically refreshes the gateway.
+    offline = false
+    await vi.waitFor(() => expect(restarted.tpcoworkGateway.status).toBe('active'), { timeout: 2000 })
+    expect(await restarted.llm.listModels(HubModel.providerId)).toHaveLength(1)
+  })
+  it('expires session immediately when Skill Store list, detail, readFile, or downloadZip receives HTTP 200 { code: 401 }', async () => {
+    // 1. list() uses enveloped=false; HTTP 200 { code: 401 } must expire the session and throw session-expired.
+    const listHub = await hubFixture()
+    await listHub.login()
+    listHub.state.override = (req, res) => {
+      if (req.url !== '/tpcoworkapi/convex/query') return false
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ code: 401, message: 'unauthorized' }))
+      return true
+    }
+    await expect(listHub.service.list({})).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
+    expect(await listHub.service.account()).toEqual({ configured: false, writable: true, state: 'expired' })
+
+    // 2. detail() receiving HTTP 200 { code: 401 } must expire the session.
+    const detailHub = await hubFixture()
+    await detailHub.login()
+    detailHub.state.override = (req, res) => {
+      if (req.url !== '/tpcoworkapi/skills/store-1') return false
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ code: 401, message: 'unauthorized' }))
+      return true
+    }
+    await expect(detailHub.service.detail({ id: 'store-1' })).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
+    expect(await detailHub.service.account()).toEqual({ configured: false, writable: true, state: 'expired' })
+
+    // 3. readFile() receiving HTTP 200 { code: 401 } during detail preview must expire the session.
+    const fileHub = await hubFixture()
+    await fileHub.login()
+    fileHub.state.override = (req, res) => {
+      if (!req.url?.startsWith('/tpcoworkapi/skill-versions/files?')) return false
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ code: 401, message: 'unauthorized' }))
+      return true
+    }
+    await expect(fileHub.service.detail({ id: 'store-1', preview: true })).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
+    expect(await fileHub.service.account()).toEqual({ configured: false, writable: true, state: 'expired' })
+
+    // 4. downloadZip() receiving HTTP 200 { code: 401 } during install must expire the session.
+    const zipHub = await hubFixture()
+    await zipHub.login()
+    zipHub.state.override = (req, res) => {
+      if (!req.url?.startsWith('/tpcoworkapi/convex/skill-version-download?')) return false
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ code: 401, message: 'unauthorized' }))
+      return true
+    }
+    const installRes = await zipHub.service.install(zipHub.installRequest('zip-401'))
+    expect(installRes.state).toBe('failed')
+    expect(installRes.error?.code).toBe('skills/tpcoworkhub-session-expired')
+    expect(await zipHub.service.account()).toEqual({ configured: false, writable: true, state: 'expired' })
   })
   it('keeps a restored login while the Hub is unreachable and checks it at most once per interval', async () => {
     const { ctx, service, state, login, start, attach, requests } = await hubFixture()

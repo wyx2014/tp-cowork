@@ -186,7 +186,8 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     const localIds = new Set(this.localRecords().map(row => row.definition.id))
     const next = new Map<string, GatewayMcpConnection>()
     for (const connection of connections) {
-      if (connection.expiresAt <= now) continue
+      const expiresAt = connection.expiresAt ?? Infinity
+      if (Number.isNaN(expiresAt) || expiresAt <= now) continue
       const id = this.gatewayId(connection.name, localIds)
       if (id && !next.has(id)) next.set(id, connection)
     }
@@ -210,10 +211,16 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     }
     clearTimeout(this.gatewayExpiry)
     this.gatewayExpiry = undefined
-    const expiries = [...this.gateway.values()].map(({ connection }) => connection.expiresAt)
+    const expiries = [...this.gateway.values()]
+      .map(({ connection }) => connection.expiresAt)
+      .filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
     if (expiries.length) {
-      this.gatewayExpiry = setTimeout(() => this.setGatewayMcps([]), Math.max(0, Math.min(...expiries) - Date.now()))
-      this.gatewayExpiry.unref()
+      const delay = Math.min(...expiries) - Date.now()
+      // Guard against Node's 32-bit signed setTimeout overflow (~24.8 days).
+      if (delay <= 2_147_483_647) {
+        this.gatewayExpiry = setTimeout(() => this.setGatewayMcps([]), Math.max(0, delay))
+        this.gatewayExpiry.unref()
+      }
     }
     if (changed) this.changed()
   }
@@ -310,7 +317,8 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   }
   private connectRecord(ctx: Context, row: AvailableMcpRecord, signal: AbortSignal, status: (snapshot: McpConnectionStatus) => void) {
     const managed = this.gateway.get(row.definition.id)?.row === row ? this.gateway.get(row.definition.id) : undefined
-    if (row.managed && (!managed || Date.now() >= managed.connection.expiresAt)) throw new Error('toolbox/mcp-gateway-expired')
+    const expiresAt = managed?.connection.expiresAt ?? Infinity
+    if (row.managed && (!managed || Number.isNaN(expiresAt) || Date.now() >= expiresAt)) throw new Error('toolbox/mcp-gateway-expired')
     return connect(ctx, row.definition, signal, this.config.connectTimeoutMs,
       snapshot => { if (!managed || this.gateway.get(row.definition.id) === managed) status(snapshot) },
       {}, managed?.connection, this.hubTokenResolver)

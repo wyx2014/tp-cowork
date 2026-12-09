@@ -440,7 +440,7 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
   })
 
   it('deduplicates concurrent startup auth.session.expired logs for the same expired session', async () => {
-    const { ctx, endpoint, service } = await hubFixture()
+    const { ctx, endpoint, service, state } = await hubFixture()
     const logs: DiagnosticLogInput[] = []
     ctx.provide('tpcoworkDiagnostics' as never, {
       log: (entry: DiagnosticLogInput) => { logs.push(entry) },
@@ -451,10 +451,11 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
       collectBundle: async () => (await makeTempBundle()).bundle,
     })
 
-    // Seed an already-past-deadline session grant and race multiple concurrent startup reads.
+    // Seed a stored session grant whose server-side token is already expired (HTTP 401) and race concurrent startup reads.
+    state.expired = true
     await ctx.credentials.modifyRecord(sessionKey, async () => ({
       kind: 'grant' as const,
-      payload: { endpoint, token: secret, expiresAt: Date.now() - 60_000 },
+      payload: { endpoint, token: secret },
     }))
 
     const results = await Promise.all([
@@ -470,6 +471,6 @@ describe('Feedback single-tier 10 MiB diagnostics upload and structured Hub logs
 
     const expiredLogs = logs.filter(entry => entry.event === 'auth.session.expired')
     expect(expiredLogs).toHaveLength(1)
-    expect(expiredLogs[0]?.data?.reason).toBe('deadline')
+    expect(expiredLogs[0]?.data?.reason).toBe('upstream-401')
   })
 })

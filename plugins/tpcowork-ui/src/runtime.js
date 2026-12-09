@@ -248,6 +248,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
           const result = await rpc[method](request, signal);
           if (!result?.ok) {
             const errCode = typeof result?.error?.code === 'string' ? result.error.code : 'tpcoworkhub/operation-failed';
+            if (errCode === 'tpcoworkhub/session-expired') void account.refreshAccount();
             const errMsg = typeof result?.error?.message === 'string' && result.error.message
               ? result.error.message
               : `SkillHub feedback request '${method}' failed (${errCode})`;
