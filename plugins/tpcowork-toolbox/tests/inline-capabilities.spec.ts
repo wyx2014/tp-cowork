@@ -283,7 +283,7 @@ describe('inline capability selection', () => {
     await vi.waitFor(() => expect(b.refs().map(item => [item.appearance, item.label])).toEqual([['team', '资产投研团队']]))
     expect(b.refs()[0]!.offset).toBe(0)
     expect(b.choice().draft.mcpIds).toEqual(['juyuan'])
-    expect(b.shell.snapshot.draft).toMatch(/^@资产投研团队 \n\n请深度研究【公司名称或股票代码】。/)
+    expect(b.shell.snapshot.draft).toMatch(/^@资产投研团队 \n请深度研究【公司名称或股票代码】。/)
     expect(b.shell.snapshot.draft).not.toMatch(/#MCP|\$office-docx/)
     const prepared = b.shell.snapshot.draft
     prependTeamReference(b.ctx, b.shell, team, preselected)
@@ -402,7 +402,7 @@ describe('inline capability selection', () => {
     const rebind = bindInlineCapabilities(b.model, 's1', b.shell, b.popup)
     await vi.waitFor(() => expect(b.refs().map(ref => [ref.appearance, ref.label])).toEqual([['team', team.name]]))
     expect(b.choice().draft.mcpIds).toEqual(['juyuan-ds-mcp', 'ifind-ds-stock-mcp'])
-    expect(b.shell.snapshot.draft).toBe(`@${team.name} \n\n请研究建设银行`)
+    expect(b.shell.snapshot.draft).toBe(`@${team.name} \n请研究建设银行`)
     rebind()
   })
 

@@ -46,7 +46,7 @@ export function prependTeamReference(ctx: Context, input: SessionInput, team: Te
     source, ref, label, clipboardText, ...(appearance ? { appearance } : {}),
   })))
   const { draft } = input.state.getSnapshot()
-  const separator = /^[ \t]*\n[ \t]*\n/u.test(draft) ? '' : /^[ \t]*\n/u.test(draft) ? '\n' : '\n\n'
+  const separator = /^[ \t]*\n/u.test(draft) ? '' : '\n'
   const span = () => ({ start: 0, end: 0, draftRev: input.state.getSnapshot().draftRev })
   const skillIds = [...new Set(team.requiredSkillIds)]
   const mcpIds = [...new Set(preselectedMcps.map(item => item.id))]
