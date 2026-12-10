@@ -1508,18 +1508,11 @@ function createSettingsLauncher(React, primitives) {
 }
 
 /** Bind the native website authentication bridge to the renderer's account hook. */
-function createTpcoworkHubAccount(bridge, selectChannel, options = {}) {
-  const win = options.win !== undefined ? options.win : globalThis.window;
-  const doc = options.doc !== undefined ? options.doc : globalThis.document;
-  const focusCooldownMs = typeof options.focusCooldownMs === 'number' && options.focusCooldownMs >= 0
-    ? options.focusCooldownMs
-    : 20_000;
+function createTpcoworkHubAccount(bridge, selectChannel) {
   let snapshot = { status: 'loading', phase: 'idle' };
   let active = true;
   let generation = 0;
   let started = false;
-  let inFlightAuth = false;
-  let lastCheckAt = 0;
   const listeners = new Set();
   const publish = value => {
     if (!active) return;
@@ -1528,7 +1521,6 @@ function createTpcoworkHubAccount(bridge, selectChannel, options = {}) {
   };
   const failed = () => ({ status: 'unavailable', phase: 'idle', error: 'failed' });
   const run = async method => {
-    if (method === 'state') lastCheckAt = Date.now();
     const revision = ++generation;
     let value;
     try { value = bridge ? await bridge[method]() : failed(); }
@@ -1536,33 +1528,13 @@ function createTpcoworkHubAccount(bridge, selectChannel, options = {}) {
     if (revision === generation) publish(value);
     return value;
   };
-  const canAutoRefresh = () => active && Boolean(bridge) && !started && !inFlightAuth && snapshot.phase === 'idle';
-  const onOnline = () => {
-    if (!canAutoRefresh()) return;
-    void run('state');
-  };
-  const onFocusOrVisible = () => {
-    if (!canAutoRefresh()) return;
-    if (Date.now() - lastCheckAt < focusCooldownMs) return;
-    void run('state');
-  };
-  const onVisibilityChange = () => {
-    if (doc?.visibilityState !== 'visible') return;
-    onFocusOrVisible();
-  };
   const unsubscribe = bridge?.subscribe(value => { generation++; publish(value); });
-  if (bridge) {
-    win?.addEventListener?.('online', onOnline);
-    win?.addEventListener?.('focus', onFocusOrVisible);
-    doc?.addEventListener?.('visibilitychange', onVisibilityChange);
-  }
   void run('state');
   return {
     source: { getSnapshot: () => snapshot, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } },
     refreshAccount: () => run('state'),
     async startSignIn(channel = 'internal') {
       started = true;
-      inFlightAuth = true;
       try {
         if (selectChannel) {
           const selected = await selectChannel(channel);
@@ -1579,26 +1551,13 @@ function createTpcoworkHubAccount(bridge, selectChannel, options = {}) {
         generation++;
         publish(value);
         return value;
-      } finally { started = false; inFlightAuth = false; }
+      } finally { started = false; }
     },
-    async cancelSignIn() {
-      inFlightAuth = true;
-      try { return await run('cancel'); }
-      finally { inFlightAuth = false; }
-    },
-    async signOut() {
-      inFlightAuth = true;
-      try { return await run('signOut'); }
-      finally { inFlightAuth = false; }
-    },
+    cancelSignIn: () => run('cancel'),
+    signOut: () => run('signOut'),
     async dispose() {
       active = false;
       unsubscribe?.();
-      if (bridge) {
-        win?.removeEventListener?.('online', onOnline);
-        win?.removeEventListener?.('focus', onFocusOrVisible);
-        doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
-      }
       listeners.clear();
       if (started) await bridge?.cancel();
     },
