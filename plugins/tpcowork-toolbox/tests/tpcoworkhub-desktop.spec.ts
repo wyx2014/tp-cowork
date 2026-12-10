@@ -171,6 +171,9 @@ it('uses authenticated Host RPC and rejects uncorrelated replies', async () => {
   expect(await call('acceptBrowserSession', { request: { token: websiteToken } })).toEqual({ configured: true })
   expect(send.mock.calls[0]![0]).toBe('http://127.0.0.1:4567/api/toolboxTpcoworkHub/acceptBrowserSession')
   expect(send.mock.calls[0]![1]).toMatchObject({ credentials: 'include', redirect: 'error' })
+  expect(send.mock.calls[0]![1].headers).toEqual({ 'content-type': 'application/json' })
+  expect(await call('account', {})).toEqual({ configured: true })
+  expect(send.mock.calls[1]![1].headers).toEqual({ 'content-type': 'application/json', connection: 'close' })
   invalid = true
   await expect(call('account', {})).rejects.toThrow('failed')
 })
@@ -450,6 +453,14 @@ it('re-checks account state on Electron powerMonitor resume and unlock-screen ev
   emit('resume')
   await vi.waitFor(() => expect(wakeChanged).toHaveBeenCalledWith({ status: 'signed_in', phase: 'idle', user }))
 
+  // A transient loopback error on wake preserves signed_in instead of locking behind unavailable.
+  wakeChanged.mockClear()
+  invoke.mockRejectedValueOnce(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }))
+  emit('resume')
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  expect(wakeChanged).not.toHaveBeenCalled()
+
   // Server expires the session while locked; unlock-screen re-checks and publishes expired.
   invoke.mockImplementationOnce(async (method) => {
     expect(method).toBe('account')
@@ -457,6 +468,13 @@ it('re-checks account state on Electron powerMonitor resume and unlock-screen ev
   })
   emit('unlock-screen')
   await vi.waitFor(() => expect(wakeChanged).toHaveBeenCalledWith({ status: 'expired', phase: 'idle' }))
+
+  // Explicit signed_out on wake/unlock also locks immediately.
+  emit('resume')
+  await vi.waitFor(() => expect(wakeChanged).toHaveBeenLastCalledWith({ status: 'signed_in', phase: 'idle', user }))
+  loggedIn = false
+  emit('unlock-screen')
+  await vi.waitFor(() => expect(wakeChanged).toHaveBeenLastCalledWith({ status: 'signed_out', phase: 'idle' }))
 
   // Disposal removes both powerMonitor listeners and prevents further checks.
   const callsBeforeDispose = invoke.mock.calls.length
@@ -469,4 +487,40 @@ it('re-checks account state on Electron powerMonitor resume and unlock-screen ev
   emit('unlock-screen')
   await new Promise(resolve => setTimeout(resolve, 20))
   expect(invoke.mock.calls).toHaveLength(callsBeforeDispose)
+})
+
+it('preserves signed_in on transient account read errors while publishing unavailable on cold start', async () => {
+  const logs: DesktopAuthLogEntry[] = []
+  const stateChanged = vi.fn<(state: TpcoworkHubAccountState) => void>()
+  const tracked = new DesktopTpcoworkHub(() => owner, invoke, stateChanged, undefined, entry => { logs.push(entry) }, { powerMonitor: null })
+  extraAuths.push(tracked)
+
+  // Cold start (signed_out) read failure still publishes unavailable.
+  const resetError = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })
+  invoke.mockRejectedValueOnce(resetError)
+  expect(await tracked.state()).toEqual({ status: 'unavailable', phase: 'idle', error: 'failed' })
+  expect(stateChanged).toHaveBeenLastCalledWith({ status: 'unavailable', phase: 'idle', error: 'failed' })
+  expect(logs.at(-1)).toMatchObject({
+    level: 'warn', event: 'auth.state.read_failed', data: { previousStatus: 'signed_out', keptSignedIn: false },
+  })
+
+  // Signed-in transient ECONNRESET / fetch failed keeps signed_in without broadcasting unavailable.
+  loggedIn = true
+  expect(await tracked.state()).toEqual({ status: 'signed_in', phase: 'idle', user })
+  stateChanged.mockClear()
+
+  invoke.mockRejectedValueOnce(resetError)
+  expect(await tracked.state()).toEqual({ status: 'signed_in', phase: 'idle', user })
+  invoke.mockRejectedValueOnce(new TypeError('fetch failed'))
+  expect(await tracked.state()).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(stateChanged).not.toHaveBeenCalled()
+  expect(logs.slice(-2)).toEqual([
+    expect.objectContaining({ level: 'warn', event: 'auth.state.read_failed', data: { previousStatus: 'signed_in', keptSignedIn: true } }),
+    expect.objectContaining({ level: 'warn', event: 'auth.state.read_failed', data: { previousStatus: 'signed_in', keptSignedIn: true } }),
+  ])
+
+  // Explicit signed_out from Host still locks immediately.
+  loggedIn = false
+  expect(await tracked.state()).toEqual({ status: 'signed_out', phase: 'idle' })
+  expect(stateChanged).toHaveBeenCalledExactlyOnceWith({ status: 'signed_out', phase: 'idle' })
 })

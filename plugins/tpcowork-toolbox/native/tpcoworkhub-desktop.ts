@@ -152,7 +152,9 @@ export function createTpcoworkHubClient(hostUrl: () => string | undefined,
     const route = `toolboxTpcoworkHub/${method}`
     const response = await send(new URL(`/api/${route}`, host).href, {
       method: 'POST', credentials: 'include', redirect: 'error',
-      headers: { 'content-type': 'application/json' },
+      headers: method === 'account'
+        ? { 'content-type': 'application/json', connection: 'close' }
+        : { 'content-type': 'application/json' },
       body: JSON.stringify({ type: 'client-request', rpcId, method: route, payload: { args } }),
       ...(signal === undefined ? {} : { signal }),
     })
@@ -275,14 +277,18 @@ export class DesktopTpcoworkHub {
     return { status, phase: 'idle', ...(user === undefined ? {} : { user }) }
   }
 
-  /** @returns the current Host account, or a visible unavailable state on read failure. */
+  /** @returns the current Host account; preserves a signed-in snapshot on transient read failure. */
   async state(): Promise<TpcoworkHubAccountState> {
     if (this.pending !== undefined || this.signingOut !== undefined) return this.snapshot
     const generation = this.generation
     let state: TpcoworkHubAccountState
     try { state = await this.read() }
     catch (error) {
-      this.emitLog('warn', 'auth.state.read_failed', 'Failed to read TP Cowork Hub account state from Host.', { error })
+      const keptSignedIn = generation === this.generation && this.snapshot.status === 'signed_in'
+      this.emitLog('warn', 'auth.state.read_failed', 'Failed to read TP Cowork Hub account state from Host.', {
+        data: { previousStatus: this.snapshot.status, keptSignedIn }, error,
+      })
+      if (keptSignedIn) return this.snapshot
       state = { status: 'unavailable', phase: 'idle', error: 'failed' }
     }
     return generation === this.generation ? this.publish(state) : this.snapshot
