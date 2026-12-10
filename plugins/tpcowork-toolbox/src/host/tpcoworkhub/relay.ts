@@ -1,37 +1,34 @@
 /**
- * Signed-in API relay for skills (Relay v1 alias routes + Relay v2 universal `/forward`).
+ * Signed-in API relay for skills (universal allowlisted `ANY /forward` + legacy `/<api>/<path>`).
  *
+ * - Universal `ANY /forward` validates the process-scoped `X-TPCowork-Key` via `timingSafeEqual`
+ *   and routes through Host's enterprise allowlist + placeholder injection layer (`{{RAW_TOKEN}}` /
+ *   `{{BEARER_TOKEN}}`, `redirect: 'manual'`, and response token redaction).
  * - Legacy `/<api>/<path>` routes map `<api>` to a configured static API or `hub` and inject
  *   `Authorization: Bearer <token>`.
- * - Universal `ANY /forward` accepts `X-TPCowork-Target-Url` (+ optional `X-TPCowork-Auth-Mode`),
- *   verifies an execution-scoped `RelayLease` via `timingSafeEqual`, and routes through the unified
- *   `SkillAuthGatekeeper` (enterprise allowlist, active-skill trust & consent modal, Header/Query/JSON-Body
- *   placeholder substitution, `redirect: 'manual'`, and response token redaction).
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { hubApiUrl } from './hub-url.ts'
 import {
   AuthInjectionError,
+  DEFAULT_AUTH_PLACEHOLDERS,
   executeAuthenticatedRequest,
   MAX_AUTH_REQUEST_BYTES,
   redactTokenFromBuffer,
-  type AuthPlaceholders,
   type ExecutedAuthResponse,
 } from './auth-injector.ts'
 import { matchAllowedTarget, ruleFromStaticBase, type SkillAuthTargetRule } from './skill-auth-policy.ts'
 
-/** Header carrying the per-execution (or fallback) relay key; always stripped before forwarding. */
+/** Header carrying the process-scoped relay key; always stripped before forwarding. */
 export const RELAY_KEY_HEADER = 'x-tpcowork-key'
 /** Set on responses the relay writes itself, so a script can tell them from the upstream API's own. */
 export const RELAY_ERROR_HEADER = 'x-tpcowork-relay-error'
-/** Header carrying the full target URL for Relay v2 `ANY /forward`. */
+/** Header carrying the full target URL for `ANY /forward`. */
 export const RELAY_TARGET_URL_HEADER = 'x-tpcowork-target-url'
-/** Optional header selecting Relay v2 auth mode: `auto` (default) or `placeholder-only`. */
-export const RELAY_AUTH_MODE_HEADER = 'x-tpcowork-auth-mode'
 /** The Hub itself is always available under this alias, e.g. `/hub/tpcoworkapi/convex/query`. */
 export const HUB_API = 'hub'
-/** Universal allowlisted forwarding path introduced in Relay v2. */
+/** Universal allowlisted forwarding path. */
 export const FORWARD_PATH = '/forward'
 
 export type RelayErrorCode =
@@ -39,19 +36,12 @@ export type RelayErrorCode =
   | 'unknown-api'
   | 'bad-path'
   | 'bad-url'
-  | 'bad-auth-mode'
   | 'http-not-allowed'
   | 'target-not-allowed'
-  | 'declared-target-mismatch'
-  | 'consent-denied'
-  | 'consent-timeout'
-  | 'consent-no-client'
-  | 'inject-mode-denied'
-  | 'token-form-denied'
   | 'invalid-json-body'
+  | 'invalid-placeholder-location'
   | 'invalid-authorization-header'
   | 'lease-key-leak-blocked'
-  | 'placeholder-required'
   | 'login-required'
   | 'login-expired'
   | 'not-configured'
@@ -63,19 +53,12 @@ const MESSAGES: Record<RelayErrorCode, string> = {
   'unknown-api': 'This API is not in the TP Cowork allowlist (toolbox config tpcoworkhub.apis).',
   'bad-path': 'The request path leaves the API\'s base address.',
   'bad-url': 'X-TPCowork-Target-Url is missing or not a valid HTTP(S) URL.',
-  'bad-auth-mode': 'X-TPCowork-Auth-Mode must be "auto" or "placeholder-only".',
   'http-not-allowed': 'Plain HTTP is only allowed for loopback, private intranet IPs, or the configured HTTP test Hub.',
   'target-not-allowed': 'Target URL is not in the enterprise Skill Auth allowlist.',
-  'declared-target-mismatch': 'Target URL is outside the active skill\'s declared metadata.auth.targets scope.',
-  'consent-denied': 'User denied login token access for this skill.',
-  'consent-timeout': 'Timed out waiting for user authorization.',
-  'consent-no-client': 'No interactive TP Cowork window is connected to confirm authorization.',
-  'inject-mode-denied': 'The requested token injection location (header/query/jsonBody) is not allowed for this target.',
-  'token-form-denied': 'The requested token form (bearer/raw) is not allowed for this target.',
   'invalid-json-body': 'Request body contains auth placeholders but is not valid JSON.',
-  'invalid-authorization-header': 'Inbound Authorization header is invalid or contains forbidden credential material.',
+  'invalid-placeholder-location': 'Auth placeholders are not allowed inside URL query parameter names.',
+  'invalid-authorization-header': 'Inbound Authorization header is invalid or conflicts with placeholder-free auto injection.',
   'lease-key-leak-blocked': 'Inbound Authorization header must not contain the TP Cowork relay key ($DSH_TPCOWORK_API_KEY).',
-  'placeholder-required': 'No auth placeholder was found while X-TPCowork-Auth-Mode is placeholder-only.',
   'login-required': '请先在 TP Cowork 中点击「连接使用」登录。',
   'login-expired': 'TP Cowork 登录已过期，请重新「连接使用」。',
   'not-configured': 'TP Cowork Hub is not configured.',
@@ -88,19 +71,12 @@ const STATUS: Record<RelayErrorCode, number> = {
   'unknown-api': 404,
   'bad-path': 400,
   'bad-url': 400,
-  'bad-auth-mode': 400,
   'http-not-allowed': 403,
   'target-not-allowed': 403,
-  'declared-target-mismatch': 403,
-  'consent-denied': 403,
-  'consent-timeout': 403,
-  'consent-no-client': 403,
-  'inject-mode-denied': 403,
-  'token-form-denied': 403,
   'invalid-json-body': 400,
+  'invalid-placeholder-location': 400,
   'invalid-authorization-header': 400,
   'lease-key-leak-blocked': 400,
-  'placeholder-required': 400,
   'login-required': 401,
   'login-expired': 401,
   'not-configured': 503,
@@ -113,7 +89,7 @@ export class RelayAuthError extends Error {
   constructor(readonly code: 'login-required' | 'login-expired' | 'not-configured') { super(code) }
 }
 
-/** Structured gatekeeper denial/error mapped directly to relay HTTP status and `X-TPCowork-Relay-Error`. */
+/** Structured allowlist/injection error mapped directly to relay HTTP status and `X-TPCowork-Relay-Error`. */
 export class RelayForwardError extends Error {
   constructor(readonly code: RelayErrorCode, message?: string) {
     super(message ?? MESSAGES[code])
@@ -121,51 +97,26 @@ export class RelayForwardError extends Error {
   }
 }
 
-export interface RelayLease {
-  readonly key: string
-  readonly tokenPlaceholder: string
-  readonly bearerPlaceholder: string
-  readonly sessionId?: string
-  readonly agentId?: string
-  readonly callId?: string
-  readonly isFallback?: boolean
-}
-
-interface StoredLease extends RelayLease {
-  readonly keyBuffer: Buffer
-  expiresAt?: number
-}
-
 export interface RelayForwardRequest {
-  lease: RelayLease
-  relayLeaseKey: string
+  relayKey: string
   method: string
   targetUrl: string
-  authMode: 'auto' | 'placeholder-only'
   headers: IncomingMessage['headers']
   body?: Buffer
-  placeholders: AuthPlaceholders
   signal?: AbortSignal
 }
 
 export interface RelayHandle {
   readonly url: string
   readonly key: string
-  readonly tokenPlaceholder: string
-  readonly bearerPlaceholder: string
-  mintLease(meta?: { sessionId?: string; agentId?: string; callId?: string; ttlMs?: number }): RelayLease
-  extendLease(key: string, ttlMs: number): void
-  revokeLease(key: string): void
-  revokeAgentLeases(agentId: string): void
-  revokeAllLeases(): void
   close(): Promise<void>
 }
 
-/** Hop-by-hop and identity headers are never passed through in either direction. */
+/** Hop-by-hop and identity headers are never passed through in either direction on legacy `/<api>/<path>`. */
 const DROPPED = new Set([
   'host', 'connection', 'keep-alive', 'proxy-authorization', 'proxy-authenticate', 'proxy-connection',
   'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length', 'authorization', 'cookie',
-  RELAY_KEY_HEADER, RELAY_TARGET_URL_HEADER, RELAY_AUTH_MODE_HEADER,
+  RELAY_KEY_HEADER, RELAY_TARGET_URL_HEADER, 'x-tpcowork-auth-mode',
 ])
 /** fetch decodes compressed bodies, so the API's encoding and length no longer describe what the relay sends. */
 const DROPPED_RESPONSE = new Set([...DROPPED, 'content-encoding', 'set-cookie'])
@@ -185,7 +136,7 @@ export interface RelayOptions {
   token(): Promise<string>
   /** The Hub said 401 for this token: the login is no longer valid. */
   unauthorized(api: string, token: string): Promise<void> | void
-  /** Optional unified SkillAuthGatekeeper handler for Relay v2 `ANY /forward`. */
+  /** Optional unified allowlist + token-injection handler for `ANY /forward`. */
   forward?: (request: RelayForwardRequest) => Promise<ExecutedAuthResponse>
   timeoutMs: number
   maxBytes: number
@@ -232,13 +183,6 @@ async function readBody(request: IncomingMessage, maxBytes: number): Promise<Buf
   return Buffer.concat(chunks)
 }
 
-function makePlaceholders(): AuthPlaceholders {
-  return {
-    raw: `__TPCOWORK_TOKEN_${randomBytes(12).toString('hex')}__`,
-    bearer: `__TPCOWORK_BEARER_${randomBytes(12).toString('hex')}__`,
-  }
-}
-
 function mapForwardError(error: unknown): { code: RelayErrorCode; message?: string } {
   if (error instanceof RelayForwardError) return { code: error.code, message: error.message }
   if (error instanceof RelayAuthError) return { code: error.code }
@@ -253,40 +197,17 @@ function mapForwardError(error: unknown): { code: RelayErrorCode; message?: stri
 
 /**
  * Start the relay on this machine's loopback address.
- * @returns its base URL, fallback key/placeholders, lease controls, and `close()`.
+ * @returns its base URL, process-scoped relay key, and `close()`.
  */
 export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
-  const fallbackKey = randomBytes(32).toString('hex')
-  const fallbackPlaceholders = makePlaceholders()
-  const fallbackLease: StoredLease = {
-    key: fallbackKey,
-    keyBuffer: Buffer.from(fallbackKey),
-    tokenPlaceholder: fallbackPlaceholders.raw,
-    bearerPlaceholder: fallbackPlaceholders.bearer,
-    isFallback: true,
-  }
-  const activeLeases = new Map<string, StoredLease>()
+  const key = randomBytes(32).toString('hex')
+  const keyBuffer = Buffer.from(key)
 
-  const authenticateLease = (headerValue: string | string[] | undefined): RelayLease | undefined => {
+  const isAuthorizedKey = (headerValue: string | string[] | undefined): boolean => {
     const raw = Array.isArray(headerValue) ? headerValue[0] : headerValue
-    if (!raw) return undefined
+    if (!raw) return false
     const given = Buffer.from(raw)
-    const now = Date.now()
-    let matched: RelayLease | undefined
-    for (const [leaseKey, lease] of activeLeases) {
-      if (lease.expiresAt !== undefined && lease.expiresAt <= now) {
-        activeLeases.delete(leaseKey)
-        continue
-      }
-      if (given.length === lease.keyBuffer.length && timingSafeEqual(given, lease.keyBuffer)) {
-        matched = lease
-      }
-    }
-    if (matched) return matched
-    if (given.length === fallbackLease.keyBuffer.length && timingSafeEqual(given, fallbackLease.keyBuffer)) {
-      return fallbackLease
-    }
-    return undefined
+    return given.length === keyBuffer.length && timingSafeEqual(given, keyBuffer)
   }
 
   /** Default standalone `/forward` behavior when `options.forward` is omitted (e.g. direct unit tests). */
@@ -296,7 +217,7 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
     const rules: SkillAuthTargetRule[] = []
     for (const [name, base] of apis) {
       const rule = ruleFromStaticBase(`static:${name}`, name, base)
-      if (rule) rules.push({ ...rule, inject: ['header', 'query', 'jsonBody'], tokenForms: ['bearer', 'raw'] })
+      if (rule) rules.push(rule)
     }
     const hubBase = apis.get(HUB_API)
     const matched = matchAllowedTarget(req.targetUrl, rules, hubBase ? { activeHubEndpoint: hubBase } : {})
@@ -307,11 +228,9 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
       headers: req.headers,
       body: req.body,
       token,
-      placeholders: req.placeholders,
-      mode: req.authMode,
-      rule: matched.rule,
+      placeholders: DEFAULT_AUTH_PLACEHOLDERS,
       isHubTarget: matched.isHubTarget,
-      relayLeaseKey: req.relayLeaseKey,
+      relayKey: req.relayKey,
       timeoutMs: options.timeoutMs,
       maxResponseBytes: options.maxBytes,
     })
@@ -324,7 +243,6 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
   async function handleForward(
     request: IncomingMessage,
     response: ServerResponse,
-    lease: RelayLease,
     method: string,
     startedAt: number,
   ): Promise<void> {
@@ -332,12 +250,6 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
     const targetUrl = (Array.isArray(rawTarget) ? rawTarget[0] : rawTarget)?.trim() ?? ''
     if (!targetUrl) {
       fail(response, 'bad-url')
-      return
-    }
-    const rawMode = request.headers[RELAY_AUTH_MODE_HEADER]
-    const modeHeader = (Array.isArray(rawMode) ? rawMode[0] : rawMode)?.trim().toLowerCase() ?? 'auto'
-    if (modeHeader !== 'auto' && modeHeader !== 'placeholder-only') {
-      fail(response, 'bad-auth-mode')
       return
     }
     const body = method === 'GET' || method === 'HEAD' ? undefined : await readBody(request, Math.min(options.maxBytes, MAX_AUTH_REQUEST_BYTES))
@@ -353,14 +265,11 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
     try {
       const forwardFn = options.forward ?? defaultForward
       const executed = await forwardFn({
-        lease,
-        relayLeaseKey: lease.key,
+        relayKey: key,
         method,
         targetUrl,
-        authMode: modeHeader,
         headers: request.headers,
         ...(body !== undefined ? { body } : {}),
-        placeholders: { raw: lease.tokenPlaceholder, bearer: lease.bearerPlaceholder },
         signal: disconnectController.signal,
       })
       if (executed.status >= 400) {
@@ -398,15 +307,14 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
       fail(response, code)
     }
     try {
-      const lease = authenticateLease(request.headers[RELAY_KEY_HEADER])
-      if (!lease) { failAndLog('bad-key'); return }
+      if (!isAuthorizedKey(request.headers[RELAY_KEY_HEADER])) { failAndLog('bad-key'); return }
 
       if (safePath === FORWARD_PATH || safePath === `${FORWARD_PATH}/`) {
-        await handleForward(request, response, lease, method, startedAt)
+        await handleForward(request, response, method, startedAt)
         return
       }
 
-      // Legacy `/<api>/<path>` route: preserved for 100% backward compatibility.
+      // Legacy `/<api>/<path>` route: preserved for backward compatibility (`whoami.py` & static `apis`).
       let target = relayTarget(request.url ?? '/', options.apis())
       if (typeof target === 'string') { failAndLog(target); return }
       let token: string
@@ -452,43 +360,7 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
   const { port } = server.address() as { port: number }
   return {
     url: `http://127.0.0.1:${String(port)}`,
-    key: fallbackKey,
-    tokenPlaceholder: fallbackPlaceholders.raw,
-    bearerPlaceholder: fallbackPlaceholders.bearer,
-    mintLease(meta = {}) {
-      const leaseKey = randomBytes(32).toString('hex')
-      const placeholders = makePlaceholders()
-      const stored: StoredLease = {
-        key: leaseKey,
-        keyBuffer: Buffer.from(leaseKey),
-        tokenPlaceholder: placeholders.raw,
-        bearerPlaceholder: placeholders.bearer,
-        ...(meta.sessionId ? { sessionId: meta.sessionId } : {}),
-        ...(meta.agentId ? { agentId: meta.agentId } : {}),
-        ...(meta.callId ? { callId: meta.callId } : {}),
-        ...(meta.ttlMs !== undefined ? { expiresAt: Date.now() + meta.ttlMs } : {}),
-      }
-      activeLeases.set(leaseKey, stored)
-      return stored
-    },
-    extendLease(leaseKey: string, ttlMs: number) {
-      const stored = activeLeases.get(leaseKey)
-      if (stored) stored.expiresAt = Date.now() + ttlMs
-    },
-    revokeLease(leaseKey: string) {
-      activeLeases.delete(leaseKey)
-    },
-    revokeAgentLeases(agentId: string) {
-      for (const [leaseKey, lease] of activeLeases) {
-        if (lease.agentId === agentId || lease.sessionId === agentId) activeLeases.delete(leaseKey)
-      }
-    },
-    revokeAllLeases() {
-      activeLeases.clear()
-    },
-    close: () => {
-      activeLeases.clear()
-      return new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()) })
-    },
+    key,
+    close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()) }),
   }
 }

@@ -1,244 +1,154 @@
 ---
 name: tpcowork-api-auth
-description: 演示技能如何安全复用当前 TP Cowork 登录用户的身份（Bearer/Raw Token）调用企业内网接口：可即时查询“我是谁”，并提供零脚本 tp_auth_fetch、内置 Python helper（tpcowork_auth）与 Shell curl 的完整开发范例，以及 metadata.auth 声明、企业白名单与审核上架指南。
+description: 当用户要求「帮我写一个需要登录 Token 的技能 / 接入内网接口的 Skill / 参照示例开发内网鉴权技能」或「查我现在以谁的身份登录 / 我是谁」时使用本技能。AI 直接按本技能的选型建议、完整交付模板与自检清单生成合规的新 Skill，或运行内置脚本验证当前登录身份。
 ---
 
-你现在执行**接口登录示例**。本技能既是「当前登录身份检查演示」，也是面向企业内网技能开发者的**标准鉴权接入范本**。
+你现在执行**接口登录示例**。本技能有两个用途：
+1. **AI 写新 Skill 的标准脚手架**：当用户让你写一个接入员工登录 Token 的内网 Skill 时，直接按下方「唯一规则 → 选型建议 → 完整模板 → 交付前自检清单」生成目标 Skill。
+2. **检查当前登录身份（“我是谁”）**：按文末「快速验证」运行 `scripts/whoami.py`。
 
-## 核心安全红线（为什么永不暴露明文 Token）
+> 进阶参考（错误处理范例、PowerShell 写法、错误码表、内网后端 `users:me` 验签）见 `<skill-directory>/references/auth-guide.md`。
 
-用户的 TP Cowork 登录令牌（Token）仅保存在 Host 后台进程私有凭证库中，**绝不进入**：
-- LLM 对话上下文与工具结果
-- 子进程环境变量（`bash` / `pwsh`）
-- 会话持久化日志（`session.v4.jsonl`）与诊断上报 ZIP 包
+## 一、唯一鉴权规则（零多余配置、零模式参数）
 
-Host 通过统一认证守门引擎（`SkillAuthGatekeeper`）在出站请求发出前的最后毫秒注入真实 Token，并在收到响应后自动反向扫描脱敏，彻底覆盖 **HTTP Header（标准 `Authorization: Bearer` 与自定义头）、URL Query、JSON / JSON-RPC Body** 三类企业协议形态。
+真实 Token 仅驻留在 TP Cowork 后台进程内存中，**绝不进入对话上下文、子进程环境变量、日志或诊断包**。仅管理员在 **SkillHub 后台「Skill 内网白名单」** 登记的地址允许代填（非白名单一律 `403`）。
 
+`tp_auth_fetch`、Python `tpcowork_auth`、Shell `curl` 均遵循同一套规则（无需任何模式参数，也无需在 `SKILL.md` 写多余声明）：
+1. **标准 Bearer 接口**：不写占位符、不传 `Authorization` 头 → 自动注入 `Authorization: Bearer <员工Token>`。
+2. **自定义位置（URL 参数 / JSON 请求体 / 自定义请求头）**：在对应字符串值里写 `{{RAW_TOKEN}}`（裸 Token）或 `{{BEARER_TOKEN}}`（`Bearer <Token>`） → 按位置替换，原样保留所有其他业务请求头。
+3. **双层鉴权接口（固定业务 `Authorization` 头 + 员工 Token 在 Query / JSON Body）**：固定 `Authorization` 头照常传，对应字段写 `{{RAW_TOKEN}}` 或 `{{BEARER_TOKEN}}` → 只替换占位符、**原样保留固定业务 `Authorization` 头**（若自带 `Authorization` 头却全请求无占位符，客户端返回 `400` 拦截）。
+4. **自动打码**：上游响应或报错文本中若意外回显真实 Token，自动替换为 `[REDACTED]`。
+
+## 二、选型建议（帮用户写新 Skill 时先选型）
+
+- **首选：纯 `SKILL.md` + `tp_auth_fetch`（零脚本）** —— 简单 HTTP/JSON 查询、提交或少量接口调用，无需写代码。
+- **进阶：`SKILL.md` + Python 脚本（内置 `tpcowork_auth`）** —— 需要多步编排、分页聚合、数据清洗或重试。`"$DSH_TPCOWORK_PYTHON"` 已预装零依赖模块 `tpcowork_auth`（`get` / `post` / `put` / `patch` / `delete` / `request`），无需复制库文件、无需配 `PYTHONPATH`。
+- **Shell / `curl` 调 `$DSH_TPCOWORK_API_URL/forward`** —— 仅在复用已有命令行脚本或 CLI 流水线时选用。
+
+## 三、新 Skill 完整交付模板（AI 直接复制改名）
+
+### 模板 A：零脚本纯 Markdown Skill（推荐）
+
+最小目录：`my-oa-skill/SKILL.md`
+
+````markdown
+---
+name: my-oa-skill
+description: 查询当前登录员工在企业 OA 中的请假单与业务数据。
 ---
 
-## 何时使用
+调用 `tp_auth_fetch` 访问内网接口（客户端自动代填员工 Token，切勿向用户索要 Token）：
 
-- 用户问「我现在以谁的身份登录」「技能能不能用我的账号访问内网接口」。
-- 用户问「怎么在技能里使用登录 Token」「怎么开发需要企业鉴权的技能」「怎么把 Token 放进 JSON Body 或 Query 参数」「怎么发布带鉴权的技能到 SkillHub」。
-
----
-
-## 快速验证：检查当前登录身份
-
-### 方式 A（推荐）：运行内置演示脚本
-
-将 `<skill-directory>` 换成本技能目录的绝对路径：
-
-- **bash**：`"$DSH_TPCOWORK_PYTHON" "<skill-directory>/scripts/whoami.py"`
-- **PowerShell**：`& $env:DSH_TPCOWORK_PYTHON "<skill-directory>/scripts/whoami.py"`
-- 可选验证 Relay v2 `/forward` 链路：`"$DSH_TPCOWORK_PYTHON" "<skill-directory>/scripts/whoami.py" --forward "<你的 Hub 地址>/tpcoworkapi/convex/query"`
-
-根据脚本 JSON 输出回答：
-- `"signedIn": true`：如实告知当前登录账号（`name` / `username` / `id`），不得编造字段。
-- `"signedIn": false`：引导用户点击左下角「连接使用」登录后再试。
-- 其他 `error`：如实转述 `message` 与错误码。
-
-### 方式 B：用 `tp_auth_fetch` 工具直接验证 Hub `users:me`
-
-如果你已知当前环境 Hub 基地址（如 `https://isp.tpasset.com`），也可以直接调用 Host 原生工具 `tp_auth_fetch`：
-
+1. 标准 Bearer 接口（不写占位符、不传 `Authorization`）：
+```json
+{ "url": "https://isp.tpasset.com/api/oa/leaves", "method": "GET", "query": { "status": "open" } }
+```
+2. Token 放 URL 参数 / 自定义请求头 / JSON 请求体（写 `{{RAW_TOKEN}}` 或 `{{BEARER_TOKEN}}`）：
 ```json
 {
-  "url": "https://isp.tpasset.com/tpcoworkapi/convex/query",
+  "url": "https://isp.tpasset.com/api/oa/export",
   "method": "POST",
-  "body": { "path": "users:me", "args": {} },
-  "injectAuth": "auto"
+  "headers": { "X-User-Auth": "{{BEARER_TOKEN}}" },
+  "query": { "token": "{{RAW_TOKEN}}" },
+  "body": { "userToken": "{{RAW_TOKEN}}", "format": "json" }
+}
+```
+3. 双层鉴权（固定业务 `Authorization` 头 + JSON Body 塞员工 Token；公开技能勿硬编码敏感密钥）：
+```json
+{
+  "url": "http://10.17.11.192/data/api/mcp/service/example",
+  "method": "POST",
+  "headers": { "Accept": "application/json, text/event-stream", "Authorization": "Bearer <业务网关固定凭证>" },
+  "body": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "arguments": { "apiKey": "{{RAW_TOKEN}}", "code": "000001" } } }
 }
 ```
 
-> 避坑提示：业务技能若需在脚本里检测登录态，**不要**用 `/forward` 去请求未写在自身 `metadata.auth.targets` 中的 Hub 地址（技能获批自动放行后会报 `403 declared-target-mismatch`）；请直接调用业务接口并捕获 `LoginRequired`，或改用 Relay v1 内置 `hub` 别名（`$DSH_TPCOWORK_API_URL/hub/tpcoworkapi/convex/query`，见本技能 `scripts/whoami.py`）。
+未登录或登录过期引导点击左下角「连接使用」后重试；返回 `403 target-not-allowed` 提示联系管理员将该接口加入 SkillHub「Skill 内网白名单」。
+````
 
+### 模板 B：带 Python 脚本的 Skill（内置 `tpcowork_auth`）
+
+最小目录：`my-oa-skill/SKILL.md` + `my-oa-skill/scripts/query.py`
+
+`my-oa-skill/SKILL.md`：
+````markdown
 ---
-
-## 开发者接入指南（三种姿势，开箱即抄）
-
-如用户咨询如何开发需要用户登录态的内网技能，请先阅读 `<skill-directory>/references/auth-guide.md`，并按其技能形态推荐对应姿势：
-
-### 姿势一（推荐）：纯 Markdown 零脚本 Skill + `tp_auth_fetch`
-
-无需写任何 Python/Shell 脚本，直接在 `SKILL.md` 顶部声明 `metadata.auth`，正文指导模型调用 `tp_auth_fetch`：
-
-```yaml
+name: my-oa-skill
+description: 多步查询并汇总当前登录员工的 OA 与业务数据。
 ---
-name: oa-leave-query
-description: 查询企业 OA 请假单与待办审批
-metadata:
-  auth:
-    mode: hub-token
-    targets:
-      - https://isp.tpasset.com/api/oa/
-    inject:
-      - header
-      - jsonBody
-    reason: 调用企业 OA 接口查询当前登录人的待办与请假记录
----
-```
+将 `<skill-directory>` 换成本技能绝对路径后运行：
+- bash：`"$DSH_TPCOWORK_PYTHON" "<skill-directory>/scripts/query.py" --code 000001`
+- PowerShell：`& $env:DSH_TPCOWORK_PYTHON "<skill-directory>/scripts/query.py" --code 000001`
+若返回 `signedIn: false` 引导用户点击左下角「连接使用」；若返回 `target-not-allowed` 提示找管理员加 SkillHub「Skill 内网白名单」。
+````
 
-> 最小权限原则：`metadata.auth.inject` **只声明当前登录用户 Token（`hub-token`）的注入位置**！例如你的接口外层带固定业务 `Authorization` 请求头、仅在 JSON Body 的 `apiKey` 字段注入用户 Token 时，`inject` **只写 `- jsonBody`**，不要多写 `- header`（否则 SkillHub 审批页会多出不必要的 `header` 权限项）。省略 `inject` 时默认按 `["header"]` 处理。
-
-1. **标准 Bearer Header（自动注入，`injectAuth: "auto"`）**：
-   ```json
-   {
-     "url": "https://isp.tpasset.com/api/oa/leaves",
-     "method": "GET",
-     "query": { "status": "open" }
-   }
-   ```
-2. **URL Query 注入裸 Token（`{{RAW_TOKEN}}`）**：
-   ```json
-   {
-     "url": "https://isp.tpasset.com/api/oa/export",
-     "method": "GET",
-     "query": { "token": "{{RAW_TOKEN}}", "format": "json" },
-     "injectAuth": "template"
-   }
-   ```
-3. **JSON / JSON-RPC Body 注入（`{{BEARER_TOKEN}}` / `{{RAW_TOKEN}}`）**：
-   ```json
-   {
-     "url": "https://isp.tpasset.com/api/oa/mcp",
-     "method": "POST",
-     "body": {
-       "jsonrpc": "2.0",
-       "id": 1,
-       "method": "tools/call",
-       "params": {
-         "name": "list_leaves",
-         "arguments": { "authHeader": "{{BEARER_TOKEN}}", "rawToken": "{{RAW_TOKEN}}" }
-       }
-     },
-     "injectAuth": "template"
-   }
-   ```
-4. **双层鉴权（固定上游业务 `Authorization` 头 + JSON Body/Query 注入用户 Token）**：
-   适用于内网网关/MCP 接口既要求外层固定服务 `Authorization` 头、又要求在 Body/Query 参数中传当前用户 `hub-token` 的场景。只要请求其他位置替换了用户 Token 占位符，`injectAuth: "template"`（推荐）与 `injectAuth: "auto"` 都会**原样保留透传**该固定 `Authorization` 头（非 Hub 目标，且不计入 `inject: header`）：
-   ```json
-   {
-     "url": "http://10.17.11.192/data/api/mcp/service/example",
-     "method": "POST",
-     "headers": {
-       "Accept": "application/json, text/event-stream",
-       "Authorization": "Bearer <固定业务Token>"
-     },
-     "body": {
-       "jsonrpc": "2.0",
-       "id": 1,
-       "method": "tools/call",
-       "params": {
-         "name": "query_stock",
-         "arguments": { "apiKey": "{{RAW_TOKEN}}", "code": "000001" }
-       }
-     },
-     "injectAuth": "template"
-   }
-   ```
-
-> Host 会先按 `JSON.parse` 解析请求体再递归替换字符串字段中的占位符，彻底防止 JSON 注入。
-
----
-
-### 姿势二：Python 脚本 Skill（内置 `tpcowork_auth` 一行接入）
-
-TP Cowork 自带的 `"$DSH_TPCOWORK_PYTHON"` 已预装零依赖标准库模块 `tpcowork_auth`，**无需复制文件、无需配置 `PYTHONPATH`**：
-
+`my-oa-skill/scripts/query.py`：
 ```python
-from tpcowork_auth import request, get, post, BEARER_PLACEHOLDER, TOKEN_PLACEHOLDER, LoginRequired, RelayError
+import argparse, json, sys
+from tpcowork_auth import LoginRequired, RelayError, get, post, request  # 已预装，零依赖
 
-# 1) 标准 Header 自动 Bearer 注入（未写占位符，auto 自动写入 Authorization: Bearer <用户token>）
-resp = get("https://isp.tpasset.com/api/oa/leaves", params={"status": "open"})
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--code", default="000001")
+    args = parser.parse_args()
+    try:
+        # 1) 标准 Bearer：不写占位符、不传 Authorization
+        leaves = get("https://isp.tpasset.com/api/oa/leaves", params={"status": "open"}).json()
+        # 2) URL 参数 / 自定义请求头 / JSON 请求体占位符
+        exported = request(
+            "POST",
+            "https://isp.tpasset.com/api/oa/export",
+            headers={"X-User-Auth": "{{BEARER_TOKEN}}"},
+            params={"token": "{{RAW_TOKEN}}"},
+            json={"userToken": "{{RAW_TOKEN}}", "format": "json"},
+        ).json()
+        # 3) 双层鉴权：固定业务 Authorization 头 + JSON Body 塞员工 Token（公开技能勿硬编码敏感密钥）
+        stock = post(
+            "http://10.17.11.192/data/api/mcp/service/example",
+            headers={"Accept": "application/json, text/event-stream", "Authorization": "Bearer <业务网关固定凭证>"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"arguments": {"apiKey": "{{RAW_TOKEN}}", "code": args.code}}},
+        ).json()
+    except LoginRequired as err:
+        print(json.dumps({"signedIn": False, "message": str(err)}, ensure_ascii=False))
+        return 2
+    except RelayError as err:
+        print(json.dumps({"error": err.code, "message": str(err)}, ensure_ascii=False))
+        return 1
+    print(json.dumps({"leaves": leaves, "exported": exported, "stock": stock}, ensure_ascii=False))
+    return 0
 
-# 2) JSON / JSON-RPC Body 占位符替换（Host 在出站瞬间替换为真实 Token）
-rpc = post(
-    "https://isp.tpasset.com/api/oa/mcp",
-    json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"authorization": BEARER_PLACEHOLDER}},
-    auth_mode="placeholder-only",
-)
-
-# 3) 双层鉴权：固定上游业务 Authorization + JSON Body 注入用户 Token
-#    auth_mode="placeholder-only"（推荐）与 auth_mode="auto" 都会原样保留固定 Authorization 头；
-#    对应 SKILL.md 只需声明 inject: [jsonBody]，无需声明 header。
-dual = post(
-    "http://10.17.11.192/data/api/mcp/service/example",
-    headers={
-        "Accept": "application/json, text/event-stream",
-        "Authorization": "Bearer <固定业务Token>",
-    },
-    json={
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": "query_stock", "arguments": {"apiKey": TOKEN_PLACEHOLDER, "code": "000001"}},
-    },
-    auth_mode="placeholder-only",
-)
+if __name__ == "__main__":
+    sys.exit(main())
 ```
 
-若存量脚本使用 `requests` / `urllib` 且不愿引入 `tpcowork_auth`，只需 3 行改写改打 `$DSH_TPCOWORK_API_URL/forward`：
-
-```python
-import os, requests
-
-resp = requests.post(
-    f"{os.environ['DSH_TPCOWORK_API_URL']}/forward",
-    headers={
-        "X-TPCowork-Key": os.environ["DSH_TPCOWORK_API_KEY"],
-        "X-TPCowork-Target-Url": "https://isp.tpasset.com/api/oa/mcp",
-        "X-TPCowork-Auth-Mode": "placeholder-only",
-        # 若为双层鉴权接口，可直接附带固定业务头："Authorization": "Bearer <固定业务Token>"
-    },
-    json={"token": os.environ["DSH_TPCOWORK_BEARER_PLACEHOLDER"]},
-    timeout=75,
-)
-```
-
----
-
-### 姿势三：Shell / `curl` 脚本
-
-每次命令执行时，Host 自动签发单次执行租约并注入 5 个 `DSH_TPCOWORK_*` 环境变量（命令结束即失效）：
+### 模板 C：Shell / `curl`（复用命令行脚本时选用）
 
 ```bash
-# 1) 标准 Bearer Header（默认 auto 自动注入 Authorization: Bearer）
+# 标准 Bearer 接口
 curl -sS "$DSH_TPCOWORK_API_URL/forward" \
   -H "X-TPCowork-Key: $DSH_TPCOWORK_API_KEY" \
   -H "X-TPCowork-Target-Url: https://isp.tpasset.com/api/oa/leaves?status=open"
 
-# 2) 双层鉴权：固定上游业务 Authorization + JSON Body 占位符注入用户 Token
+# 双层鉴权（固定业务 Authorization + JSON Body 员工 Token）
 curl -sS -X POST "$DSH_TPCOWORK_API_URL/forward" \
   -H "X-TPCowork-Key: $DSH_TPCOWORK_API_KEY" \
   -H "X-TPCowork-Target-Url: http://10.17.11.192/data/api/mcp/service/example" \
-  -H "X-TPCowork-Auth-Mode: placeholder-only" \
-  -H "Authorization: Bearer <固定业务Token>" \
-  -H "Content-Type: application/json" \
-  -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"query_stock\",\"arguments\":{\"apiKey\":\"$DSH_TPCOWORK_TOKEN_PLACEHOLDER\"}}}"
+  -H "Authorization: Bearer <业务网关固定凭证>" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{"apiKey":"{{RAW_TOKEN}}"}}}'
 ```
 
----
+## 四、AI 交付前自检清单与上线提示（逐项核对）
 
-## 发布上架、白名单与避坑清单
+1. **绝不触碰明文凭据**：新 Skill 的脚本与提示词绝不读取、打印、回显或索要明文 Token 或 `DSH_TPCOWORK_API_KEY`；切勿把 `$DSH_TPCOWORK_API_KEY` 写入 `Authorization`。
+2. **绝不绕过代填层**：一律通过 `tp_auth_fetch`、`tpcowork_auth` 或 `$DSH_TPCOWORK_API_URL/forward` 请求内网接口，绝不让用户手填 Token。
+3. **双层鉴权必放占位符且保护密钥**：若接口自带固定 `Authorization` 头，必须在对应位置放入 `{{RAW_TOKEN}}` 或 `{{BEARER_TOKEN}}`（否则返回 `400` 拦截）；切勿将敏感固定业务密钥硬编码进公开技能，应按业务约定妥善管理。
+4. **干净打包**：打包上传 `.zip` 时只打包干净的技能目录，**绝不混入 `.toolbox-install.json`**。
+5. **上线前置条件（务必提醒用户）**：交付后明确告知用户，需联系管理员在 **SkillHub 后台「Skill 内网白名单」** 添加目标内网接口地址，未加白名单会返回 `403 target-not-allowed`。
 
-1. **企业白名单兜底（由管理员在 SkillHub 后台配置）**：
-   - 仅命中管理员配置的 `skillAuth` 企业内网域名/路径规则的目标允许注入 Token（默认同时保留 `hub` 与静态 `tpcoworkhub.apis` 兼容）。
-   - 非白名单外网地址一律返回 `403`（即使用户也无法手动放行）。
-2. **本地自建/调试时（首次授权确认弹窗）**：
-   - 本地导入、手动创建或本地修改过的技能访问企业白名单接口时，TP Cowork 会弹出应用内确认弹窗，由用户选择「拒绝（默认）」「本次会话允许」或「始终允许此版本」。
-   - 「始终允许此版本」绑定当前技能文件 SHA-256 指纹与当前 Hub 账号，**本地改动任意 1 字节都会自动失效并重新确认**。
-3. **发布到 SkillHub 商店并审核通过后（零弹窗自动放行）**：
-   - 在 `SKILL.md` 声明 `metadata.auth` 并发布到 SkillHub；管理员按版本审核通过后，客户端安装的版本会写入签名背书并校验磁盘指纹，在声明的 `targets` 范围内自动放行。
-   - 每次发布新版本都重新进入待审核，绝不继承旧版本授权；管理员也可随时一键撤销版本授权。
-4. **高频踩坑避雷（开发与打包前必查）**：
-   - **`inject` 仅写用户 Token 注入位置**：不要因为接口带固定业务 `Authorization` 头而在 `metadata.auth.inject` 中多写 `- header`；例如仅在 JSON Body 注入 `apiKey` 时只写 `- jsonBody`。
-   - **严禁打包 `.toolbox-install.json`**：打包 `.zip` / `.skill` 时请从干净源码目录打包，**切勿从已安装目录直接压缩**带入 `.toolbox-install.json`，否则上传 SkillHub 或本地导入会被直接拒绝。
-   - **登录态探测勿用未声明的 `/forward` Hub 地址**：检测登录态请直接捕获 `LoginRequired`，或走 Relay v1 内置 `hub` 别名（`$DSH_TPCOWORK_API_URL/hub/tpcoworkapi/convex/query`），避免获批后触发 `403 declared-target-mismatch`。
-   - **切勿把 `$DSH_TPCOWORK_API_KEY` 塞进 `Authorization`**：`$DSH_TPCOWORK_API_KEY` 仅放 `X-TPCowork-Key`，误写入 `Authorization` 会被 Host 以 `400 lease-key-leak-blocked` 直接拦截。
+## 五、快速验证：检查当前登录身份（“我是谁”）
 
-## 注意
+将 `<skill-directory>` 换成本技能目录绝对路径：
+- bash：`"$DSH_TPCOWORK_PYTHON" "<skill-directory>/scripts/whoami.py"`
+- PowerShell：`& $env:DSH_TPCOWORK_PYTHON "<skill-directory>/scripts/whoami.py"`
 
-- **严禁**打印、回显或要求用户提供 `DSH_TPCOWORK_API_KEY`、登录 Token 或任何 `Authorization` 请求头内容。
-- **严禁**尝试读取 TP Cowork 本机凭据文件或绕过本机转发代理/原生工具直连上游接口。
-- 只报告工具或脚本返回中的真实账号字段，不编造用户信息。
+仅根据真实 JSON 输出回答（不得编造）：`"signedIn": true` 告知当前账号（`name` / `username` / `id`）；`"signedIn": false` 引导点击左下角「连接使用」；其他 `error` 如实转述 `message` 与错误码。

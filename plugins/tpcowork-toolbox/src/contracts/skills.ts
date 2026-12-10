@@ -23,8 +23,6 @@ export interface SkillItem {
   managed?: boolean
   /** Store skill ID when installed from TP Cowork Hub, even if the store slug differs from SKILL.md `name`. */
   hubSkillId?: string
-  /** Skill authentication trust/grant status for Hub-managed or locally modified skills. */
-  authStatus?: 'none' | 'approved' | 'pending' | 'revoked' | 'modified'
 }
 export interface SkillScope { sessionId?: string }
 export interface SkillsApi {

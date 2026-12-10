@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  intersectDeclaredTargets,
   matchAllowedTarget,
   normalizeHostPattern,
   parseClientSkillAuthPolicy,
-  parseSkillAuthManifest,
   SkillAuthPolicyStore,
   type SkillAuthTargetRule,
 } from '../src/host/tpcoworkhub/skill-auth-policy.ts'
@@ -16,8 +14,6 @@ const ispRule: SkillAuthTargetRule = {
   hostPattern: 'isp.tpasset.com',
   ports: [443],
   pathPrefixes: ['/api/oa', '/api/hr/'],
-  inject: ['header', 'query', 'jsonBody'],
-  tokenForms: ['bearer', 'raw'],
   enabled: true,
 }
 
@@ -27,8 +23,6 @@ const wildcardRule: SkillAuthTargetRule = {
   schemes: ['https'],
   hostPattern: '*.tpasset.com',
   pathPrefixes: ['/v1'],
-  inject: ['header'],
-  tokenForms: ['bearer'],
   enabled: true,
 }
 
@@ -39,8 +33,6 @@ const privateHttpRule: SkillAuthTargetRule = {
   hostPattern: '10.10.20.30',
   ports: [8080],
   pathPrefixes: ['/'],
-  inject: ['header', 'jsonBody'],
-  tokenForms: ['bearer', 'raw'],
   enabled: true,
 }
 
@@ -98,8 +90,6 @@ describe('skill-auth-policy', () => {
       hostPattern: 'isptest.tpasset.com',
       ports: [54905],
       pathPrefixes: ['/'],
-      inject: ['header'],
-      tokenForms: ['bearer'],
       enabled: true,
     }
     expect(matchAllowedTarget('http://isptest.tpasset.com:54905/api/oa', [testHubRule], {
@@ -124,44 +114,39 @@ describe('skill-auth-policy', () => {
     expect(matchAllowedTarget('https://tpasset.com/v1/tasks', rules)).toMatchObject({ allowed: false, code: 'target-not-allowed' })
   })
 
-  it('enforces least-privilege declaredTargets intersection', () => {
-    const narrow = intersectDeclaredTargets([
-      ['https://isp.tpasset.com/api/'],
-      ['https://isp.tpasset.com/api/oa/'],
-    ])
-    expect(narrow).toEqual(['https://isp.tpasset.com/api/oa/'])
-
-    const disjoint = intersectDeclaredTargets([
-      ['https://isp.tpasset.com/api/oa/'],
-      ['https://isp.tpasset.com/api/hr/'],
-    ])
-    expect(disjoint).toEqual([])
-
-    expect(matchAllowedTarget('https://isp.tpasset.com/api/oa/leaves', [ispRule], {
-      declaredTargets: narrow,
-    })).toMatchObject({ allowed: true })
-
-    expect(matchAllowedTarget('https://isp.tpasset.com/api/hr/salary', [ispRule], {
-      declaredTargets: narrow,
-    })).toMatchObject({ allowed: false, code: 'declared-target-mismatch' })
-  })
-
-  it('parses client-config skillAuth, merges static apis + hub, and clears immediately', () => {
-    const parsed = parseClientSkillAuthPolicy({
+  it('parses both legacy SkillHub payloads (with inject/tokenForms/revokedVersionIds) and slim payloads, merges static apis + hub, and clears immediately', () => {
+    // Legacy SkillHub payload carrying removed fields
+    const legacy = parseClientSkillAuthPolicy({
       version: 1,
-      revision: 'rev-1',
+      revision: 'rev-legacy-1',
       targets: [
-        ispRule,
-        { ...ispRule, id: 'invalid-wildcard', hostPattern: '*.com' },
+        { ...ispRule, inject: ['header'], tokenForms: ['bearer'] },
+        { ...ispRule, id: 'invalid-wildcard', hostPattern: '*.com', inject: ['header'], tokenForms: ['bearer'] },
       ],
       revokedVersionIds: ['ver-revoked-1'],
     })
-    expect(parsed?.targets.map(t => t.id)).toEqual(['isp-main'])
-    expect(parsed?.revokedVersionIds).toEqual(['ver-revoked-1'])
+    expect(legacy?.targets.map(t => t.id)).toEqual(['isp-main'])
+
+    // Slim SkillHub payload omitting version/revision/id/label/schemes/pathPrefixes/enabled/inject/tokenForms
+    const slim = parseClientSkillAuthPolicy({
+      targets: [
+        { hostPattern: 'oa.tpasset.com' },
+        { hostPattern: '10.17.11.192', ports: [80], pathPrefixes: ['/data/api/'] },
+        { hostPattern: 'disabled.tpasset.com', enabled: false },
+      ],
+    })
+    expect(slim).toMatchObject({ version: 1, revision: '' })
+    expect(slim?.targets).toHaveLength(3)
+    expect(matchAllowedTarget('https://oa.tpasset.com/anything', slim!.targets)).toMatchObject({ allowed: true })
+    // Public HTTP is still blocked even when a slim rule omits `schemes`
+    expect(matchAllowedTarget('http://oa.tpasset.com/anything', slim!.targets)).toMatchObject({ allowed: false, code: 'http-not-allowed' })
+    // Private RFC1918 HTTP works cleanly when `schemes` is omitted
+    expect(matchAllowedTarget('http://10.17.11.192/data/api/mcp', slim!.targets)).toMatchObject({ allowed: true })
+    // Disabled rule stays blocked
+    expect(matchAllowedTarget('https://disabled.tpasset.com/a', slim!.targets)).toMatchObject({ allowed: false, code: 'target-not-allowed' })
 
     const store = new SkillAuthPolicyStore()
-    store.update(parsed, 'session-a')
-    expect(store.isRevoked('ver-revoked-1')).toBe(true)
+    store.update(legacy, 'session-a')
     const rules = store.effectiveRules({
       activeHubEndpoint: 'http://127.0.0.1:8080',
       staticApis: new Map([['crm', 'http://127.0.0.1:9000/crm'], ['hub', 'http://127.0.0.1:8080']]),
@@ -170,47 +155,5 @@ describe('skill-auth-policy', () => {
 
     store.clear()
     expect(store.current()).toBeUndefined()
-    expect(store.isRevoked('ver-revoked-1')).toBe(false)
-  })
-
-  it('parses SKILL.md metadata.auth strictly', () => {
-    expect(parseSkillAuthManifest({
-      auth: {
-        mode: 'hub-token',
-        targets: ['https://isp.tpasset.com/api/oa/'],
-        inject: ['header', 'jsonBody'],
-        reason: '查询请假记录',
-      },
-    })).toEqual({
-      mode: 'hub-token',
-      targets: ['https://isp.tpasset.com/api/oa'],
-      inject: ['header', 'jsonBody'],
-      reason: '查询请假记录',
-    })
-    expect(parseSkillAuthManifest({
-      auth: {
-        mode: 'hub-token',
-        targets: ['https://isp.tpasset.com/api/oa/'],
-        inject: ['jsonBody'],
-      },
-    })).toEqual({
-      mode: 'hub-token',
-      targets: ['https://isp.tpasset.com/api/oa'],
-      inject: ['jsonBody'],
-    })
-    // Omitting `inject` aligns with SkillHub's default `['header']` least-privilege contract.
-    expect(parseSkillAuthManifest({
-      auth: {
-        mode: 'hub-token',
-        targets: ['https://isp.tpasset.com/api/oa/'],
-      },
-    })).toEqual({
-      mode: 'hub-token',
-      targets: ['https://isp.tpasset.com/api/oa'],
-      inject: ['header'],
-    })
-    expect(parseSkillAuthManifest({ auth: { mode: 'custom', targets: ['https://isp.tpasset.com/'] } })).toBeUndefined()
-    expect(parseSkillAuthManifest({ auth: { mode: 'hub-token', targets: [] } })).toBeUndefined()
-    expect(parseSkillAuthManifest({ auth: { mode: 'hub-token', targets: ['https://user:pw@isp.tpasset.com/api'] } })).toBeUndefined()
   })
 })

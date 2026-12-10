@@ -1,8 +1,8 @@
-"""Demo: ask the TP Cowork Hub who the signed-in user is, through the relay.
+"""Demo: ask the TP Cowork Hub who the signed-in user is, through the Host relay.
 
 Default mode uses the built-in `hub` alias (`/hub/tpcoworkapi/convex/query`), compatible with all
-deployments. Pass `--forward <url>` to verify the Relay v2 `/forward` path against an allowlisted
-URL (for example `https://isp.tpasset.com/tpcoworkapi/convex/query`).
+deployments. Pass `--forward <url>` to verify `/forward` against an allowlisted URL (for example
+`https://isp.tpasset.com/tpcoworkapi/convex/query`).
 
 Run:
     "$DSH_TPCOWORK_PYTHON" scripts/whoami.py
@@ -19,7 +19,7 @@ from tpcowork_api import LoginRequired, RelayError, call, forward  # noqa: E402
 
 def main():
     parser = argparse.ArgumentParser(description="Check the signed-in TP Cowork user through the Host relay.")
-    parser.add_argument("--forward", dest="forward_url", help="Verify Relay v2 /forward against a full allowlisted URL.")
+    parser.add_argument("--forward", dest="forward_url", help="Verify /forward against a full allowlisted URL.")
     args = parser.parse_args()
     try:
         if args.forward_url:

@@ -1,9 +1,9 @@
 """Call internal APIs as the user who is signed in to TP Cowork.
 
 Supports both:
-1. Relay v2 universal allowlisted forwarding (`forward()` with `$DSH_TPCOWORK_BEARER_PLACEHOLDER` /
-   `$DSH_TPCOWORK_TOKEN_PLACEHOLDER`, also available built-in via `from tpcowork_auth import ...`).
-2. Legacy alias routing (`call("hub", "/tpcoworkapi/convex/query", ...)` and static `tpcoworkhub.apis`).
+1. Universal allowlisted forwarding (`forward()` with `{{RAW_TOKEN}}` / `{{BEARER_TOKEN}}`;
+   new skills should import the pre-installed `tpcowork_auth` module directly).
+2. Built-in alias routing (`call("hub", "/tpcoworkapi/convex/query", ...)` and static `tpcoworkhub.apis`).
 
 Your script never sees the user's real login token. Only the Python standard library is used.
 """
@@ -13,8 +13,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-TOKEN_PLACEHOLDER = os.environ.get("DSH_TPCOWORK_TOKEN_PLACEHOLDER", "")
-BEARER_PLACEHOLDER = os.environ.get("DSH_TPCOWORK_BEARER_PLACEHOLDER", "")
+TOKEN_PLACEHOLDER = "{{RAW_TOKEN}}"
+BEARER_PLACEHOLDER = "{{BEARER_TOKEN}}"
 
 
 class LoginRequired(Exception):
@@ -22,7 +22,7 @@ class LoginRequired(Exception):
 
 
 class RelayError(Exception):
-    """The relay refused the request: unknown API, allowlist denial, consent denied, wrong key, or unreachable API."""
+    """The relay refused the request: not in allowlist, bad request, wrong key, or unreachable API."""
 
     def __init__(self, code, message):
         super().__init__(message)
@@ -37,13 +37,8 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirectHandler)
 
 
-def call(api, path, method="GET", params=None, json=None, headers=None, timeout=75):
-    """Call `path` on the API registered as `api` (for example "hub" or "crm"), as the signed-in user.
-
-    Returns (status, data): data is parsed JSON when the API answers with JSON, otherwise text.
-    The API's own error statuses (403, 404, 500...) are returned, not raised.
-    Raises LoginRequired when the user must sign in, RelayError when the relay itself refused.
-    """
+def call(api, path, method="GET", params=None, json=None, headers=None, timeout=30):
+    """Call `path` on the API registered as `api` (for example "hub" or "crm"), as the signed-in user."""
     base = os.environ.get("DSH_TPCOWORK_API_URL")
     key = os.environ.get("DSH_TPCOWORK_API_KEY")
     if not base or not key:
@@ -60,16 +55,15 @@ def call(api, path, method="GET", params=None, json=None, headers=None, timeout=
     return _send(request, timeout)
 
 
-def forward(method, target_url, params=None, json=None, data=None, headers=None, auth_mode="auto", timeout=75):
-    """Forward an HTTP request to an enterprise-allowlisted `target_url` via Relay v2 (`/forward`).
+def forward(method, target_url, params=None, json=None, data=None, headers=None, timeout=30, **_compat):
+    """Forward an HTTP request to an allowlisted `target_url` via `/forward`.
 
-    Placeholders (`BEARER_PLACEHOLDER` / `TOKEN_PLACEHOLDER`) may appear in `headers`, `params`,
-    or JSON `json` fields. When another field substitutes a placeholder on a non-Hub target, both
-    `auth_mode="placeholder-only"` (recommended) and `auth_mode="auto"` preserve a fixed upstream
-    `Authorization` header; when no placeholder is present, `auth_mode="auto"` injects
-    `Authorization: Bearer <user-token>` and `auth_mode="placeholder-only"` fails with 400.
-    Returns `(status, parsed_data)`.
+    Put `{{RAW_TOKEN}}` or `{{BEARER_TOKEN}}` in `headers`, `params`, or `json` string fields to
+    substitute the user's token while preserving all other business headers (including a fixed
+    upstream `Authorization` header on non-Hub targets). Omit placeholders and `Authorization` to
+    auto-inject `Authorization: Bearer <token>`.
     """
+    _ = _compat
     base = os.environ.get("DSH_TPCOWORK_API_URL")
     key = os.environ.get("DSH_TPCOWORK_API_KEY")
     if not base or not key:
@@ -87,7 +81,6 @@ def forward(method, target_url, params=None, json=None, data=None, headers=None,
         **(headers or {}),
         "X-TPCowork-Key": key,
         "X-TPCowork-Target-Url": target_url,
-        "X-TPCowork-Auth-Mode": auth_mode,
     }
     if json is not None:
         body = _json.dumps(json, ensure_ascii=False).encode("utf-8")

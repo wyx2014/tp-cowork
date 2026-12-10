@@ -2,21 +2,26 @@
  * Generic Host native tool `tp_auth_fetch` for zero-script Markdown skills calling allowlisted
  * internal enterprise APIs with the signed-in TP Cowork user's token.
  *
- * Uses fixed template placeholders (`{{RAW_TOKEN}}` and `{{BEARER_TOKEN}}`) and delegates
- * authentication, allowlist enforcement, active-skill trust/consent, placeholder substitution,
- * `redirect: 'manual'`, and response token redaction to the shared Host `SkillAuthGatekeeper`.
+ * Uses unified placeholders (`{{RAW_TOKEN}}` and `{{BEARER_TOKEN}}`) and delegates allowlist
+ * enforcement, placeholder substitution, `redirect: 'manual'`, and response token redaction to
+ * the shared Host Skill Auth executor.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { truncateText } from '../../../../tpcowork-diagnostics/src/mask-secrets.ts'
 import type {} from '../../host.ts'
-import { AuthInjectionError, MAX_AUTH_REQUEST_BYTES } from '../tpcoworkhub/auth-injector.ts'
+import {
+  AuthInjectionError,
+  BEARER_TOKEN_PLACEHOLDER,
+  MAX_AUTH_REQUEST_BYTES,
+  RAW_TOKEN_PLACEHOLDER,
+} from '../tpcoworkhub/auth-injector.ts'
 import { RelayAuthError, RelayForwardError } from '../tpcoworkhub/relay.ts'
 
 export const TP_AUTH_FETCH_TOOL_NAME = 'tp_auth_fetch'
-export const TP_AUTH_FETCH_RAW_PLACEHOLDER = '{{RAW_TOKEN}}'
-export const TP_AUTH_FETCH_BEARER_PLACEHOLDER = '{{BEARER_TOKEN}}'
+export const TP_AUTH_FETCH_RAW_PLACEHOLDER = RAW_TOKEN_PLACEHOLDER
+export const TP_AUTH_FETCH_BEARER_PLACEHOLDER = BEARER_TOKEN_PLACEHOLDER
 
 const DEFAULT_TIMEOUT_MS = 30_000
 const MIN_TIMEOUT_MS = 1_000
@@ -30,7 +35,6 @@ export interface AuthFetchArgs {
   headers?: Record<string, JsonValue> | undefined
   query?: Record<string, JsonValue> | undefined
   body?: JsonValue | undefined
-  injectAuth?: 'auto' | 'header' | 'template' | undefined
   timeoutMs?: number | undefined
 }
 
@@ -77,7 +81,7 @@ function isJsonMediaType(contentType: string): boolean {
   return mediaType === 'application/json' || /^application\/[a-z0-9.+-]+\+json$/u.test(mediaType)
 }
 
-function formatGatekeeperError(error: unknown): Error {
+function formatAuthError(error: unknown): Error {
   if (error instanceof RelayAuthError) {
     if (error.code === 'login-expired') return new Error('TP Cowork 登录已过期，请点击左下角「连接使用」重新登录。')
     if (error.code === 'not-configured') return new Error('尚未配置 TP Cowork Hub 服务地址。')
@@ -107,7 +111,6 @@ export async function runAuthFetch(
   const headers = normalizeStringMap(args.headers, 'headers')
   const query = normalizeStringMap(args.query, 'query')
   const targetUrl = mergeQueryParams(args.url, query)
-  const injectAuth = args.injectAuth ?? 'auto'
   const requestedTimeout = typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)
     ? Math.trunc(args.timeoutMs)
     : DEFAULT_TIMEOUT_MS
@@ -137,15 +140,10 @@ export async function runAuthFetch(
       headers,
       ...(bodyBytes !== undefined ? { body: bodyBytes } : {}),
       ...(contentType !== undefined ? { contentType } : {}),
-      placeholders: {
-        raw: TP_AUTH_FETCH_RAW_PLACEHOLDER,
-        bearer: TP_AUTH_FETCH_BEARER_PLACEHOLDER,
-      },
-      mode: injectAuth,
       timeoutMs,
       maxResponseBytes: MAX_TOOL_RESPONSE_BYTES,
       signal: exec.signal,
-      ...(exec.agent ? { agent: exec.agent, sessionId: String(exec.agent.id) } : {}),
+      ...(exec.agent ? { sessionId: String(exec.agent.id) } : {}),
       source: 'tp_auth_fetch',
     })
 
@@ -169,7 +167,7 @@ export async function runAuthFetch(
       ...(truncated ? { truncated: true } : {}),
     }
   } catch (error) {
-    throw formatGatekeeperError(error)
+    throw formatAuthError(error)
   }
 }
 
@@ -178,15 +176,14 @@ export function applyAuthFetchTool(ctx: Context): void {
   if (ctx.tools.get(TP_AUTH_FETCH_TOOL_NAME)) return
   ctx.tools.register(defineTool({
     name: TP_AUTH_FETCH_TOOL_NAME,
-    description: 'Call an enterprise-allowlisted internal HTTP(S) API on behalf of the signed-in TP Cowork user without exposing plaintext tokens. Defaults to Authorization: Bearer injection (injectAuth="auto"), or substitutes {{BEARER_TOKEN}} / {{RAW_TOKEN}} placeholders in headers, query parameters, or JSON body fields. For dual-auth APIs (fixed upstream Authorization header + user token placeholder in JSON body/query/custom header), both injectAuth="template" and injectAuth="auto" preserve the fixed Authorization header on non-Hub targets.',
+    description: 'Call an allowlisted internal HTTP(S) API as the signed-in TP Cowork user without exposing plaintext tokens. Put {{RAW_TOKEN}} or {{BEARER_TOKEN}} in any header, query parameter, or JSON body string field to substitute the user token while preserving all other business headers (including a fixed upstream Authorization header on non-Hub targets). Omit placeholders and Authorization to auto-inject Authorization: Bearer <token>.',
     parameters: {
       url: { type: 'string', required: true, description: 'Full target HTTP(S) URL matching the enterprise Skill Auth allowlist.' },
       method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], description: 'HTTP method (default GET).' },
-      headers: { type: 'object', additionalProperties: true, description: 'Optional request headers; values may include {{BEARER_TOKEN}} or {{RAW_TOKEN}}. Non-placeholder Authorization headers are preserved on non-Hub targets when another location substitutes a user token placeholder under injectAuth="template" or "auto".' },
-      query: { type: 'object', additionalProperties: true, description: 'Optional URL query parameters; values may include {{BEARER_TOKEN}} or {{RAW_TOKEN}}.' },
-      body: { type: 'json', description: 'Optional request body (JSON object/array or string); JSON string values may include {{BEARER_TOKEN}} or {{RAW_TOKEN}}.' },
-      injectAuth: { type: 'string', enum: ['auto', 'header', 'template'], description: 'Token injection mode: "auto" (substitute placeholders if present and preserve any vetted non-Hub fixed Authorization header; otherwise inject Authorization: Bearer), "header" (always inject Authorization: Bearer header), or "template" (substitute explicit placeholders only; preserves any vetted non-Hub fixed Authorization header when another placeholder is substituted).' },
-      timeoutMs: { type: 'integer', description: 'Upstream HTTP request timeout in milliseconds (default 30000, max 120000); starts after any user consent confirmation.' },
+      headers: { type: 'object', additionalProperties: true, description: 'Optional request headers; values may include {{RAW_TOKEN}} or {{BEARER_TOKEN}}. For dual-auth APIs, pass the fixed upstream Authorization header here and put a placeholder in query or JSON body.' },
+      query: { type: 'object', additionalProperties: true, description: 'Optional URL query parameters; values may include {{RAW_TOKEN}} or {{BEARER_TOKEN}}.' },
+      body: { type: 'json', description: 'Optional request body (JSON object/array or string); JSON string values may include {{RAW_TOKEN}} or {{BEARER_TOKEN}}.' },
+      timeoutMs: { type: 'integer', description: 'Upstream HTTP request timeout in milliseconds (default 30000, max 120000).' },
     },
     output: {
       schema: {

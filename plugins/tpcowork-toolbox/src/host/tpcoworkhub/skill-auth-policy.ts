@@ -1,7 +1,8 @@
 /**
- * Client-side enterprise allowlist and target matching for SkillHub-authenticated skill calls.
- * Enforces strict URL normalization, private-only HTTP rules, wildcard host safety, and least-privilege
- * intersection with each skill's declared `metadata.auth.targets`.
+ * Client-side enterprise domain/path allowlist matching for SkillHub-authenticated skill calls.
+ * Enforces strict URL normalization, private-only HTTP rules, wildcard host safety, and
+ * segment-safe path prefix matching against `client-config.skillAuth`, static `tpcoworkhub.apis`,
+ * and the active Hub origin.
  */
 import { z } from 'zod'
 import { hubApiUrl } from './hub-url.ts'
@@ -19,8 +20,6 @@ export interface SkillAuthTargetRule {
   /** Optional explicit port list; omitted defaults to 443 for https and 80 for http. */
   ports?: number[]
   pathPrefixes: string[]
-  inject: Array<SkillAuthInjectMode>
-  tokenForms: Array<SkillAuthTokenForm>
   enabled: boolean
 }
 
@@ -28,21 +27,12 @@ export interface ClientSkillAuthPolicy {
   version: number
   revision: string
   targets: SkillAuthTargetRule[]
-  revokedVersionIds: string[]
-}
-
-export interface SkillAuthManifest {
-  mode: 'hub-token'
-  targets: string[]
-  inject?: SkillAuthInjectMode[] | undefined
-  reason?: string | undefined
 }
 
 export type TargetDenyCode =
   | 'bad-url'
   | 'http-not-allowed'
   | 'target-not-allowed'
-  | 'declared-target-mismatch'
 
 export type TargetMatchResult =
   | {
@@ -66,8 +56,6 @@ const IPV6_BRACKETED = /^\[[0-9a-f:]+\]$/iu
 const ENCODED_TRAVERSAL = /%(?:2e|2f|5c)/iu
 
 const schemeSchema = z.enum(['https', 'http'])
-const injectModeSchema = z.enum(['header', 'query', 'jsonBody'])
-const tokenFormSchema = z.enum(['bearer', 'raw'])
 
 /** Return the effective TCP port for an HTTP(S) URL. */
 export function effectivePortOf(url: URL): number {
@@ -207,45 +195,45 @@ export function parseSafeHttpUrl(rawUrl: string): { ok: true; url: URL } | { ok:
   return { ok: true, url }
 }
 
+// Intentionally non-strict: silently ignores legacy `inject` / `tokenForms` from older SkillHub versions
+// while tolerating minimal allowlist entries from slimmed-down SkillHub deployments.
 const rawRuleSchema = z.object({
-  id: z.string().trim().min(1).max(120),
-  label: z.string().trim().min(1).max(200),
-  schemes: z.array(schemeSchema).min(1),
+  id: z.string().trim().min(1).max(120).optional(),
+  label: z.string().trim().min(1).max(200).optional(),
+  schemes: z.array(schemeSchema).min(1).optional(),
   hostPattern: z.string().min(1).max(253),
   ports: z.array(z.number().int().min(1).max(65535)).optional(),
-  pathPrefixes: z.array(z.string().min(1).max(1024)).min(1),
-  inject: z.array(injectModeSchema).min(1),
-  tokenForms: z.array(tokenFormSchema).min(1),
-  enabled: z.boolean(),
+  pathPrefixes: z.array(z.string().min(1).max(1024)).min(1).optional(),
+  enabled: z.boolean().optional(),
 })
 
-/** Normalize and validate one target rule; returns undefined when invalid. */
-export function parseSkillAuthTargetRule(raw: unknown): SkillAuthTargetRule | undefined {
+/** Normalize and validate one allowlist target rule; returns undefined when invalid. */
+export function parseSkillAuthTargetRule(raw: unknown, fallbackId?: string): SkillAuthTargetRule | undefined {
   const parsed = rawRuleSchema.safeParse(raw)
   if (!parsed.success) return undefined
   const hostPattern = normalizeHostPattern(parsed.data.hostPattern)
   if (!hostPattern) return undefined
+  const rawPrefixes = parsed.data.pathPrefixes ?? ['/']
   const pathPrefixes: string[] = []
-  for (const prefix of parsed.data.pathPrefixes) {
+  for (const prefix of rawPrefixes) {
     const normalized = normalizePathPrefix(prefix)
     if (!normalized) return undefined
     if (!pathPrefixes.includes(normalized)) pathPrefixes.push(normalized)
   }
   if (!pathPrefixes.length) return undefined
-  const schemes = [...new Set(parsed.data.schemes)]
-  const inject = [...new Set(parsed.data.inject)]
-  const tokenForms = [...new Set(parsed.data.tokenForms)]
+  // When omitted by a minimal Hub payload, allow both schemes at rule level; `isAllowedHttpHost`
+  // still strictly blocks plain HTTP for any public host at match time.
+  const schemes: SkillAuthScheme[] = parsed.data.schemes ? [...new Set(parsed.data.schemes)] : ['https', 'http']
   const ports = parsed.data.ports?.length ? [...new Set(parsed.data.ports)] : undefined
+  const id = parsed.data.id ?? fallbackId ?? hostPattern
   return {
-    id: parsed.data.id,
-    label: parsed.data.label,
+    id,
+    label: parsed.data.label ?? hostPattern,
     schemes,
     hostPattern,
     ...(ports ? { ports } : {}),
     pathPrefixes,
-    inject,
-    tokenForms,
-    enabled: parsed.data.enabled,
+    enabled: parsed.data.enabled ?? true,
   }
 }
 
@@ -253,105 +241,27 @@ export function parseSkillAuthTargetRule(raw: unknown): SkillAuthTargetRule | un
 export function parseClientSkillAuthPolicy(raw: unknown): ClientSkillAuthPolicy | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const obj = raw as Record<string, unknown>
-  const version = typeof obj.version === 'number' && Number.isInteger(obj.version) && obj.version >= 1 ? obj.version : undefined
-  const revision = typeof obj.revision === 'string' && obj.revision.trim().length > 0 ? obj.revision.trim() : undefined
-  if (version === undefined || revision === undefined) return undefined
   if (!Array.isArray(obj.targets)) return undefined
+  const version = obj.version === undefined
+    ? 1
+    : typeof obj.version === 'number' && Number.isInteger(obj.version) && obj.version >= 1
+      ? obj.version
+      : undefined
+  const revision = obj.revision === undefined
+    ? ''
+    : typeof obj.revision === 'string'
+      ? obj.revision.trim()
+      : undefined
+  if (version === undefined || revision === undefined) return undefined
   const targets: SkillAuthTargetRule[] = []
   const seenIds = new Set<string>()
-  for (const item of obj.targets) {
-    const rule = parseSkillAuthTargetRule(item)
+  for (let index = 0; index < obj.targets.length; index++) {
+    const rule = parseSkillAuthTargetRule(obj.targets[index], `target-${String(index + 1)}`)
     if (!rule || seenIds.has(rule.id)) continue
     seenIds.add(rule.id)
     targets.push(rule)
   }
-  const revokedVersionIds = Array.isArray(obj.revokedVersionIds)
-    ? [...new Set(obj.revokedVersionIds.filter((value): value is string => typeof value === 'string' && value.trim().length > 0).map(v => v.trim()))]
-    : []
-  return { version, revision, targets, revokedVersionIds }
-}
-
-/** Parse and validate `metadata.auth` from `SKILL.md` frontmatter or a SkillHub `authManifest` value. */
-export function parseSkillAuthManifest(raw: unknown): SkillAuthManifest | undefined {
-  let candidate: unknown = raw
-  if (typeof candidate === 'string') {
-    const trimmed = candidate.trim()
-    if (!trimmed) return undefined
-    try { candidate = JSON.parse(trimmed) } catch { return undefined }
-  }
-  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return undefined
-  const record = candidate as Record<string, unknown>
-  // Accept either `{ auth: { ... } }` (full frontmatter metadata) or `{ mode: 'hub-token', ... }` directly.
-  const auth = 'mode' in record ? record : (record.auth && typeof record.auth === 'object' && !Array.isArray(record.auth) ? record.auth as Record<string, unknown> : undefined)
-  if (!auth || auth.mode !== 'hub-token') return undefined
-  if (!Array.isArray(auth.targets) || auth.targets.length === 0) return undefined
-  const targets: string[] = []
-  for (const rawTarget of auth.targets) {
-    if (typeof rawTarget !== 'string') return undefined
-    const checked = parseSafeHttpUrl(rawTarget)
-    if (!checked.ok || checked.url.search || checked.url.hash) return undefined
-    const normalizedPath = normalizePathPrefix(checked.url.pathname)
-    if (!normalizedPath) return undefined
-    const normalized = `${checked.url.origin}${normalizedPath === '/' ? '/' : normalizedPath}`
-    if (!targets.includes(normalized)) targets.push(normalized)
-  }
-  let inject: SkillAuthInjectMode[] = ['header']
-  if (auth.inject !== undefined && auth.inject !== null) {
-    if (!Array.isArray(auth.inject) || auth.inject.length === 0) return undefined
-    const parsedInject: SkillAuthInjectMode[] = []
-    for (const mode of auth.inject) {
-      const result = injectModeSchema.safeParse(mode)
-      if (!result.success) return undefined
-      if (!parsedInject.includes(result.data)) parsedInject.push(result.data)
-    }
-    inject = parsedInject
-  }
-  let reason: string | undefined
-  if (auth.reason !== undefined) {
-    if (typeof auth.reason !== 'string') return undefined
-    const trimmed = auth.reason.trim()
-    if (trimmed.length > 500) return undefined
-    if (trimmed) reason = trimmed
-  }
-  return {
-    mode: 'hub-token',
-    targets,
-    inject,
-    ...(reason ? { reason } : {}),
-  }
-}
-
-/** Check whether `url` falls within a single declared target URL prefix. */
-export function urlMatchesDeclaredTarget(url: URL, declaredTarget: string): boolean {
-  const checked = parseSafeHttpUrl(declaredTarget)
-  if (!checked.ok) return false
-  const target = checked.url
-  if (url.protocol !== target.protocol) return false
-  if (url.hostname.toLowerCase() !== target.hostname.toLowerCase()) return false
-  if (effectivePortOf(url) !== effectivePortOf(target)) return false
-  const prefix = normalizePathPrefix(target.pathname)
-  if (!prefix) return false
-  return pathMatchesPrefix(url.pathname, prefix)
-}
-
-/**
- * Compute the least-privilege intersection of multiple skill target-prefix arrays.
- * Returns `undefined` if no skill declared target restrictions; returns an array (possibly empty
- * when skills have disjoint scopes) when at least one skill declared targets.
- */
-export function intersectDeclaredTargets(targetSets: readonly (readonly string[])[]): string[] | undefined {
-  const nonEmpty = targetSets.filter(set => set.length > 0)
-  if (nonEmpty.length === 0) return undefined
-  if (nonEmpty.length === 1) return [...nonEmpty[0]!]
-  const candidates = [...new Set(nonEmpty.flat())]
-  const result: string[] = []
-  for (const candidate of candidates) {
-    const parsed = parseSafeHttpUrl(candidate)
-    if (!parsed.ok) continue
-    const coveredByAll = nonEmpty.every(set => set.some(prefix => urlMatchesDeclaredTarget(parsed.url, prefix)))
-    if (coveredByAll) result.push(candidate)
-  }
-  return result
+  return { version, revision, targets }
 }
 
 /** Build a target rule from a static URL base (built-in `hub` or legacy `tpcoworkhub.apis` entry). */
@@ -369,8 +279,6 @@ export function ruleFromStaticBase(id: string, label: string, baseUrl: string): 
     hostPattern,
     ports: [effectivePortOf(checked.url)],
     pathPrefixes: [pathPrefix],
-    inject: ['header'],
-    tokenForms: ['bearer'],
     enabled: true,
   }
 }
@@ -381,13 +289,10 @@ export interface EffectivePolicyOptions {
 }
 
 export interface MatchTargetOptions {
-  declaredTargets?: readonly string[] | undefined
   activeHubEndpoint?: string | undefined
 }
 
-/**
- * Match `rawUrl` against the effective allowlist policy (and optional skill `declaredTargets` intersection).
- */
+/** Match `rawUrl` against the effective enterprise allowlist policy. */
 export function matchAllowedTarget(
   rawUrl: string,
   rules: readonly SkillAuthTargetRule[],
@@ -438,17 +343,6 @@ export function matchAllowedTarget(
     }
   }
 
-  if (options.declaredTargets !== undefined) {
-    const withinDeclared = options.declaredTargets.some(prefix => urlMatchesDeclaredTarget(url, prefix))
-    if (!withinDeclared) {
-      return {
-        allowed: false,
-        code: 'declared-target-mismatch',
-        reason: `Target ${url.origin}${url.pathname} is outside the active skill's declared metadata.auth.targets scope.`,
-      }
-    }
-  }
-
   let isHubTarget = false
   if (options.activeHubEndpoint) {
     try {
@@ -468,7 +362,7 @@ export function matchAllowedTarget(
   }
 }
 
-/** Host-side in-memory store for the latest SkillHub `skillAuth` policy. Cleared immediately on logout/expiry. */
+/** Host-side in-memory store for the latest SkillHub `skillAuth` allowlist. Cleared immediately on logout/expiry. */
 export class SkillAuthPolicyStore {
   private policy: ClientSkillAuthPolicy | undefined
   private sessionTag: string | undefined
@@ -500,7 +394,7 @@ export class SkillAuthPolicyStore {
   }
 
   revision(): string | undefined {
-    return this.policy?.revision
+    return this.policy?.revision || undefined
   }
 
   lastUpdatedAt(): number {
@@ -511,18 +405,9 @@ export class SkillAuthPolicyStore {
     return this.sessionTag !== undefined && this.sessionTag === sessionTag && this.updatedAt > 0
   }
 
-  revokedVersionIds(): readonly string[] {
-    return this.policy?.revokedVersionIds ?? []
-  }
-
-  isRevoked(versionId: string | undefined): boolean {
-    if (!versionId) return false
-    return this.policy?.revokedVersionIds.includes(versionId) ?? false
-  }
-
   /**
-   * Merge dynamic enterprise allowlist targets (highest priority, richer inject rules)
-   * with legacy static `tpcoworkhub.apis` entries and the built-in active Hub origin.
+   * Merge dynamic enterprise allowlist targets with legacy static `tpcoworkhub.apis` entries
+   * and the built-in active Hub origin.
    */
   effectiveRules(options: EffectivePolicyOptions = {}): SkillAuthTargetRule[] {
     const rules: SkillAuthTargetRule[] = []
@@ -549,7 +434,6 @@ export class SkillAuthPolicyStore {
       if (!seenIds.has(id)) {
         const rule = ruleFromStaticBase(id, 'TP Cowork Hub', options.activeHubEndpoint)
         if (rule) {
-          // Hub origin supports all paths under `/` on its origin.
           rules.push({ ...rule, pathPrefixes: ['/'] })
         }
       }

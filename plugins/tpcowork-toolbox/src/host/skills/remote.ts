@@ -9,7 +9,6 @@ export const skillSchema = z.object({
   provider: z.string(), version: z.string(), fingerprint: z.string(), installed: z.boolean(), enabled: z.boolean(),
   invocation: z.object({ modelInvocable: z.boolean(), userInvocable: z.boolean() }).strict(), readiness: readinessSchema, resources: z.array(z.string()),
   path: z.string().optional(), managed: z.boolean().optional(), hubSkillId: z.string().min(1).optional(),
-  authStatus: z.enum(['none', 'approved', 'pending', 'revoked', 'modified']).optional(),
 }).strict()
 export const scopeSchema = z.object({ sessionId: z.string().min(1).optional() }).strict()
 export const installSchema = z.object({
