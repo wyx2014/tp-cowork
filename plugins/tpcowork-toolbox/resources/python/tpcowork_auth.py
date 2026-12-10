@@ -1,40 +1,24 @@
-"""Zero-dependency Python helper for calling allowlisted enterprise APIs via TP Cowork Relay v2.
+"""Zero-dependency Python helper for calling allowlisted enterprise APIs via TP Cowork Relay.
 
-Pre-installed into TP Cowork's managed Python (`$DSH_TPCOWORK_PYTHON`), so skill scripts can simply run:
+Pre-installed into TP Cowork's managed Python (`$DSH_TPCOWORK_PYTHON`), so skill scripts can run:
 
-    from tpcowork_auth import request, get, post, BEARER_PLACEHOLDER, TOKEN_PLACEHOLDER
+    from tpcowork_auth import get, post
 
-    # 1. Standard Bearer header (auto-injected by Host)
-    resp = get("https://isp.tpasset.com/api/oa/leaves", params={"status": "open"})
-    print(resp.json())
+    # 1. Standard Bearer header (auto-injected when no placeholder is present)
+    leaves = get("https://isp.tpasset.com/api/oa/leaves", params={"status": "open"}).json()
 
-    # 2. Custom JSON / JSON-RPC body placeholder (substituted inside Host; script never sees real token)
-    resp = post(
+    # 2. Custom header / query / JSON body placeholder (substituted by Host; script never sees real token)
+    rpc = post(
         "https://isp.tpasset.com/api/mcp/rpc",
-        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"token": BEARER_PLACEHOLDER}},
-        auth_mode="placeholder-only",
-    )
-    print(resp.json())
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"token": "{{BEARER_TOKEN}}"}},
+    ).json()
 
-    # 3. Dual-auth gateway/MCP (fixed upstream service Authorization + user hub-token in JSON body)
-    #    In both auth_mode="placeholder-only" (recommended) and auth_mode="auto", Host preserves a
-    #    fixed non-Hub Authorization header whenever another field substitutes a user token placeholder.
-    #    Declare only `inject: [jsonBody]` in SKILL.md (do NOT add `header` for fixed service auth).
-    resp = post(
+    # 3. Dual-auth gateway/MCP (fixed upstream service Authorization + user token in JSON body)
+    stock = post(
         "http://10.17.11.192/data/api/mcp/service/example",
-        headers={
-            "Accept": "application/json, text/event-stream",
-            "Authorization": "Bearer <fixed-service-token>",
-        },
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "query_stock", "arguments": {"apiKey": TOKEN_PLACEHOLDER}},
-        },
-        auth_mode="placeholder-only",
-    )
-    print(resp.json())
+        headers={"Authorization": "Bearer <fixed-service-token>"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"arguments": {"apiKey": "{{RAW_TOKEN}}"}}},
+    ).json()
 """
 from __future__ import annotations
 
@@ -45,14 +29,15 @@ import urllib.parse
 import urllib.request
 from typing import Any, Mapping, Optional, Union
 
-TOKEN_PLACEHOLDER: str = os.environ.get("DSH_TPCOWORK_TOKEN_PLACEHOLDER", "")
-BEARER_PLACEHOLDER: str = os.environ.get("DSH_TPCOWORK_BEARER_PLACEHOLDER", "")
-# Exceeds the 60s Host SkillAuthConsentModal timeout so interactive user approval does not prematurely time out.
-DEFAULT_TIMEOUT: float = 75
+# Unified static placeholders; keep module constants & env fallback for backward compatibility.
+TOKEN_PLACEHOLDER: str = os.environ.get("DSH_TPCOWORK_TOKEN_PLACEHOLDER") or "{{RAW_TOKEN}}"
+BEARER_PLACEHOLDER: str = os.environ.get("DSH_TPCOWORK_BEARER_PLACEHOLDER") or "{{BEARER_TOKEN}}"
+DEFAULT_TIMEOUT: float = 30
 
 __all__ = [
     "TOKEN_PLACEHOLDER",
     "BEARER_PLACEHOLDER",
+    "DEFAULT_TIMEOUT",
     "AuthResponse",
     "LoginRequired",
     "RelayError",
@@ -80,7 +65,7 @@ class RelayError(Exception):
 
 
 class AuthResponse:
-    """HTTP response returned by an enterprise service through TP Cowork Relay v2."""
+    """HTTP response returned by an enterprise service through TP Cowork Relay."""
 
     def __init__(self, status: int, headers: Mapping[str, str], content: bytes) -> None:
         self.status: int = int(status)
@@ -149,30 +134,24 @@ def request(
     params: Optional[Mapping[str, Any]] = None,
     json: Any = None,
     data: Optional[Union[bytes, bytearray, str]] = None,
-    auth_mode: str = "auto",
+    auth_mode: Optional[str] = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
-    """Send an HTTP request through TP Cowork Relay v2 (`ANY /forward`).
+    """Send an HTTP request through TP Cowork Relay (`ANY /forward`).
 
-    Dual-auth support:
-        When any header, query parameter, or JSON body field contains `TOKEN_PLACEHOLDER` or
-        `BEARER_PLACEHOLDER`, both `auth_mode="placeholder-only"` (recommended) and
-        `auth_mode="auto"` preserve a caller-supplied non-placeholder `Authorization` header on
-        non-Hub targets (control characters, `$DSH_TPCOWORK_API_KEY`, and raw user tokens are
-        blocked with HTTP 400). When no placeholder is present, `auth_mode="auto"` overwrites
-        `Authorization` with `Bearer <user-token>` and `auth_mode="placeholder-only"` returns 400.
+    Put `"{{RAW_TOKEN}}"` or `"{{BEARER_TOKEN}}"` (or `TOKEN_PLACEHOLDER` / `BEARER_PLACEHOLDER`)
+    anywhere in `headers`, `params`, or `json` string values to substitute the signed-in user's
+    token while preserving all other business headers (including a fixed upstream `Authorization`
+    header on non-Hub targets). Omit placeholders (and omit `Authorization`) to auto-inject
+    `Authorization: Bearer <token>`.
 
-    Raises:
-        LoginRequired: User is not signed in or login expired.
-        RelayError: Relay blocked the request (allowlist, consent denied, bad mode, etc.).
+    `auth_mode` is accepted silently for backward compatibility with legacy skill scripts.
     """
+    _ = auth_mode
     base = os.environ.get("DSH_TPCOWORK_API_URL", "").strip()
     key = os.environ.get("DSH_TPCOWORK_API_KEY", "").strip()
     if not base or not key:
         raise RelayError("no-relay", "Run this inside TP Cowork: $DSH_TPCOWORK_API_URL is not set.")
-
-    if auth_mode not in ("auto", "placeholder-only"):
-        raise RelayError("bad-auth-mode", 'auth_mode must be "auto" or "placeholder-only".', status=400)
 
     target_url = _merge_params(url, params)
     req_headers: dict[str, str] = {}
@@ -188,18 +167,13 @@ def request(
         if not any(k.lower() == "content-type" for k in req_headers):
             req_headers["Content-Type"] = "application/json; charset=utf-8"
     elif data is not None:
-        if isinstance(data, str):
-            body_bytes = data.encode("utf-8")
-        else:
-            body_bytes = bytes(data)
+        body_bytes = data.encode("utf-8") if isinstance(data, str) else bytes(data)
 
     req_headers["X-TPCowork-Key"] = key
     req_headers["X-TPCowork-Target-Url"] = target_url
-    req_headers["X-TPCowork-Auth-Mode"] = auth_mode
 
-    forward_url = f"{base.rstrip('/')}/forward"
     http_req = urllib.request.Request(
-        forward_url,
+        f"{base.rstrip('/')}/forward",
         data=body_bytes,
         method=method.upper(),
         headers=req_headers,
@@ -227,7 +201,7 @@ def get(
     *,
     headers: Optional[Mapping[str, str]] = None,
     params: Optional[Mapping[str, Any]] = None,
-    auth_mode: str = "auto",
+    auth_mode: Optional[str] = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     return request("GET", url, headers=headers, params=params, auth_mode=auth_mode, timeout=timeout)
@@ -240,7 +214,7 @@ def post(
     params: Optional[Mapping[str, Any]] = None,
     json: Any = None,
     data: Optional[Union[bytes, bytearray, str]] = None,
-    auth_mode: str = "auto",
+    auth_mode: Optional[str] = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     return request("POST", url, headers=headers, params=params, json=json, data=data, auth_mode=auth_mode, timeout=timeout)
@@ -253,7 +227,7 @@ def put(
     params: Optional[Mapping[str, Any]] = None,
     json: Any = None,
     data: Optional[Union[bytes, bytearray, str]] = None,
-    auth_mode: str = "auto",
+    auth_mode: Optional[str] = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     return request("PUT", url, headers=headers, params=params, json=json, data=data, auth_mode=auth_mode, timeout=timeout)
@@ -266,7 +240,7 @@ def patch(
     params: Optional[Mapping[str, Any]] = None,
     json: Any = None,
     data: Optional[Union[bytes, bytearray, str]] = None,
-    auth_mode: str = "auto",
+    auth_mode: Optional[str] = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     return request("PATCH", url, headers=headers, params=params, json=json, data=data, auth_mode=auth_mode, timeout=timeout)
@@ -279,7 +253,7 @@ def delete(
     params: Optional[Mapping[str, Any]] = None,
     json: Any = None,
     data: Optional[Union[bytes, bytearray, str]] = None,
-    auth_mode: str = "auto",
+    auth_mode: Optional[str] = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> AuthResponse:
     return request("DELETE", url, headers=headers, params=params, json=json, data=data, auth_mode=auth_mode, timeout=timeout)

@@ -29,41 +29,25 @@ import { allowedHubUrl, hubApiUrl } from './hub-url.ts'
 import { buildClientHeaders, buildHeartbeatPayload, buildOfflinePayload, deviceIdFilePath, loadOrCreateDeviceId, normalizeArch, normalizePlatform, resolveAppVersion, type ClientMetadata } from './client-metadata.ts'
 import { HEARTBEAT_PATH, HEARTBEAT_TIMEOUT_MS, OFFLINE_PATH, OFFLINE_TIMEOUT_MS, PresenceController } from './presence.ts'
 import { decode, detail, fileContentSchema, loginResultSchema, page, remoteCount, websiteUserSchema } from './protocol.ts'
-import { browserSessionSchema, detailSchema, feedbackIssueAttachments, feedbackIssuePage, feedbackIssueQuery, feedbackReceiptSchema, feedbackSchema, hostContribution, hubInstallSchema, listSchema, loginChannelSchema, loginSchema, modelKeyRevealSchema, publishResultSchema, publishSchema, resolveSkillAuthConsentSchema, userSchema } from './remote.ts'
+import { browserSessionSchema, detailSchema, feedbackIssueAttachments, feedbackIssuePage, feedbackIssueQuery, feedbackReceiptSchema, feedbackSchema, hostContribution, hubInstallSchema, listSchema, loginChannelSchema, loginSchema, modelKeyRevealSchema, publishResultSchema, publishSchema, userSchema } from './remote.ts'
 import { uploadFiles } from './upload.ts'
-import { apiBase, HUB_API, RelayAuthError, RelayForwardError, startRelay, type RelayHandle, type RelayLease } from './relay.ts'
+import { apiBase, HUB_API, RelayAuthError, RelayForwardError, startRelay } from './relay.ts'
 import type {} from '@deepseek-ai/dsh-shell-env'
-import type {} from '@deepseek-ai/dsh-tools'
-import type { ToolExecutionToken } from '@deepseek-ai/dsh-tools'
-import type { Agent } from '@deepseek-ai/dsh-agent'
-import { SessionId } from '@deepseek-ai/dsh-session'
-import type {} from '@deepseek-ai/dsh-session-projection'
 import { bundledPythonPath } from '../../runtime-paths.ts'
 import { dialCisco, type CiscoContact, type CiscoEndpoints } from '../skills/cisco-call.ts'
 import { loadGatewayMcps, parseSkillHubMcpCatalog, type GatewayMcpConnection } from '../mcp/gateway.ts'
 import type {} from '../mcp/index.ts'
 import {
   matchAllowedTarget,
-  parseSkillAuthManifest,
   SkillAuthPolicyStore,
   type SkillAuthTargetRule,
 } from './skill-auth-policy.ts'
 import {
-  registerActiveSkillsProjection,
-  resolveSessionTrust,
-  type AuthGrantStatus,
-  type SkillVersionVerifyRequest,
-  type SkillVersionVerifyResult,
-} from './active-skills.ts'
-import {
+  BEARER_TOKEN_PLACEHOLDER,
   executeAuthenticatedRequest,
-  inspectAuthRequest,
-  type AuthInjectRequestMode,
-  type AuthPlaceholders,
+  RAW_TOKEN_PLACEHOLDER,
   type ExecutedAuthResponse,
 } from './auth-injector.ts'
-import { SkillAuthConsentQueue } from './skill-auth-consent.ts'
-import type { SkillAuthConsentFrame } from '../../contracts/tpcoworkhub.ts'
 
 export const name = 'toolbox-tpcoworkhub'
 export const inject = ['credentials', 'skills', 'profileContext', 'typert', 'toolboxInstaller']
@@ -104,8 +88,6 @@ const VERIFY_TIMEOUT_MS = 5_000
 /** Short bounded backoff delays for background re-verification when startup/wake verification hits a transient network error. */
 const VERIFY_RETRY_DELAYS_MS = [3_000, 6_000, 15_000, 30_000] as const
 const MODEL_REFRESH_MS = 5 * 60_000
-const SKILL_AUTH_VERIFY_TTL_MS = 5 * 60_000
-const BACKGROUND_LEASE_TTL_MS = 30 * 60_000
 const FALLBACK_CHECK_MS = 30_000
 const FEEDBACK_COLLECT_TIMEOUT_MS = 15_000
 const FEEDBACK_UPLOAD_TIMEOUT_MS = 45_000
@@ -154,7 +136,6 @@ function classifyHubRoute(
   if (route === '/tpcoworkapi/client-config' || route.startsWith('/tpcoworkapi/model-fallback/')) {
     return { module: 'model-config', tag: 'model-config' }
   }
-  if (route.startsWith('/tpcoworkapi/skill-auth/')) return { module: 'skill-auth', tag: 'skill-auth' }
   if (route.startsWith('/tpcoworkapi/client/')) return { module: 'skillhub', tag: 'presence' }
   if (route.includes('/mcp/')) return { module: 'mcp', tag: 'mcp' }
   return { module: 'skillhub', tag: 'skillhub' }
@@ -250,14 +231,11 @@ export interface SkillAuthExecuteInput {
   headers?: Readonly<Record<string, string | string[] | undefined>> | Headers | undefined
   body?: Uint8Array | Buffer | string | undefined
   contentType?: string | undefined
-  placeholders: AuthPlaceholders
-  mode: AuthInjectRequestMode
   timeoutMs?: number | undefined
   maxResponseBytes?: number | undefined
   signal?: AbortSignal | undefined
   sessionId?: string | undefined
-  agent?: Agent | undefined
-  relayLeaseKey?: string | undefined
+  relayKey?: string | undefined
   source: 'relay-forward' | 'tp_auth_fetch'
 }
 
@@ -294,27 +272,11 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private presenceSyncSeq = 0
   private readonly pendingConflicts = new Map<string, string>()
   private readonly skillAuthPolicy = new SkillAuthPolicyStore()
-  private readonly skillAuthConsent: SkillAuthConsentQueue
-  private readonly verifiedSkillVersions = new Map<string, { result: SkillVersionVerifyResult; verifiedAt: number }>()
-  private readonly executionLeases = new WeakMap<ToolExecutionToken, RelayLease>()
-  private activeRelay: RelayHandle | undefined
   private skillAuthSyncInFlight: Promise<void> | undefined
   protected retryDelays: readonly number[] = DEFAULT_DOWNLOAD_RETRY_DELAYS_MS
   protected verifyRetryDelays: readonly number[] = VERIFY_RETRY_DELAYS_MS
   constructor(ctx: Context, readonly config: Config, readonly installer: SkillInstaller) {
     super(ctx, 'toolboxTpcoworkHub')
-    this.skillAuthConsent = new SkillAuthConsentQueue({
-      profileDir: ctx.profileContext.dir,
-      log: (level, event, msg, data) => {
-        emitDiagnosticLog(this.ctx, {
-          level,
-          module: 'skill-auth',
-          event,
-          msg,
-          ...(data !== undefined ? { data } : {}),
-        })
-      },
-    })
     const appVersion = resolveAppVersion()
     this.clientMetadata = {
       deviceId: loadOrCreateDeviceId(deviceIdFilePath(ctx.get('profileContext')), {
@@ -361,13 +323,6 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       this.authLifetime = new AbortController(); this.pages.clear(); this.changed()
       void this.syncPresence()
     })
-    ctx.on('agent/disposed', ({ agent }) => {
-      this.activeRelay?.revokeAgentLeases(agent.id)
-      this.skillAuthConsent.clearSession(agent.id)
-    })
-    ctx.inject(['sessionProjections'], scope => {
-      scope.effect(() => registerActiveSkillsProjection(scope), 'toolbox-tpcoworkhub: active skills projection')
-    })
     ctx.effect(() => installer.registerSource('tpcoworkhub', async (source, signal, opId) => {
       try { return await this.run(signal, active => this.download(source, active, opId)) }
       catch (error) {
@@ -390,7 +345,6 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         this.stopVerifyRetry()
         await this.presence.dispose()
         this.clearSkillAuthState()
-        this.skillAuthConsent.dispose()
         this.lifetime.abort()
         await Promise.allSettled([...this.pending])
         this.pages.clear()
@@ -659,33 +613,6 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     })
     // Skills call internal APIs as the signed-in user through a loopback relay; see relay.ts and docs/toolbox/skill-api-auth.md.
     ctx.inject(['shellEnv'], scope => {
-      scope.on('tools/execute', async (exec, next) => {
-        if ((exec.name !== 'bash' && exec.name !== 'pwsh') || !this.activeRelay) return next()
-        const lease = this.activeRelay.mintLease({
-          ...(exec.agent?.session.header.id ? { sessionId: String(exec.agent.session.header.id) } : {}),
-          ...(exec.agent?.id ? { agentId: String(exec.agent.id) } : {}),
-          callId: String(exec.callId),
-        })
-        this.executionLeases.set(exec.token, lease)
-        let keepForBackground = (exec.arguments as { run_in_background?: unknown } | undefined)?.run_in_background === true
-        try {
-          const result = await next()
-          if (!keepForBackground && !result.isError) {
-            const text = result.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
-            if (/^started background job\b/u.test(text) || text.includes('background job ')) {
-              keepForBackground = true
-            }
-          }
-          return result
-        } finally {
-          this.executionLeases.delete(exec.token)
-          if (keepForBackground) {
-            this.activeRelay?.extendLease(lease.key, BACKGROUND_LEASE_TTL_MS)
-          } else {
-            this.activeRelay?.revokeLease(lease.key)
-          }
-        }
-      })
       scope.effect(() => {
         let closed = false
         let stop: (() => Promise<void>) | undefined
@@ -705,13 +632,10 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             method: request.method,
             headers: request.headers,
             body: request.body,
-            placeholders: request.placeholders,
-            mode: request.authMode,
             timeoutMs: config.requestTimeoutMs,
             maxResponseBytes: config.maxResponseBytes,
             ...(request.signal ? { signal: request.signal } : {}),
-            sessionId: request.lease.sessionId,
-            relayLeaseKey: request.relayLeaseKey,
+            relayKey: request.relayKey,
             source: 'relay-forward',
           }),
           timeoutMs: config.requestTimeoutMs,
@@ -729,37 +653,23 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           },
         }).then((relay) => {
           if (closed) { void relay.close(); return }
-          this.activeRelay = relay
-          stop = async () => {
-            if (this.activeRelay === relay) this.activeRelay = undefined
-            await relay.close()
-          }
+          stop = () => relay.close()
           unregister = scope.shellEnv.register({
             name: 'tpcowork-skill-api',
             variables: {
-              DSH_TPCOWORK_API_URL: { description: 'Loopback relay URL supporting /<api>/<path> and universal allowlisted /forward with the signed-in TP Cowork user\'s login.' },
-              DSH_TPCOWORK_API_KEY: { description: 'Per-execution key for the loopback relay, sent as the X-TPCowork-Key header; it is not a login token.' },
-              DSH_TPCOWORK_TOKEN_PLACEHOLDER: { description: 'Per-execution opaque placeholder substituted with the raw user token by the Host relay on allowlisted /forward requests.' },
-              DSH_TPCOWORK_BEARER_PLACEHOLDER: { description: 'Per-execution opaque placeholder substituted with "Bearer <token>" by the Host relay on allowlisted /forward requests.' },
+              DSH_TPCOWORK_API_URL: { description: 'Loopback relay URL supporting /forward (allowlisted enterprise APIs) and legacy /<api>/<path>.' },
+              DSH_TPCOWORK_API_KEY: { description: 'Process-scoped key for the loopback relay, sent as the X-TPCowork-Key header; it is not a login token.' },
+              DSH_TPCOWORK_TOKEN_PLACEHOLDER: { description: 'Compatibility alias equal to {{RAW_TOKEN}} (substituted with the raw user token by the Host relay).' },
+              DSH_TPCOWORK_BEARER_PLACEHOLDER: { description: 'Compatibility alias equal to {{BEARER_TOKEN}} (substituted with "Bearer <token>" by the Host relay).' },
               DSH_TPCOWORK_PYTHON: { description: 'TP Cowork\'s bundled Python launcher: run "$DSH_TPCOWORK_PYTHON" script.py.' },
             },
-            resolve: execution => {
-              const lease = execution?.token ? this.executionLeases.get(execution.token) : undefined
-              if (lease) {
-                return {
-                  DSH_TPCOWORK_API_URL: relay.url,
-                  DSH_TPCOWORK_API_KEY: lease.key,
-                  DSH_TPCOWORK_TOKEN_PLACEHOLDER: lease.tokenPlaceholder,
-                  DSH_TPCOWORK_BEARER_PLACEHOLDER: lease.bearerPlaceholder,
-                  DSH_TPCOWORK_PYTHON: bundledPythonPath(),
-                }
-              }
-              return {
-                DSH_TPCOWORK_API_URL: relay.url,
-                DSH_TPCOWORK_API_KEY: relay.key,
-                DSH_TPCOWORK_PYTHON: bundledPythonPath(),
-              }
-            },
+            resolve: () => ({
+              DSH_TPCOWORK_API_URL: relay.url,
+              DSH_TPCOWORK_API_KEY: relay.key,
+              DSH_TPCOWORK_TOKEN_PLACEHOLDER: RAW_TOKEN_PLACEHOLDER,
+              DSH_TPCOWORK_BEARER_PLACEHOLDER: BEARER_TOKEN_PLACEHOLDER,
+              DSH_TPCOWORK_PYTHON: bundledPythonPath(),
+            }),
           })
         }, (error: unknown) => {
           emitDiagnosticLog(this.ctx, {
@@ -999,18 +909,10 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   }
   private clearSkillAuthState(): void {
     this.skillAuthPolicy.clear()
-    this.verifiedSkillVersions.clear()
-    this.activeRelay?.revokeAllLeases()
-    this.skillAuthConsent.clearAllSessions()
   }
   private applyClientConfigSkillAuth(config: unknown, sessionTag: string): void {
     const rawSkillAuth = config && typeof config === 'object' ? (config as { skillAuth?: unknown }).skillAuth : undefined
     this.skillAuthPolicy.update(rawSkillAuth, sessionTag)
-    for (const versionId of this.skillAuthPolicy.revokedVersionIds()) {
-      for (const cacheKey of [...this.verifiedSkillVersions.keys()]) {
-        if (cacheKey.includes(`\0${versionId}\0`)) this.verifiedSkillVersions.delete(cacheKey)
-      }
-    }
   }
   private async ensureSkillAuthPolicy(record: Session, signal?: AbortSignal): Promise<void> {
     if (!record.token) return
@@ -1044,121 +946,14 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     }
     await this.skillAuthSyncInFlight
   }
-  isSkillVersionRevoked(versionId: string): boolean {
-    return this.skillAuthPolicy.isRevoked(versionId)
-  }
   /** Expose the live policy store for Host diagnostics and tests. */
   getSkillAuthPolicyStore(): SkillAuthPolicyStore {
     return this.skillAuthPolicy
   }
-  /** Expose the consent queue for Host diagnostics and tests. */
-  getSkillAuthConsentQueue(): SkillAuthConsentQueue {
-    return this.skillAuthConsent
-  }
-  /** Typert Remote stream delivering pending Skill Auth consent requests to the desktop UI. */
-  watchSkillAuthConsents(signal: AbortSignal): AsyncIterable<SkillAuthConsentFrame> {
-    if (this.ctx.invocation && this.ctx.invocation.peer.principal.kind !== 'owner') {
-      throw new TpcoworkHubError('invalid-request')
-    }
-    return this.skillAuthConsent.watch(AbortSignal.any([signal, this.lifetime.signal]))
-  }
-  /** Owner-only RPC resolving a pending Skill Auth consent modal decision. */
-  async resolveSkillAuthConsent(request: Parameters<TpcoworkHubApi['resolveSkillAuthConsent']>[0]): ReturnType<TpcoworkHubApi['resolveSkillAuthConsent']> {
-    if (this.ctx.invocation?.peer.principal.kind !== 'owner') throw new TpcoworkHubError('invalid-request')
-    const input = parse(resolveSkillAuthConsentSchema, request)
-    const resolved = await this.skillAuthConsent.resolve(input.id, input.decision)
-    return { resolved }
-  }
-  private async verifySkillVersions(
-    versions: readonly SkillVersionVerifyRequest[],
-    endpoint: string,
-    token: string,
-    signal?: AbortSignal,
-  ): Promise<ReadonlyMap<string, SkillVersionVerifyResult> | undefined> {
-    if (!versions.length) return new Map()
-    const now = Date.now()
-    const results = new Map<string, SkillVersionVerifyResult>()
-    const missing: SkillVersionVerifyRequest[] = []
-    for (const item of versions) {
-      if (this.skillAuthPolicy.isRevoked(item.versionId)) {
-        results.set(item.versionId, { versionId: item.versionId, authGrantStatus: 'revoked', valid: false })
-        continue
-      }
-      const cacheKey = `${endpoint}\0${item.versionId}\0${item.fingerprint}`
-      const cached = this.verifiedSkillVersions.get(cacheKey)
-      if (cached && now - cached.verifiedAt < SKILL_AUTH_VERIFY_TTL_MS && cached.result.authGrantStatus === 'approved') {
-        results.set(item.versionId, cached.result)
-      } else {
-        missing.push(item)
-      }
-    }
-    if (!missing.length) return results
-    try {
-      const raw = await this.request(
-        '/tpcoworkapi/skill-auth/verify',
-        { method: 'POST', body: JSON.stringify({ versions: missing }) },
-        signal ? AbortSignal.any([signal, AbortSignal.timeout(VERIFY_TIMEOUT_MS)]) : AbortSignal.timeout(VERIFY_TIMEOUT_MS),
-        token,
-        false,
-        endpoint,
-        { expireOn401: true },
-      )
-      const payload = raw && typeof raw === 'object' && 'code' in raw && (raw as { code?: unknown }).code === 200 && 'data' in raw
-        ? (raw as { data?: unknown }).data
-        : raw
-      const rawResults = payload && typeof payload === 'object' ? (payload as { results?: unknown }).results : undefined
-      const parseEntry = (versionId: string, entry: unknown): SkillVersionVerifyResult | undefined => {
-        if (!entry || typeof entry !== 'object') return undefined
-        const obj = entry as Record<string, unknown>
-        const rawStatus = obj.authGrantStatus ?? obj.status
-        const status: AuthGrantStatus = rawStatus === 'approved' || rawStatus === 'pending' || rawStatus === 'revoked' || rawStatus === 'none'
-          ? rawStatus
-          : obj.revoked === true ? 'revoked' : 'none'
-        const manifest = parseSkillAuthManifest(obj.authManifest)
-        const attestation = typeof obj.authAttestation === 'string' && obj.authAttestation.trim() ? obj.authAttestation.trim() : undefined
-        const valid = typeof obj.valid === 'boolean' ? obj.valid : undefined
-        const fpMatch = typeof obj.fingerprintMatch === 'boolean'
-          ? obj.fingerprintMatch
-          : typeof obj.fingerprintMatches === 'boolean' ? obj.fingerprintMatches : undefined
-        return {
-          versionId,
-          authGrantStatus: status,
-          ...(valid !== undefined ? { valid } : {}),
-          ...(fpMatch !== undefined ? { fingerprintMatch: fpMatch } : {}),
-          ...(manifest ? { authManifest: manifest } : {}),
-          ...(attestation ? { authAttestation: attestation } : {}),
-        }
-      }
-      if (Array.isArray(rawResults)) {
-        for (const entry of rawResults) {
-          if (!entry || typeof entry !== 'object') continue
-          const versionId = typeof (entry as { versionId?: unknown }).versionId === 'string' ? (entry as { versionId: string }).versionId : undefined
-          if (!versionId) continue
-          const parsed = parseEntry(versionId, entry)
-          if (!parsed) continue
-          results.set(versionId, parsed)
-          const req = missing.find(item => item.versionId === versionId)
-          if (req) this.verifiedSkillVersions.set(`${endpoint}\0${versionId}\0${req.fingerprint}`, { result: parsed, verifiedAt: Date.now() })
-        }
-      } else if (rawResults && typeof rawResults === 'object') {
-        for (const [versionId, entry] of Object.entries(rawResults as Record<string, unknown>)) {
-          const parsed = parseEntry(versionId, entry)
-          if (!parsed) continue
-          results.set(versionId, parsed)
-          const req = missing.find(item => item.versionId === versionId)
-          if (req) this.verifiedSkillVersions.set(`${endpoint}\0${versionId}\0${req.fingerprint}`, { result: parsed, verifiedAt: Date.now() })
-        }
-      }
-      return results
-    } catch (error) {
-      if (error instanceof TpcoworkHubError && error.code === 'tpcoworkhub/session-expired') throw error
-      return results.size > 0 ? results : undefined
-    }
-  }
   /**
-   * Unified Skill Auth Gatekeeper shared by Relay v2 (`/forward`) and `tp_auth_fetch`.
-   * Enforces live login, enterprise allowlist, active-skill trust / consent modal, placeholder
-   * injection (`redirect: 'manual'`), response token redaction, and secret-free audit logging.
+   * Unified Skill Auth executor shared by Relay `/forward` and `tp_auth_fetch`.
+   * Enforces live login, enterprise domain allowlist, placeholder substitution (`redirect: 'manual'`),
+   * Hub 401 expiry, response token redaction, and secret-free audit logging.
    */
   async executeSkillAuthRequest(input: SkillAuthExecuteInput): Promise<ExecutedAuthResponse> {
     const startedAt = Date.now()
@@ -1201,7 +996,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       }
     }
 
-    // 3. Enterprise allowlist check (hard floor: cannot be bypassed even by user consent)
+    // 3. Enterprise allowlist check
     const activeHubEndpoint = record.endpoint
     const effectiveRules: SkillAuthTargetRule[] = this.skillAuthPolicy.effectiveRules({
       activeHubEndpoint,
@@ -1216,133 +1011,35 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       throw new RelayForwardError(enterpriseMatch.code, enterpriseMatch.reason)
     }
 
-    // 4. Resolve active-skill trust tier (conservative mixed-session rule)
-    const resolvedAgent = input.agent ?? (input.sessionId ? this.ctx.get('agents')?.get(SessionId(input.sessionId)) : undefined)
-    const trust = await resolveSessionTrust(this.ctx, {
-      agent: resolvedAgent,
-      activeHubEndpoint,
-      revokedVersionIds: this.skillAuthPolicy.revokedVersionIds(),
-      verifySkillVersions: (versions, sig) => this.verifySkillVersions(versions, activeHubEndpoint, token, sig),
-      signal: input.signal,
-      maxBytes: this.installer.options.maxBytes,
-      maxFiles: this.installer.options.maxFiles,
-    })
-
-    // 5. Enforce least-privilege declaredTargets & inject intersection when auto-allowed
-    let effectiveRule = enterpriseMatch.rule
-    let allowedInject = trust.decision === 'auto-allow' ? trust.allowedInject : undefined
-    if (trust.decision === 'auto-allow' && trust.declaredTargets !== undefined) {
-      const scopedMatch = matchAllowedTarget(input.url, [effectiveRule], {
-        declaredTargets: trust.declaredTargets,
-        activeHubEndpoint,
-      })
-      if (!scopedMatch.allowed) {
-        logAudit('warn', 'skill-auth.deny', 'Skill auth denied: target outside declared metadata.auth.targets.', {
-          code: scopedMatch.code,
-          targetRuleId: effectiveRule.id,
-          targetOrigin: safeOrigin(enterpriseMatch.normalizedUrl),
-          activeSkills: trust.activeSkills.map(s => s.name),
-        })
-        throw new RelayForwardError(scopedMatch.code, scopedMatch.reason)
-      }
-      effectiveRule = scopedMatch.rule
-    }
-
-    // 6. Pre-validate body size, JSON syntax, and inject rules before any user prompt
-    const inspection = inspectAuthRequest({
-      url: enterpriseMatch.normalizedUrl,
-      method,
-      headers: input.headers,
-      body: input.body,
-      contentType: input.contentType,
-      placeholders: input.placeholders,
-      mode: input.mode,
-      rule: effectiveRule,
-      ...(allowedInject ? { allowedInject } : {}),
-      isHubTarget: enterpriseMatch.isHubTarget,
-      ...(input.relayLeaseKey ? { relayLeaseKey: input.relayLeaseKey } : {}),
-    })
-
-    // 7. Consent modal gate when session is not auto-trusted
-    let consentSource: string | undefined
-    if (trust.decision === 'requires-consent') {
-      const outcome = await this.skillAuthConsent.requestConsent({
-        sessionId: input.sessionId ?? (resolvedAgent ? String(resolvedAgent.id) : undefined),
-        hubEndpoint: activeHubEndpoint,
-        accountId: record.user?.id,
-        skills: trust.untrustedSkills,
-        targetRuleId: effectiveRule.id,
-        targetLabel: effectiveRule.label,
-        targetOrigin: safeOrigin(enterpriseMatch.normalizedUrl),
-        targetPathPrefix: enterpriseMatch.matchedPathPrefix,
-        targetUrl: enterpriseMatch.normalizedUrl,
-        injectModes: inspection.injectModes,
-        signal: input.signal,
-      })
-      logAudit(outcome.allowed ? 'info' : 'warn', 'skill-auth.consent', `Skill auth consent ${outcome.allowed ? 'granted' : 'denied'}.`, {
-        allowed: outcome.allowed,
-        ...(outcome.allowed ? { grantSource: outcome.source } : { reason: outcome.reason }),
-        targetRuleId: effectiveRule.id,
-        targetOrigin: safeOrigin(enterpriseMatch.normalizedUrl),
-        skills: trust.untrustedSkills.map(s => `${s.name}:${s.status}`),
-        injectModes: inspection.injectModes,
-      })
-      if (!outcome.allowed) {
-        const denyCode = outcome.reason === 'timeout'
-          ? 'consent-timeout'
-          : outcome.reason === 'no-client'
-            ? 'consent-no-client'
-            : 'consent-denied'
-        throw new RelayForwardError(denyCode)
-      }
-      consentSource = outcome.source
-    }
-
-    // 8. Re-verify live token right before outbound call (blocks logout/expiry during modal wait)
-    let liveToken: string
-    try { liveToken = await this.token() }
-    catch (error) {
-      const code = error instanceof TpcoworkHubError ? error.code : ''
-      const mapped = code === 'tpcoworkhub/session-expired' ? 'login-expired' : code === 'tpcoworkhub/not-configured' ? 'not-configured' : 'login-required'
-      logAudit('warn', 'skill-auth.deny', `Skill auth denied before dispatch: ${mapped}.`, { code: mapped })
-      throw new RelayAuthError(mapped)
-    }
-
-    // 9. Substitute placeholders and execute outbound fetch (redirect: manual + response redaction)
+    // 4. Substitute placeholders and execute outbound fetch (redirect: manual + response redaction)
     const executed = await executeAuthenticatedRequest({
       url: enterpriseMatch.normalizedUrl,
       method,
       headers: input.headers,
       body: input.body,
       contentType: input.contentType,
-      token: liveToken,
-      placeholders: input.placeholders,
-      mode: input.mode,
-      rule: effectiveRule,
-      ...(allowedInject ? { allowedInject } : {}),
+      token,
       isHubTarget: enterpriseMatch.isHubTarget,
-      ...(input.relayLeaseKey ? { relayLeaseKey: input.relayLeaseKey } : {}),
+      ...(input.relayKey ? { relayKey: input.relayKey } : {}),
       timeoutMs: input.timeoutMs ?? this.config.requestTimeoutMs,
       maxResponseBytes: input.maxResponseBytes ?? this.config.maxResponseBytes,
       signal: input.signal,
     })
 
+    // 5. Server-driven Hub 401 expiry (third-party intranet API 401s never sign out TP Cowork)
     if (executed.status === 401 && enterpriseMatch.isHubTarget) {
-      await this.expire(liveToken, activeHubEndpoint)
+      await this.expire(token, activeHubEndpoint)
     }
 
-    logAudit('info', 'skill-auth.allow', `Skill auth forwarded ${method} to ${effectiveRule.id} (HTTP ${String(executed.status)}).`, {
-      targetRuleId: effectiveRule.id,
+    logAudit('info', 'skill-auth.allow', `Skill auth forwarded ${method} to ${enterpriseMatch.rule.id} (HTTP ${String(executed.status)}).`, {
+      targetRuleId: enterpriseMatch.rule.id,
       targetOrigin: safeOrigin(enterpriseMatch.normalizedUrl),
-      trustDecision: trust.decision,
-      ...(consentSource ? { consentSource } : {}),
       injectModes: executed.injectModes,
       tokenForms: executed.tokenForms,
       httpStatus: executed.status,
       redacted: executed.redacted,
       passthroughAuthorization: executed.passthroughAuthorization,
       strippedInboundAuthorization: executed.strippedInboundAuthorization,
-      activeSkills: trust.activeSkills.map(s => s.name),
     })
 
     return executed
@@ -1409,7 +1106,6 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       ...(this.lastMcpRevision !== undefined ? { mcpRevision: this.lastMcpRevision } : {}),
       skillAuthPolicyRevision: this.skillAuthPolicy.revision() ?? null,
       skillAuthTargetCount: this.skillAuthPolicy.current()?.targets.filter(t => t.enabled).length ?? 0,
-      skillAuthRevokedCount: this.skillAuthPolicy.revokedVersionIds().length,
     }
   }
   private async stored(): Promise<Session | undefined> {
@@ -2324,7 +2020,6 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       versionId: targetVersionId,
       description: snapshot.skill.description,
       ...(snapshot.skill.displayName ? { displayName: snapshot.skill.displayName } : {}),
-      ...(snapshot.authGrant ? { authGrant: snapshot.authGrant } : {}),
     }
   }
   install(request: Parameters<TpcoworkHubApi['install']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['install']> {

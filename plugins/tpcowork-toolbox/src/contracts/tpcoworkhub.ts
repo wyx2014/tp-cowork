@@ -8,32 +8,6 @@ export interface TpcoworkHubSkill {
 export interface TpcoworkHubFile { path: string; size: number; sha256: string; contentType: string }
 export interface TpcoworkHubUser { id: string; username: string; name?: string }
 export type TpcoworkHubLoginChannel = 'internal' | 'outsource'
-export type SkillAuthTrustStatus = 'local' | 'modified' | 'pending' | 'revoked' | 'unapproved' | 'unattributed'
-export type SkillAuthConsentDecision = 'deny' | 'allow-session' | 'allow-always'
-export interface SkillAuthConsentSkillInfo {
-  name: string
-  origin: 'bundled' | 'user' | 'project' | 'tpcoworkhub' | 'none'
-  status: SkillAuthTrustStatus
-  fingerprint: string
-}
-export interface SkillAuthConsentRequest {
-  id: string
-  sessionId?: string | undefined
-  skills: SkillAuthConsentSkillInfo[]
-  targetRuleId: string
-  targetLabel: string
-  targetOrigin: string
-  targetPathPrefix: string
-  targetUrl: string
-  injectModes: Array<'header' | 'query' | 'jsonBody'>
-  canAllowAlways: boolean
-  createdAt: number
-  expiresAt: number
-}
-export interface SkillAuthConsentFrame {
-  type: 'snapshot'
-  requests: SkillAuthConsentRequest[]
-}
 export interface TpcoworkHubIssueAttachments {
   images: string[]
   logArchive?: string
@@ -72,6 +46,4 @@ export interface TpcoworkHubApi {
   install(request: InstallRequest & { source: { kind: 'tpcoworkhub'; skillId: string; versionId?: string; fingerprint?: string } }, signal?: AbortSignal): Promise<InstallResult>
   /** T5 must require an explicit user action; source resources come from the DSH skill inventory. */
   publish(request: { requestId: string; sourceSkillId: string; slug: string; displayName: string; version: string }, signal?: AbortSignal): Promise<{ skillId: string; versionId: string; fingerprint: string; fileCount: number }>
-  /** Owner-only decision for a pending local/unverified skill authentication consent prompt. */
-  resolveSkillAuthConsent(request: { id: string; decision: SkillAuthConsentDecision }): Promise<{ resolved: boolean }>
 }

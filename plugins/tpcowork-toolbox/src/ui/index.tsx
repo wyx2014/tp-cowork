@@ -35,7 +35,6 @@ import { styles } from './styles.ts'
 import { registerSuggestions } from './suggestions/register.tsx'
 import { prepareSuggestion } from './suggestions/prepare.ts'
 import { suggestionSkillLabel } from './suggestions/catalog.ts'
-import { SkillAuthConsentModal, SkillAuthConsentWatch, type SkillAuthConsentInjected } from './SkillAuthConsentModal.tsx'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' { interface LocaleNamespaceMap { 'tpcowork.toolbox': UiKey } }
 const namespace = 'tpcowork.toolbox'
@@ -54,10 +53,8 @@ export function registerToolboxUi(ctx: Context): void {
   const remote: ClientRemote = ctx.remote
   const model = new ToolboxModel(remote)
   const watch = new ToolboxWatch(remote, model)
-  const consentWatch = new SkillAuthConsentWatch(remote)
   ctx.effect(() => () => watch.dispose())
-  ctx.effect(() => () => consentWatch.dispose())
-  ctx.on('connection/reset', () => { watch.reconnect(); consentWatch.reconnect() })
+  ctx.on('connection/reset', () => watch.reconnect())
   const t = ctx.locale.bind(namespace)
   const inlineBindings = new Map<SessionBinding, () => void>()
   ctx.effect(() => () => { for (const dispose of [...inlineBindings.values()]) dispose() })
@@ -158,16 +155,6 @@ export function registerToolboxUi(ctx: Context): void {
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'toolbox', priority: -15, locale: namespace, inject: injected }, ToolboxPage))
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'toolbox', priority: -15, order: 11, locale: namespace, label: () => t('sidebarLabel') }, Icon))
   ctx.slots.inject('conversation.input.selection', () => ctx.slots.register({ name: 'conversation.input.selection', id: 'toolbox.selection', order: -20, locale: namespace, inject: injected }, ChoiceDock))
-  const consentInjected = (): SkillAuthConsentInjected => ({
-    hooks: { consent: consentWatch.state },
-    resolveConsent: request => unwrap(remote.toolboxTpcoworkHub.resolveSkillAuthConsent(request)),
-  })
-  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-    name: 'shell.overlay',
-    id: 'tpcowork-skill-auth-consent',
-    locale: namespace,
-    inject: consentInjected,
-  }, SkillAuthConsentModal))
   ctx.provide('toolboxNavigation', { open: (tab: Parameters<UiActions['setTab']>[0] = 'teams') => { model.setTab(tab); ctx.layout.selectPanel('toolbox' as MainPanelId) } })
 }
 declare module '@deepseek-ai/cordis' { interface Context { toolboxNavigation: { open(tab?: Parameters<UiActions['setTab']>[0]): void } } }

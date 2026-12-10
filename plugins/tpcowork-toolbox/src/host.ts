@@ -19,7 +19,7 @@ declare module '@deepseek-ai/cordis' {
     toolboxMcp: McpApi
     toolboxTeams: TeamsApi
     toolboxInstaller: InstallerApi
-    toolboxTpcoworkHub: TpcoworkHubApi & Pick<ToolboxTpcoworkHub, 'dialCisco' | 'executeSkillAuthRequest' | 'isSkillVersionRevoked' | 'getSkillAuthPolicyStore' | 'getSkillAuthConsentQueue'>
+    toolboxTpcoworkHub: TpcoworkHubApi & Pick<ToolboxTpcoworkHub, 'dialCisco' | 'executeSkillAuthRequest' | 'getSkillAuthPolicyStore'>
   }
   interface Events { 'toolbox/changed'(change: Change): void }
 }

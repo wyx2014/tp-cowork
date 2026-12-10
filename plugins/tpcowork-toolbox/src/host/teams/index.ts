@@ -272,9 +272,6 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
       found.agent.followup(createUserMessage({ content: original.content, source: { kind: 'tpcowork-experts', runId: run.runId } }))
     })
   }
-  runningChoice(agent: Agent): TaskContext | null | undefined {
-    return this.runningChoices.get(agent)
-  }
   async drain(agent: Agent): Promise<void> {
     await this.cleanup.get(agent)
     await this.release(agent)
@@ -301,7 +298,6 @@ export function apply(ctx: Context): void {
   // Host-only rerun is exposed by the experts Remote delegate, retaining a single admission owner.
   ctx.provide('toolboxTeamRerun', (request: { sessionId: string }, signal: AbortSignal) => tasks.rerun(request, signal))
   ctx.provide('toolboxTeamCleanup', (agent: Agent) => tasks.drain(agent))
-  ctx.provide('toolboxRunningChoice', (agent: Agent) => tasks.runningChoice(agent))
   ctx.effect(() => () => tasks.dispose())
 }
-declare module '@deepseek-ai/cordis' { interface Context { toolboxTeamCleanup: (agent: Agent) => Promise<void>; toolboxTeamRerun: (request: { sessionId: string }, signal: AbortSignal) => Promise<void>; toolboxRunningChoice: (agent: Agent) => TaskContext | null | undefined } }
+declare module '@deepseek-ai/cordis' { interface Context { toolboxTeamCleanup: (agent: Agent) => Promise<void>; toolboxTeamRerun: (request: { sessionId: string }, signal: AbortSignal) => Promise<void> } }

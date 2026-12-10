@@ -51,9 +51,17 @@ it('lets a skill script call an internal API as the user signed in to TP Cowork,
   const hubService = () => scaffold.ctx.get('toolboxTpcoworkHub')
   await expect.poll(() => hubService() !== undefined && 'DSH_TPCOWORK_API_URL' in scaffold.ctx.shellEnv.collect({}), { timeout: 30000 }).toBe(true)
 
-  // Exactly what the model's shell gets: the relay URL, its key and the Python launcher, never the token.
+  // Exactly what the model's shell gets: the relay URL, its key, static placeholder aliases, and the Python launcher, never the token.
   const environment = () => scaffold.ctx.shellEnv.collect({})
-  expect(Object.keys(environment()).filter(key => key.startsWith('DSH_TPCOWORK_')).sort()).toEqual(['DSH_TPCOWORK_API_KEY', 'DSH_TPCOWORK_API_URL', 'DSH_TPCOWORK_PYTHON'])
+  expect(Object.keys(environment()).filter(key => key.startsWith('DSH_TPCOWORK_')).sort()).toEqual([
+    'DSH_TPCOWORK_API_KEY',
+    'DSH_TPCOWORK_API_URL',
+    'DSH_TPCOWORK_BEARER_PLACEHOLDER',
+    'DSH_TPCOWORK_PYTHON',
+    'DSH_TPCOWORK_TOKEN_PLACEHOLDER',
+  ])
+  expect(environment().DSH_TPCOWORK_TOKEN_PLACEHOLDER).toBe('{{RAW_TOKEN}}')
+  expect(environment().DSH_TPCOWORK_BEARER_PLACEHOLDER).toBe('{{BEARER_TOKEN}}')
   const python = environment().DSH_TPCOWORK_PYTHON
   const whoami = join(toolbox, 'resources/skills/tpcowork-api-auth/scripts/whoami.py')
   const run = async (args = [whoami]) => {

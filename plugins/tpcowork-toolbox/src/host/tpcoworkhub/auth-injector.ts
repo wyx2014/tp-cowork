@@ -1,27 +1,43 @@
 /**
- * Shared placeholder substitution, header sanitization, outbound request execution (`redirect: 'manual'`),
- * and response/error token redaction used by BOTH Relay v2 (`/forward`) and `tp_auth_fetch`.
+ * Shared token placeholder substitution, header sanitization, outbound request execution
+ * (`redirect: 'manual'`), and response/error token redaction used by BOTH Relay `/forward`
+ * and `tp_auth_fetch`.
+ *
+ * Unified injection rule:
+ * 1. If `{{RAW_TOKEN}}` or `{{BEARER_TOKEN}}` appears anywhere in headers, URL query values,
+ *    or parsed JSON body string values, substitute all placeholders and preserve all other
+ *    caller business headers verbatim (including a vetted fixed `Authorization` header on
+ *    non-Hub targets).
+ * 2. If no placeholder appears anywhere and no non-empty `Authorization` header was supplied,
+ *    auto-inject `Authorization: Bearer <token>`.
+ * 3. If no placeholder appears anywhere on a non-Hub target yet the caller supplied a non-empty
+ *    `Authorization` header, fail fast with HTTP 400 (`invalid-authorization-header`) rather than
+ *    silently overwriting the business header or acting as an open proxy.
  */
-import type { SkillAuthInjectMode, SkillAuthTargetRule, SkillAuthTokenForm } from './skill-auth-policy.ts'
+import type { SkillAuthInjectMode, SkillAuthTokenForm } from './skill-auth-policy.ts'
+
+export const RAW_TOKEN_PLACEHOLDER = '{{RAW_TOKEN}}'
+export const BEARER_TOKEN_PLACEHOLDER = '{{BEARER_TOKEN}}'
 
 export const MAX_AUTH_REQUEST_BYTES = 2 * 1024 * 1024
 export const DEFAULT_MAX_AUTH_RESPONSE_BYTES = 8 * 1024 * 1024
-
-export type AuthInjectRequestMode = 'auto' | 'header' | 'template' | 'placeholder-only'
 
 export interface AuthPlaceholders {
   raw: string
   bearer: string
 }
 
+export const DEFAULT_AUTH_PLACEHOLDERS: Readonly<AuthPlaceholders> = {
+  raw: RAW_TOKEN_PLACEHOLDER,
+  bearer: BEARER_TOKEN_PLACEHOLDER,
+}
+
 export type AuthInjectionErrorCode =
   | 'body-too-large'
   | 'invalid-json-body'
+  | 'invalid-placeholder-location'
   | 'invalid-authorization-header'
   | 'lease-key-leak-blocked'
-  | 'inject-mode-denied'
-  | 'token-form-denied'
-  | 'placeholder-required'
   | 'response-too-large'
   | 'upstream-unreachable'
 
@@ -40,13 +56,10 @@ function defaultStatusFor(code: AuthInjectionErrorCode): number {
     case 'response-too-large':
       return 413
     case 'invalid-json-body':
+    case 'invalid-placeholder-location':
     case 'invalid-authorization-header':
     case 'lease-key-leak-blocked':
-    case 'placeholder-required':
       return 400
-    case 'inject-mode-denied':
-    case 'token-form-denied':
-      return 403
     case 'upstream-unreachable':
       return 502
   }
@@ -96,16 +109,12 @@ export interface PrepareAuthRequestInput {
   body?: Uint8Array | Buffer | string | undefined
   contentType?: string | undefined
   token: string
-  placeholders: AuthPlaceholders
-  mode: AuthInjectRequestMode
-  rule: Pick<SkillAuthTargetRule, 'inject' | 'tokenForms'>
-  /** Optional intersection from active skill `metadata.auth.inject`. */
-  allowedInject?: readonly SkillAuthInjectMode[]
+  placeholders?: AuthPlaceholders | undefined
   maxRequestBytes?: number
   /** True when the target origin is the active TP Cowork Hub itself (never passthrough caller Authorization). */
   isHubTarget?: boolean
-  /** Active Relay v2 lease key (`X-TPCowork-Key`) used to block accidental control-plane key leakage in Authorization. */
-  relayLeaseKey?: string
+  /** Active Relay key (`X-TPCowork-Key`) used to block accidental control-plane key leakage in Authorization. */
+  relayKey?: string
 }
 
 export interface PreparedAuthRequest {
@@ -117,14 +126,7 @@ export interface PreparedAuthRequest {
   tokenForms: SkillAuthTokenForm[]
   /** True when a vetted non-placeholder inbound Authorization header was preserved for a dual-auth upstream call. */
   passthroughAuthorization: boolean
-  /** True when a non-placeholder inbound Authorization header was stripped or overwritten by Host. */
-  strippedInboundAuthorization: boolean
-}
-
-export interface InspectAuthRequestResult {
-  injectModes: SkillAuthInjectMode[]
-  tokenForms: SkillAuthTokenForm[]
-  passthroughAuthorization: boolean
+  /** True when a non-placeholder inbound Authorization header was stripped by Host (e.g. Hub target). */
   strippedInboundAuthorization: boolean
 }
 
@@ -184,24 +186,12 @@ function substituteInString(
   location: SkillAuthInjectMode,
   placeholders: AuthPlaceholders,
   token: string,
-  effectiveInject: readonly SkillAuthInjectMode[],
-  tokenForms: readonly SkillAuthTokenForm[],
   usedLocations: Set<SkillAuthInjectMode>,
   usedForms: Set<SkillAuthTokenForm>,
 ): { value: string; replaced: boolean } {
   const hasBearer = placeholders.bearer.length > 0 && text.includes(placeholders.bearer)
   const hasRaw = placeholders.raw.length > 0 && text.includes(placeholders.raw)
   if (!hasBearer && !hasRaw) return { value: text, replaced: false }
-
-  if (!effectiveInject.includes(location)) {
-    throw new AuthInjectionError('inject-mode-denied', `Auth injection into "${location}" is not allowed by the target allowlist rule.`)
-  }
-  if (hasBearer && !tokenForms.includes('bearer')) {
-    throw new AuthInjectionError('token-form-denied', 'Bearer token form is not allowed by the target allowlist rule.')
-  }
-  if (hasRaw && !tokenForms.includes('raw')) {
-    throw new AuthInjectionError('token-form-denied', 'Raw token form is not allowed by the target allowlist rule.')
-  }
 
   let next = text
   if (hasBearer) {
@@ -220,19 +210,17 @@ function substituteJsonNode(
   node: unknown,
   placeholders: AuthPlaceholders,
   token: string,
-  effectiveInject: readonly SkillAuthInjectMode[],
-  tokenForms: readonly SkillAuthTokenForm[],
   usedLocations: Set<SkillAuthInjectMode>,
   usedForms: Set<SkillAuthTokenForm>,
   onReplaced: () => void,
 ): unknown {
   if (typeof node === 'string') {
-    const result = substituteInString(node, 'jsonBody', placeholders, token, effectiveInject, tokenForms, usedLocations, usedForms)
+    const result = substituteInString(node, 'jsonBody', placeholders, token, usedLocations, usedForms)
     if (result.replaced) onReplaced()
     return result.value
   }
   if (Array.isArray(node)) {
-    return node.map(item => substituteJsonNode(item, placeholders, token, effectiveInject, tokenForms, usedLocations, usedForms, onReplaced))
+    return node.map(item => substituteJsonNode(item, placeholders, token, usedLocations, usedForms, onReplaced))
   }
   if (node && typeof node === 'object') {
     const out: Record<string, unknown> = {}
@@ -240,7 +228,7 @@ function substituteJsonNode(
       if (hasPlaceholder(key, placeholders)) {
         throw new AuthInjectionError('invalid-json-body', 'Auth placeholders are not allowed inside JSON object keys.')
       }
-      out[key] = substituteJsonNode(value, placeholders, token, effectiveInject, tokenForms, usedLocations, usedForms, onReplaced)
+      out[key] = substituteJsonNode(value, placeholders, token, usedLocations, usedForms, onReplaced)
     }
     return out
   }
@@ -248,33 +236,17 @@ function substituteJsonNode(
 }
 
 /**
- * Validate request structure, body limit, allowed inject locations, and token forms WITHOUT touching a real token.
- * Useful before presenting a consent modal so invalid requests fail immediately and the modal shows exact inject modes.
- */
-export function inspectAuthRequest(input: Omit<PrepareAuthRequestInput, 'token'>): InspectAuthRequestResult {
-  const prepared = prepareAuthenticatedRequest({ ...input, token: '__tpcowork_inspect_preview_token__' })
-  return {
-    injectModes: prepared.injectModes,
-    tokenForms: prepared.tokenForms,
-    passthroughAuthorization: prepared.passthroughAuthorization,
-    strippedInboundAuthorization: prepared.strippedInboundAuthorization,
-  }
-}
-
-/**
- * Sanitize inbound headers, safely substitute auth placeholders across headers/query/parsed JSON body,
- * and apply `auto` / `header` default Bearer injection or dual-auth fixed Authorization passthrough.
+ * Sanitize inbound headers, safely substitute `{{RAW_TOKEN}}` / `{{BEARER_TOKEN}}` across headers,
+ * query values, and parsed JSON body strings, preserve vetted business headers (including fixed
+ * upstream `Authorization` on dual-auth non-Hub calls), or auto-inject `Authorization: Bearer`.
  */
 export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): PreparedAuthRequest {
   const method = input.method.toUpperCase()
   const maxRequestBytes = input.maxRequestBytes ?? MAX_AUTH_REQUEST_BYTES
+  const placeholders = input.placeholders ?? DEFAULT_AUTH_PLACEHOLDERS
   if (/[\r\n]/u.test(input.token)) {
     throw new AuthInjectionError('upstream-unreachable', 'Authentication token contains invalid control characters.', 500)
   }
-
-  const effectiveInject = input.allowedInject
-    ? input.rule.inject.filter(mode => input.allowedInject!.includes(mode))
-    : input.rule.inject
 
   const usedLocations = new Set<SkillAuthInjectMode>()
   const usedForms = new Set<SkillAuthTokenForm>()
@@ -291,8 +263,8 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
     if (STRIPPED_REQUEST_HEADERS.has(name)) continue
     if (name === 'content-type' && !observedContentType) observedContentType = value
     if (name === 'authorization') {
-      if (hasPlaceholder(value, input.placeholders)) {
-        const substituted = substituteInString(value, 'header', input.placeholders, input.token, effectiveInject, input.rule.tokenForms, usedLocations, usedForms)
+      if (hasPlaceholder(value, placeholders)) {
+        const substituted = substituteInString(value, 'header', placeholders, input.token, usedLocations, usedForms)
         if (substituted.replaced) {
           anyReplaced = true
           authHeaderSubstituted = true
@@ -300,11 +272,11 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
         }
         continue
       }
-      // Security redlines for non-placeholder inbound Authorization before deciding passthrough vs strip.
+      // Security redlines for non-placeholder inbound Authorization.
       if (/[\r\n]/u.test(value)) {
         throw new AuthInjectionError('invalid-authorization-header', 'Inbound Authorization header contains invalid control characters.')
       }
-      if (input.relayLeaseKey && input.relayLeaseKey.length > 0 && value.includes(input.relayLeaseKey)) {
+      if (input.relayKey && input.relayKey.length > 0 && value.includes(input.relayKey)) {
         throw new AuthInjectionError(
           'lease-key-leak-blocked',
           'Inbound Authorization header must not contain the TP Cowork relay key ($DSH_TPCOWORK_API_KEY).',
@@ -313,7 +285,7 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
       if (input.token.length >= 4 && value.includes(input.token)) {
         throw new AuthInjectionError(
           'invalid-authorization-header',
-          'Inbound Authorization header must not contain a raw TP Cowork login token; use auth placeholders instead.',
+          'Inbound Authorization header must not contain a raw TP Cowork login token; use {{RAW_TOKEN}} or {{BEARER_TOKEN}} instead.',
         )
       }
       if (input.isHubTarget) {
@@ -327,7 +299,7 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
       }
       continue
     }
-    const substituted = substituteInString(value, 'header', input.placeholders, input.token, effectiveInject, input.rule.tokenForms, usedLocations, usedForms)
+    const substituted = substituteInString(value, 'header', placeholders, input.token, usedLocations, usedForms)
     if (substituted.replaced) anyReplaced = true
     headers.set(name, substituted.value)
   }
@@ -339,10 +311,10 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
     let queryMutated = false
     const updatedParams: Array<[string, string]> = []
     for (const [paramKey, paramValue] of rawParams) {
-      if (hasPlaceholder(paramKey, input.placeholders)) {
-        throw new AuthInjectionError('inject-mode-denied', 'Auth placeholders are not allowed inside URL query parameter names.')
+      if (hasPlaceholder(paramKey, placeholders)) {
+        throw new AuthInjectionError('invalid-placeholder-location', 'Auth placeholders are not allowed inside URL query parameter names.')
       }
-      const substituted = substituteInString(paramValue, 'query', input.placeholders, input.token, effectiveInject, input.rule.tokenForms, usedLocations, usedForms)
+      const substituted = substituteInString(paramValue, 'query', placeholders, input.token, usedLocations, usedForms)
       if (substituted.replaced) {
         anyReplaced = true
         queryMutated = true
@@ -361,13 +333,10 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
   let finalBody = toBodyBytes(input.body, method, maxRequestBytes)
   if (finalBody && finalBody.byteLength > 0) {
     const bodyText = Buffer.from(finalBody).toString('utf8')
-    if (hasPlaceholder(bodyText, input.placeholders)) {
+    if (hasPlaceholder(bodyText, placeholders)) {
       const contentType = observedContentType ?? headers.get('content-type') ?? ''
       if (!isJsonContentType(contentType)) {
-        throw new AuthInjectionError('inject-mode-denied', 'Auth placeholders in request body require an application/json content type.')
-      }
-      if (!effectiveInject.includes('jsonBody')) {
-        throw new AuthInjectionError('inject-mode-denied', 'Auth injection into "jsonBody" is not allowed by the target allowlist rule.')
+        throw new AuthInjectionError('invalid-json-body', 'Auth placeholders in request body require an application/json content type.')
       }
       let parsedJson: unknown
       try {
@@ -377,10 +346,8 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
       }
       const replacedJson = substituteJsonNode(
         parsedJson,
-        input.placeholders,
+        placeholders,
         input.token,
-        effectiveInject,
-        input.rule.tokenForms,
         usedLocations,
         usedForms,
         () => { anyReplaced = true },
@@ -393,34 +360,25 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
     }
   }
 
-  // 4. Default / explicit header Bearer injection vs safe fixed Authorization passthrough
-  if ((!anyReplaced && (input.mode === 'auto' || input.mode === 'header')) || (input.mode === 'header' && !authHeaderSubstituted)) {
-    if (inboundPassthroughAuth !== undefined) strippedInboundAuthorization = true
-    if (!effectiveInject.includes('header')) {
-      throw new AuthInjectionError('inject-mode-denied', 'Auth injection into "header" is not allowed by the target allowlist rule.')
+  // 4. Unified Authorization finalization
+  if (anyReplaced) {
+    if (inboundPassthroughAuth !== undefined && !authHeaderSubstituted && !input.isHubTarget) {
+      headers.set('authorization', inboundPassthroughAuth)
+      passthroughAuthorization = true
+    } else if (inboundPassthroughAuth !== undefined) {
+      strippedInboundAuthorization = true
     }
-    if (!input.rule.tokenForms.includes('bearer')) {
-      throw new AuthInjectionError('token-form-denied', 'Bearer token form is not allowed by the target allowlist rule.')
-    }
+  } else if (inboundPassthroughAuth !== undefined) {
+    // Reject non-placeholder Authorization when no placeholder was found anywhere: never silently
+    // clobber caller's business Authorization and never turn the relay into an open passthrough proxy.
+    throw new AuthInjectionError(
+      'invalid-authorization-header',
+      '未检测到 {{RAW_TOKEN}} 或 {{BEARER_TOKEN}} 占位符，但请求携带了自定义 Authorization 头。若需自动注入员工 Token，请移除 Authorization 头；若为双层鉴权，请在 Query、JSON Body 或自定义请求头中放入占位符。',
+    )
+  } else {
     headers.set('authorization', `Bearer ${input.token}`)
     usedLocations.add('header')
     usedForms.add('bearer')
-    anyReplaced = true
-  } else if (!anyReplaced && (input.mode === 'placeholder-only' || input.mode === 'template')) {
-    throw new AuthInjectionError(
-      'placeholder-required',
-      'No auth placeholder was found in headers, query, or JSON body while running in placeholder-only/template mode.',
-    )
-  } else if (inboundPassthroughAuth !== undefined) {
-    if (!authHeaderSubstituted && !input.isHubTarget) {
-      // Another location (jsonBody / query / custom header) already substituted a valid user hub-token
-      // placeholder, so preserve the caller's vetted fixed Authorization header verbatim without adding
-      // 'header' to usedLocations (least-privilege dual-auth).
-      headers.set('authorization', inboundPassthroughAuth)
-      passthroughAuthorization = true
-    } else {
-      strippedInboundAuthorization = true
-    }
   }
 
   return {
