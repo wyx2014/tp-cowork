@@ -1,9 +1,9 @@
 """Call internal APIs as the user who is signed in to TP Cowork.
 
 Supports both:
-1. Universal allowlisted forwarding (`forward()` with `{{RAW_TOKEN}}` / `{{BEARER_TOKEN}}`,
-   also pre-installed globally via `from tpcowork_auth import get, post`).
-2. Legacy alias routing (`call("hub", "/tpcoworkapi/convex/query", ...)` and static `tpcoworkhub.apis`).
+1. Universal allowlisted forwarding (`forward()` with `{{RAW_TOKEN}}` / `{{BEARER_TOKEN}}`;
+   new skills should import the pre-installed `tpcowork_auth` module directly).
+2. Built-in alias routing (`call("hub", "/tpcoworkapi/convex/query", ...)` and static `tpcoworkhub.apis`).
 
 Your script never sees the user's real login token. Only the Python standard library is used.
 """
@@ -13,8 +13,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-TOKEN_PLACEHOLDER = os.environ.get("DSH_TPCOWORK_TOKEN_PLACEHOLDER") or "{{RAW_TOKEN}}"
-BEARER_PLACEHOLDER = os.environ.get("DSH_TPCOWORK_BEARER_PLACEHOLDER") or "{{BEARER_TOKEN}}"
+TOKEN_PLACEHOLDER = "{{RAW_TOKEN}}"
+BEARER_PLACEHOLDER = "{{BEARER_TOKEN}}"
 
 
 class LoginRequired(Exception):
@@ -55,15 +55,15 @@ def call(api, path, method="GET", params=None, json=None, headers=None, timeout=
     return _send(request, timeout)
 
 
-def forward(method, target_url, params=None, json=None, data=None, headers=None, auth_mode=None, timeout=30):
+def forward(method, target_url, params=None, json=None, data=None, headers=None, timeout=30, **_compat):
     """Forward an HTTP request to an allowlisted `target_url` via `/forward`.
 
     Put `{{RAW_TOKEN}}` or `{{BEARER_TOKEN}}` in `headers`, `params`, or `json` string fields to
     substitute the user's token while preserving all other business headers (including a fixed
     upstream `Authorization` header on non-Hub targets). Omit placeholders and `Authorization` to
-    auto-inject `Authorization: Bearer <token>`. `auth_mode` is kept for backward compatibility.
+    auto-inject `Authorization: Bearer <token>`.
     """
-    _ = auth_mode
+    _ = _compat
     base = os.environ.get("DSH_TPCOWORK_API_URL")
     key = os.environ.get("DSH_TPCOWORK_API_KEY")
     if not base or not key:
