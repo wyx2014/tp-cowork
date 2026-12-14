@@ -75,8 +75,11 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
       }
       const prior = readRun(agent.session.snapshotEvents())
       const rerun = this.reruns.delete(agent.id)
+      const preloadedMcpNotice = context.mcp.length
+        ? `本次消息已预挂载的 MCP：${context.mcp.map(item => item.id).join('、')}。`
+        : ''
       let notice = context.team ? skillText : step === 1 || changed
-        ? `本次消息的技能：${context.skills.map(item => item.id).join('、') || '无'}。本次消息的 MCP：${context.mcp.map(item => item.id).join('、') || '无'}。\n后续执行以本次选择为准，已取消的历史技能不再作为本次任务指令。\n${skillText}` : ''
+        ? `本次消息的技能：${context.skills.map(item => item.id).join('、') || '无'}。${preloadedMcpNotice}\n后续执行以本次选择为准，已取消的历史技能不再作为本次任务指令。\n${skillText}` : ''
       if (context.team && (!prior || rerun)) {
         if (!agent.ctx.tools.get('present', agent) || !agent.ctx.tools.get('todo_write', agent)) throw new Error('experts/delivery-tools-unavailable')
         signal.throwIfAborted()

@@ -18,8 +18,16 @@ import { DEFAULT_HUB_TOKEN_BINDINGS, type GatewayMcpConnection } from './gateway
 import { parseDefinition, editorEntrySchema, importRequestSchema, idSchema } from './schema.ts'
 import { hostContribution } from './remote.ts'
 import { filterOversizedMcpTools } from './tool-filter.ts'
+import {
+  registerMcpCatalogAndTool,
+  type DynamicMcpHost,
+  type McpCatalogEntry,
+  type McpCatalogSnapshot,
+  type McpMountResult,
+} from './catalog-tool.ts'
 import { emitDiagnosticLog, sanitizeUrlForLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 export { defaultMcpDefinitions } from './defaults.ts'
+export { USE_MCP_TOOL_NAME } from './catalog-tool.ts'
 
 export const name = 'toolbox-mcp'
 export const inject = ['typert', 'settings', 'tools', 'credentials']
@@ -81,7 +89,7 @@ export interface McpTaskRuntime {
 }
 declare module '@deepseek-ai/cordis' { interface Context { toolboxMcpRuntime: McpTaskRuntime } }
 
-export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRuntime {
+export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRuntime, DynamicMcpHost {
   private revision = 1
   private tail: Promise<unknown> = Promise.resolve()
   private closed = false
@@ -94,6 +102,10 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   private readonly probes = new Map<string, Activity>()
   private readonly pinned = new WeakMap<object, Map<string, string>>()
   private readonly sessions = new WeakSet<object>()
+  private readonly openTaskServers = new WeakMap<object, Set<string>>()
+  private readonly dynamicLeases = new Map<object, Map<string, TaskMcpLease>>()
+  private readonly pendingDynamic = new Map<object, Map<string, Promise<McpMountResult>>>()
+  private readonly dynamicCleanup = new Map<object, Promise<void>>()
   /** Gateway-managed servers by catalog id. */
   private readonly gateway = new Map<string, { connection: GatewayMcpConnection; row: AvailableMcpRecord }>()
   private gatewayLoading = false
@@ -532,10 +544,231 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     if (successful && !activity.controller.signal.aborted && result.configRevision === row.revision) result.toolCount = successful.toolCount
     return result
   }
+  private isVisible(row: AvailableMcpRecord): boolean {
+    return row.definition.origin === 'custom' || row.managed === true
+  }
+  private exposedToolsForServer(agent: Agent, serverId: string): string[] {
+    const { kept } = filterOversizedMcpTools(this.ctx.tools.schemas(agent))
+    const prefix = `mcp__${serverId}__`
+    return kept.map(tool => tool.name).filter(name => name.startsWith(prefix)).sort()
+  }
+  private installToolFilter(scopeCtx: Context, key: object): void {
+    const tools = scopeCtx.get('tools')
+    let deniedTools = tools ? filterOversizedMcpTools(tools.schemas(key)).deniedNames : new Set<string>()
+    scopeCtx.on('system-prompt/assemble', async (_assembly, _request, next) => {
+      const result = await next()
+      const { kept, deniedNames } = filterOversizedMcpTools(result.tools)
+      deniedTools = deniedNames
+      if (kept.length === result.tools.length) return result
+      return { ...result, tools: kept }
+    })
+    if (tools) {
+      scopeCtx.effect(() => tools.guard(exec => {
+        if (deniedTools.has(exec.name)) {
+          return `Tool "${exec.name}" is pruned to keep session tool schemas compact; use the active tools listed in this session.`
+        }
+        return undefined
+      }))
+    }
+  }
+  async catalogSnapshot(): Promise<McpCatalogSnapshot> {
+    if (this.closed) return { entries: [], complete: true }
+    if (this.gatewayLoading) return { entries: [], complete: false }
+    const now = Date.now()
+    const candidates = this.records().filter(row => {
+      if (!this.isVisible(row) || !row.definition.enabled) return false
+      if (row.managed) {
+        const managed = this.gateway.get(row.definition.id)
+        const expiresAt = managed?.connection.expiresAt ?? Infinity
+        if (!managed || managed.row !== row || Number.isNaN(expiresAt) || now >= expiresAt) return false
+      }
+      return true
+    })
+    const evaluated = await Promise.all(candidates.map(async row => ({ row, item: await this.item(row) })))
+    const entries: McpCatalogEntry[] = []
+    for (const { row, item } of evaluated) {
+      const ready = item.readiness.state === 'ready'
+        || (item.readiness.state === 'checking' && item.readiness.reasons.length === 0)
+      if (!ready) continue
+      const description = row.managed ? this.gateway.get(row.definition.id)?.connection.description : undefined
+      entries.push({
+        id: row.definition.id,
+        label: row.definition.label,
+        ...(description ? { description } : {}),
+      })
+    }
+    return { entries, complete: !this.gatewayLoading }
+  }
+  private async closeDynamicServer(key: object, serverId: string): Promise<void> {
+    const perAgent = this.dynamicLeases.get(key)
+    const lease = perAgent?.get(serverId)
+    if (!lease) return
+    perAgent!.delete(serverId)
+    if (perAgent!.size === 0) this.dynamicLeases.delete(key)
+    await lease.close()
+  }
+  releaseDynamicAgent(agent: Agent): void {
+    const perAgent = this.dynamicLeases.get(agent)
+    const previous = this.dynamicCleanup.get(agent)
+    if (!perAgent?.size && !previous) return
+    const leases = perAgent ? [...perAgent.values()] : []
+    this.dynamicLeases.delete(agent)
+    const work = Promise.resolve(previous)
+      .catch(() => {})
+      .then(() => Promise.allSettled(leases.map(lease => lease.close())))
+      .then(() => {})
+    this.dynamicCleanup.set(agent, work)
+    void work.finally(() => {
+      if (this.dynamicCleanup.get(agent) === work) this.dynamicCleanup.delete(agent)
+    })
+  }
+  async mountDynamicServer(agent: Agent, serverId: string, signal: AbortSignal): Promise<McpMountResult> {
+    if (this.closed) throw new Error('toolbox/mcp-disposed')
+    signal.throwIfAborted()
+    await this.dynamicCleanup.get(agent)
+    signal.throwIfAborted()
+    if (this.openTaskServers.get(agent)?.has(serverId)) {
+      const row = this.records().find(entry => entry.definition.id === serverId)
+      return { id: serverId, label: row?.definition.label ?? serverId, tools: this.exposedToolsForServer(agent, serverId), alreadyMounted: true }
+    }
+    const existing = this.dynamicLeases.get(agent)?.get(serverId)
+    if (existing && !existing.signal.aborted) {
+      const row = this.records().find(entry => entry.definition.id === serverId)
+      return { id: serverId, label: row?.definition.label ?? serverId, tools: this.exposedToolsForServer(agent, serverId), alreadyMounted: true }
+    }
+    const inflight = this.pendingDynamic.get(agent)?.get(serverId)
+    if (inflight) {
+      const result = await inflight
+      signal.throwIfAborted()
+      return { ...result, alreadyMounted: true }
+    }
+    const row = this.records().find(entry => entry.definition.id === serverId)
+    if (!row) throw new Error(`MCP server "${serverId}" is not found or no longer available.`)
+    if (!this.isVisible(row)) throw new Error(`MCP server "${serverId}" is not available for session use.`)
+    if (!row.definition.enabled) throw new Error(`MCP server "${serverId}" is disabled.`)
+    if (row.managed) {
+      const managed = this.gateway.get(serverId)
+      const expiresAt = managed?.connection.expiresAt ?? Infinity
+      if (!managed || managed.row !== row || Number.isNaN(expiresAt) || Date.now() >= expiresAt) {
+        throw new Error(`MCP server "${serverId}" authorization is expired or unavailable; please sign in again.`)
+      }
+    }
+    const ready = await this.item(row)
+    signal.throwIfAborted()
+    if (ready.readiness.state === 'blocked') {
+      const reasons = ready.readiness.reasons.map(reason => reason.message).join(' ')
+      throw new Error(`MCP server "${serverId}" is not ready: ${reasons || 'needs configuration.'}`)
+    }
+
+    const work = (async (): Promise<McpMountResult> => {
+      const lifetime = new AbortController()
+      const activity = this.activity([serverId], lifetime.signal)
+      const scope = createScope(agent.ctx, agent)
+      let leaseRef: TaskMcpLease | undefined
+      let stopping: Promise<void> | undefined
+      const removeLease = () => {
+        const map = this.dynamicLeases.get(agent)
+        if (map && leaseRef && map.get(serverId) === leaseRef) {
+          map.delete(serverId)
+          if (map.size === 0) this.dynamicLeases.delete(agent)
+        }
+      }
+      const close = () => stopping ??= Promise.resolve().then(async () => {
+        removeLease()
+        activity.controller.abort()
+        await scope.dispose()
+        this.finish(activity)
+      })
+      leaseRef = { close, signal: activity.controller.signal }
+      const cancel = () => { void close().catch(() => {}) }
+      activity.controller.signal.addEventListener('abort', cancel, { once: true })
+      scope.ctx.on('agent/disposed', ({ agent: disposed }) => { if (disposed === agent) return close() })
+      scope.ctx.effect(() => () => {
+        removeLease()
+        activity.controller.signal.removeEventListener('abort', cancel)
+        activity.controller.abort()
+        this.finish(activity)
+      })
+      activity.close = close
+
+      const startedAt = Date.now()
+      const onConnectAbort = () => { void close().catch(() => {}) }
+      signal.addEventListener('abort', onConnectAbort, { once: true })
+      try {
+        signal.throwIfAborted()
+        const token = {}
+        try {
+          await this.connectRecord(scope.ctx, row, activity.controller.signal, snapshot => {
+            this.observe(token, serverId, snapshot)
+            if (snapshot.state === 'error') void close().catch(() => {})
+          })
+        } catch (error) {
+          if (!activity.controller.signal.aborted && !signal.aborted && error instanceof McpConnectError) {
+            this.lastFailure.set(serverId, error.reason)
+            this.changed(serverId)
+          }
+          throw error
+        }
+        signal.throwIfAborted()
+        activity.controller.signal.throwIfAborted()
+        const current = this.records().find(entry => entry.definition.id === serverId)
+        if (!current || !current.definition.enabled || current.revision !== row.revision) {
+          throw new Error(`MCP server "${serverId}" configuration changed during connection; please retry.`)
+        }
+        this.installToolFilter(scope.ctx, agent)
+        let perAgent = this.dynamicLeases.get(agent)
+        if (!perAgent) {
+          perAgent = new Map()
+          this.dynamicLeases.set(agent, perAgent)
+        }
+        perAgent.set(serverId, leaseRef)
+        return {
+          id: serverId,
+          label: row.definition.label,
+          tools: this.exposedToolsForServer(agent, serverId),
+          alreadyMounted: false,
+        }
+      } catch (error) {
+        emitDiagnosticLog(this.ownerCtx, {
+          level: signal.aborted || activity.controller.signal.aborted ? 'warn' : 'error',
+          module: 'mcp',
+          event: 'mcp.use_mcp.failed',
+          msg: `Failed to dynamically mount MCP '${serverId}' for session '${agent.id}'.`,
+          sessionId: agent.id,
+          durationMs: Date.now() - startedAt,
+          data: { serverId, aborted: signal.aborted || activity.controller.signal.aborted },
+          error,
+        })
+        await close()
+        if (error instanceof McpConnectError) throw error
+        if (error instanceof Error && error.message.startsWith('MCP server ')) throw error
+        throw new Error(`MCP server "${serverId}" failed to connect or was cancelled.`)
+      } finally {
+        signal.removeEventListener('abort', onConnectAbort)
+      }
+    })()
+
+    let perAgentPending = this.pendingDynamic.get(agent)
+    if (!perAgentPending) {
+      perAgentPending = new Map()
+      this.pendingDynamic.set(agent, perAgentPending)
+    }
+    perAgentPending.set(serverId, work)
+    try {
+      return await work
+    } finally {
+      if (perAgentPending.get(serverId) === work) perAgentPending.delete(serverId)
+      if (perAgentPending.size === 0 && this.pendingDynamic.get(agent) === perAgentPending) {
+        this.pendingDynamic.delete(agent)
+      }
+    }
+  }
   async openTask(context: TaskContext, agentCtx: Context, signal: AbortSignal): Promise<TaskMcpLease> {
     if (this.closed) throw new Error('toolbox/mcp-disposed')
     const key = scopeOf(agentCtx)
     if (!key || (key as Agent).id !== context.sessionId) throw new Error('toolbox/mcp-agent-scope-mismatch')
+    await this.dynamicCleanup.get(key)
+    signal.throwIfAborted()
     const pin = JSON.stringify({ taskId: context.taskId, mcp: context.mcp })
     const pins = this.pinned.get(key) ?? new Map<string, string>()
     if (pins.has(context.taskId) && pins.get(context.taskId) !== pin) throw new Error('toolbox/mcp-selection-fixed: 已提交的任务快照不能更改 MCP 选择。')
@@ -548,14 +781,17 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       }
       return row
     })
+    for (const row of rows) await this.closeDynamicServer(key, row.definition.id)
+    signal.throwIfAborted()
     pins.set(context.taskId, pin); this.pinned.set(key, pins); this.sessions.add(key)
+    this.openTaskServers.set(key, new Set(rows.map(row => row.definition.id)))
     const activity = this.activity(rows.map(row => row.definition.id), signal)
     const scope = createScope(agentCtx, key)
     let stopping: Promise<void> | undefined
     const close = () => stopping ??= Promise.resolve().then(async () => {
       activity.controller.abort()
       await scope.dispose()
-      this.sessions.delete(key); this.finish(activity)
+      this.openTaskServers.delete(key); this.sessions.delete(key); this.finish(activity)
     })
     const cancel = () => { void close().catch(() => {}) }
     activity.controller.signal.addEventListener('abort', cancel, { once: true })
@@ -563,7 +799,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     scope.ctx.effect(() => () => {
       activity.controller.signal.removeEventListener('abort', cancel)
       activity.controller.abort()
-      this.sessions.delete(key); this.finish(activity)
+      this.openTaskServers.delete(key); this.sessions.delete(key); this.finish(activity)
     })
     // A management disable/remove stops this task's complete MCP scope.
     activity.close = close
@@ -593,23 +829,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       // Revalidate at the end of asynchronous preparation; no stale config can reach execution.
       for (const row of rows) if (this.find(row.definition.id).revision !== row.revision) throw new Error('toolbox/mcp-stale-config')
       // Prune oversized Juyuan MCP schemas in task sessions while leaving probe discovery and other MCPs intact.
-      const tools = scope.ctx.get('tools')
-      let deniedTools = tools ? filterOversizedMcpTools(tools.schemas(key)).deniedNames : new Set<string>()
-      scope.ctx.on('system-prompt/assemble', async (_assembly, _request, next) => {
-        const result = await next()
-        const { kept, deniedNames } = filterOversizedMcpTools(result.tools)
-        deniedTools = deniedNames
-        if (kept.length === result.tools.length) return result
-        return { ...result, tools: kept }
-      })
-      if (tools) {
-        scope.ctx.effect(() => tools.guard(exec => {
-          if (deniedTools.has(exec.name)) {
-            return `Tool "${exec.name}" is pruned to keep session tool schemas compact; use the active tools listed in this session.`
-          }
-          return undefined
-        }))
-      }
+      this.installToolFilter(scope.ctx, key)
       return { close, signal: activity.controller.signal }
     } catch (error) {
       emitDiagnosticLog(this.ownerCtx, {
@@ -632,6 +852,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
   }
   async reconfigure(): Promise<void> {
     await Promise.all([...this.active].map(activity => activity.close()))
+    this.dynamicLeases.clear()
     this.observations.clear(); this.lastFailure.clear(); this.discovered.clear(); this.lastConnectedAt.clear(); this.changed()
   }
   async dispose(): Promise<void> {
@@ -650,6 +871,7 @@ export function applyMcpModule(ctx: Context, config: Config, retireBundled = fal
   ctx.typert.register(hostContribution)
   const service = new ToolboxMcp(ctx, config, retireBundled)
   ctx.provide('toolboxMcpRuntime', service)
+  registerMcpCatalogAndTool(ctx, service)
   let servers = JSON.stringify(config.servers.get())
   ctx.on('settings/document-updated', ns => {
     if (ns !== config.settingsEntry) return

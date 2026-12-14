@@ -40,6 +40,14 @@ try {
 
 运行结束、取消、异常断开、Agent scope 销毁、配置/凭证变化及模块卸载都会关闭连接并撤销能力；`close()` 幂等且等待清理。运行器必须观察 `lease.signal`，不能在 MCP 异常撤销后继续把任务记为成功。TaskContext 的持久化、重启 interrupted 状态和首次提交事务由 T6 负责；重启不自动重新建立旧任务连接。
 
+## 对话按需发现与挂载（`<available_mcps>` + `use_mcp`）
+
+为与 `@deepseek-ai/dsh-tool-skill` 的渐进式披露对齐，用户在普通聊天中即使不通过 `/connectors` 预选 MCP，模型也可按需发现并连接所有已启用且就绪的可见 MCP（托管 Streamable HTTP 与自定义 stdio/HTTP）：
+
+- **轻量目录注入（`src/host/mcp/catalog-tool.ts`）**：`applyMcpModule` 在 `agent/pre-step` 检查 `ctx.tools.get('use_mcp', agent)` 可见性，对目录做 digest 去重后注入 `<system-reminder><available_mcps>...</available_mcps></system-reminder>`（含 `id`、`label` 及托管服务可选 `description`）；网关加载未完成时不发布不完整快照，登出/停用导致全部不可用时追加空目录作废旧列表。
+- **按需挂载工具 `use_mcp({ id })`**：校验可见性、启用状态、非阻塞就绪状态与托管有效期后，复用 `connectRecord` 与 `filterOversizedMcpTools` 按 `(agent, serverId)` 幂等挂载到当前 Agent scope，并返回已注册的工具名列表；DSH `AgentLoop` 在同轮下一步自动重装工具供模型直接调用。
+- **共存与自动释放**：动态挂载与 `/connectors` 预选（`openTask`）各自持有独立 child scope，同轮可叠加挂载多个 MCP 且对已挂载服务幂等返回；回合结束 `agent/status === 'idle'`、`agent/disposed`、登出/过期/切号、停用/修改/删除及凭证变更时自动关闭动态连接并撤销工具。专家团队 `synthesis`/`revision` 阶段通过 `tools.restrict({ deny: ['use_mcp'] })` 与 `filterTeamTools` 同时屏蔽工具和 `<available_mcps>`。
+
 ## 登录后的聚源连接
 
 新版工具箱启动时清理旧版随包注册的 MCP，本地用户自建的连接继续由 DSH settings 管理。`defaultMcpDefinitions()` 仍可用于构造旧版定义以验证升级兼容。

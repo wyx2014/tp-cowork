@@ -36,7 +36,7 @@ import {
 } from './native-presentation.ts'
 import { emitDiagnosticLog } from '../../tpcowork-diagnostics/src/logger.ts'
 import { renderInvestmentReportHtml } from './report-html.ts'
-import { filterTeamTools, shouldMountChildMcp, stepBudgetNotice } from './tool-policy.ts'
+import { filterTeamTools, shouldMountChildMcp, stepBudgetNotice, USE_MCP_TOOL_NAME } from './tool-policy.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -377,8 +377,14 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       this.childMeta.set(agent.id, meta)
       // The parent step's model is captured before the workflow starts.
       if (live.selection) agent.ctx.effect(() => installModelSelection(agent.ctx, { current: live.selection, assembled: undefined }))
-      // Child subagent todos are invisible in parent UI, and subagents must never send external emails directly.
-      const deniedChildTools = ['todo_write', 'tp_email_send'].filter(toolName => Boolean(agent.ctx.tools.get(toolName, agent)))
+      // Child subagent todos are invisible in parent UI, subagents must never send external emails directly,
+      // and non-MCP research stages (synthesis/revision) also deny `use_mcp` so neither the tool nor `<available_mcps>` appears.
+      const allowChildMcp = shouldMountChildMcp(team.mode, phase)
+      const deniedChildTools = [
+        'todo_write',
+        'tp_email_send',
+        ...(allowChildMcp ? [] : [USE_MCP_TOOL_NAME]),
+      ].filter(toolName => Boolean(agent.ctx.tools.get(toolName, agent)))
       if (deniedChildTools.length > 0) {
         agent.ctx.effect(() => agent.ctx.tools.restrict({ deny: deniedChildTools }))
       }
