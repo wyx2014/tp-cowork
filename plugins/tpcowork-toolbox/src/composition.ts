@@ -13,6 +13,7 @@ import { SkillError } from './host/installer/errors.ts'
 import type { InitializationIssue } from './contracts/index.ts'
 import * as TpcoworkHub from './host/tpcoworkhub/index.ts'
 import * as Teams from './host/teams/index.ts'
+import * as Email from './host/email/index.ts'
 import { DefaultInitialization, initializationCode } from './initialization.ts'
 import { bundledPythonPath } from './runtime-paths.ts'
 
@@ -149,6 +150,7 @@ export function composeToolbox(ctx: Context, config: Config): void {
     inner.inject(['tools', 'credentials'], mcpCtx => applyMcpModule(mcpCtx, { ...config.mcp, settingsEntry: config.settingsEntry, settingsPath: ['mcp'] }, true))
     mountOptionalModule(inner, TpcoworkHub, config.tpcoworkhub)
     mountOptionalModule(inner, Teams, undefined)
+    mountOptionalModule(inner, Email, undefined)
     inner.inject(['toolboxInstaller', 'toolboxSkills'], async defaultsCtx => {
       const initialization = new DefaultInitialization(defaultsCtx, signal => initializeDefaults(defaultsCtx, config, signal))
       defaultsCtx.provide('toolboxInitialization', initialization)

@@ -19,6 +19,7 @@ const TEXT_AUTH_SCHEME = /(\b(?:Authorization|Proxy-Authorization)\s*[:=]\s*["']
 const TEXT_AUTH_RAW = /((?:^|[{,\s])(?:Authorization|Proxy-Authorization)\s*:\s*)(?!(?:Bearer|Basic|Digest|Token)\b)(?!\[REDACTED\])([^\s"',;}\])\\][^\r\n"',;}\])\\]*)/gimu
 const STANDALONE_BEARER = /\b(Bearer)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/giu
 const STANDALONE_BASIC = /\b(Basic)\s+(?!\[REDACTED\])[A-Za-z0-9+/]+=*/giu
+const SMTP_AUTH_SECRET = /\b(AUTH\s+(?:PLAIN|LOGIN))\s+(?!\[REDACTED\])[A-Za-z0-9+/=]{4,}/giu
 
 const JSON_HEADER_SECRET = /("(?:cookie|set-cookie|x-api-key|x_api_key|x-tpcowork-key|x_tpcowork_key|x-tpcowork-lease-key|x_tpcowork_lease_key)"\s*:\s*")(?:[^"\\]|\\.)*"/giu
 const TEXT_HEADER_SECRET = /((?:^|[\r\n])\s*(?:Set-Cookie|Cookie|x-api-key|x-tpcowork-key|x-tpcowork-lease-key)\s*:\s*)(?!\[REDACTED\])(\S[^\r\n\\]*)/gimu
@@ -121,6 +122,7 @@ export function maskSecrets(text: string): string {
     .replace(TEXT_AUTH_RAW, `$1${MASK}`)
     .replace(STANDALONE_BEARER, `$1 ${MASK}`)
     .replace(STANDALONE_BASIC, `$1 ${MASK}`)
+    .replace(SMTP_AUTH_SECRET, `$1 ${MASK}`)
     .replace(JSON_HEADER_SECRET, `$1${MASK}"`)
     .replace(TEXT_HEADER_SECRET, `$1${MASK}`)
     .replace(INLINE_HEADER_SECRET, `$1${MASK}`)

@@ -9,6 +9,7 @@ vi.mock('electron', () => ({
   dialog: { showMessageBox: fixture.prompt, showSaveDialog: vi.fn(async () => ({ canceled: true })), showErrorBox: vi.fn() }, shell: { showItemInFolder: fixture.reveal },
   BrowserWindow: vi.fn(), desktopCapturer: {}, ipcMain: { on: vi.fn(), off: vi.fn(), handle: vi.fn(), removeHandler: vi.fn() },
   Menu: { buildFromTemplate: vi.fn() }, nativeImage: {}, powerMonitor: { on: vi.fn(), off: vi.fn() },
+  safeStorage: { isEncryptionAvailable: vi.fn(() => false), getSelectedStorageBackend: vi.fn(() => 'basic_text') },
   screen: { getPrimaryDisplay: vi.fn(), on: vi.fn(), off: vi.fn() }, session: {}, Tray: vi.fn(),
 }))
 const { createDesktopBrowser } = await import('../../../scripts/linux-desktop-utilities.mjs')

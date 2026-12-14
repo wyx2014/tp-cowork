@@ -1,4 +1,5 @@
-import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, session, shell, Tray, webContents } from 'electron';
+import * as electron from 'electron';
+const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, session, shell, Tray, webContents } = electron;
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile, copyFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -13,6 +14,8 @@ import { WindowZoom } from './window-zoom.js';
 import { createDesktopDiagnostics } from '../../tpcowork-diagnostics/src/desktop.ts';
 // dsh-pet hosts transparent desktop pet windows inside the main process so intranet installs need no second Electron binary.
 import { createDesktopPetHost } from '../../dsh-pet/src/desktop/host.ts';
+// Host secret vault bridge uses Electron OS keystore (safeStorage) without starting browser storage.
+import { createDesktopSecretVault } from '../../tpcowork-toolbox/native/secret-vault-desktop.ts';
 import { beginBrowserNavigation, trackBrowserNavigation } from './navigation.js';
 
 const SCOPE = 'dsh-desktop';
@@ -41,12 +44,17 @@ export function createDesktopBrowser(options) {
     { BrowserWindow, desktopCapturer, ipcMain, Menu, nativeImage, powerMonitor, screen, session, shell, Tray },
     { window: options.window },
   );
+  const secrets = createDesktopSecretVault(electron.safeStorage);
   let browser;
   const live = () => browser ??= new DesktopBrowser(options);
   return {
     willAttach: (...args) => live().willAttach(...args),
     didAttach: (...args) => live().didAttach(...args),
-    handleHost: (value, reply) => (pet.handles(value) ? pet.handleHost(value, reply) : live().handleHost(value, reply)),
+    handleHost: (value, reply) => (secrets.handles(value)
+      ? secrets.handleHost(value, reply)
+      : pet.handles(value)
+        ? pet.handleHost(value, reply)
+        : live().handleHost(value, reply)),
     request: (op, payload) => {
       if (op === 'windowZoom') return zoom.request(payload);
       if (op === 'diagnostics') return diagnostics.request(payload);

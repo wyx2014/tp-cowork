@@ -102,14 +102,16 @@
     }
   },
   "dependencies": {
-    "@playwright/mcp": "0.0.30",
     "@modelcontextprotocol/sdk": "1.12.1",
+    "@playwright/mcp": "0.0.30",
+    "postal-mime": "4.2.1",
     "zod": "3.25.76",
     "zod-to-json-schema": "3.24.6"
   },
   "bundleDependencies": [
     "@playwright/mcp",
     "@modelcontextprotocol/sdk",
+    "postal-mime",
     "zod",
     "zod-to-json-schema"
   ]

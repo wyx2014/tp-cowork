@@ -81,6 +81,9 @@ it('provides self-contained tpcoworkDiagnostics, writes 0o600 host-*.jsonl with 
     code: 500,
     nested: { token: '[REDACTED]' },
   })
+  // SMTP AUTH PLAIN / AUTH LOGIN base64 payloads are redacted while keeping mechanism name.
+  expect(maskSecrets('SMTP failed after AUTH PLAIN AGFsaWNlAHNlY3JldA==')).toBe('SMTP failed after AUTH PLAIN [REDACTED]')
+  expect(maskSecrets('SMTP failed after AUTH LOGIN dXNlcg==')).toBe('SMTP failed after AUTH LOGIN [REDACTED]')
 })
 
 it('replays Cordis startup buffer once each and subscribes directly to agent/error without throwing', async () => {

@@ -2,6 +2,7 @@
 import { teamZh, teamEn } from './teams/locales.ts'
 import { mcpZh, mcpEn } from './mcp-locales.ts'
 import { callZh, callEn } from './call-locales.ts'
+import { emailZh, emailEn } from './email-locales.ts'
 import { skillZh, skillEn } from './skill-locales.ts'
 import { suggestionsZh, suggestionsEn } from './suggestions/locales.ts'
 
@@ -14,6 +15,7 @@ export const zh = {
   ...suggestionsZh,
   ...skillZh,
   ...callZh,
+  ...emailZh,
   ...mcpZh,
   ...teamZh,
   sidebarLabel: '专家 · 技能 · 连接器',
@@ -101,6 +103,7 @@ export const en: Record<UiKey, string> = {
   ...suggestionsEn,
   ...skillEn,
   ...callEn,
+  ...emailEn,
   ...mcpEn,
   ...teamEn,
   sidebarLabel: 'Experts · Skills · Connectors',

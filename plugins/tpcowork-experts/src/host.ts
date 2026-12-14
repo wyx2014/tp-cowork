@@ -377,9 +377,10 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       this.childMeta.set(agent.id, meta)
       // The parent step's model is captured before the workflow starts.
       if (live.selection) agent.ctx.effect(() => installModelSelection(agent.ctx, { current: live.selection, assembled: undefined }))
-      // Child subagent todos are invisible in parent UI; deny todo_write on all team children.
-      if (agent.ctx.tools.get('todo_write', agent)) {
-        agent.ctx.effect(() => agent.ctx.tools.restrict({ deny: ['todo_write'] }))
+      // Child subagent todos are invisible in parent UI, and subagents must never send external emails directly.
+      const deniedChildTools = ['todo_write', 'tp_email_send'].filter(toolName => Boolean(agent.ctx.tools.get(toolName, agent)))
+      if (deniedChildTools.length > 0) {
+        agent.ctx.effect(() => agent.ctx.tools.restrict({ deny: deniedChildTools }))
       }
       // Guard filtered-out MCP tools and block structured_output until the stage's required file is on disk.
       if (team.mode === 'structured-research') {

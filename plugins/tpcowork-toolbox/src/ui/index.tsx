@@ -7,6 +7,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-connection/client'
@@ -26,6 +27,8 @@ import { prepareSkillArchive } from '../client/skill-package.ts'
 import { admissionFailure } from '../client/failure.ts'
 import { ToolboxPage } from './Page.tsx'
 import { ChoiceDock } from './Choices.tsx'
+import { EmailSettings, type EmailSettingsApi, type EmailSettingsProps } from './EmailSettings.tsx'
+import { EmailSendConfirmOverlay, EmailSendConfirmWatch, type EmailSendConfirmOverlayProps } from './EmailSendConfirmModal.tsx'
 import { operationFailure } from './shared.tsx'
 import { choiceCommands } from './choice-commands.ts'
 import { bindInlineCapabilities, capabilityClipboardText, capabilityReferenceSource, capabilityTextReferences, prepareSkillCreationDraft, prependTeamReference, removeInlineCapability } from './inline-capabilities.ts'
@@ -86,6 +89,13 @@ export function registerToolboxUi(ctx: Context): void {
     skillRemove: request => unwrap(remote.toolboxSkills.remove(request)), skillCheck: request => model.checkSkill(request),
     callSetup: request => unwrap(remote.toolboxSkills.callSetup(request)),
     saveCallSetup: request => unwrap(remote.toolboxSkills.saveCallSetup(request)),
+    openEmailSettings: () => {
+      const entry = ctx.slots.entries('sidebar.settings').find(row => row.store && 'create' in row.store && typeof row.store.create === 'function')
+      const store = entry?.store
+      if (!store || !('create' in store) || typeof store.create !== 'function') return
+      const shell = store.create() as { actions?: { openSection?: (id: string) => void } } | undefined
+      shell?.actions?.openSection?.('email')
+    },
     prepareImport: request => unwrap(remote.toolboxInstaller.prepareLocalImport(request)), skillInstall: request => unwrap(remote.toolboxInstaller.install(request)),
     prepareSkillArchive: file => prepareSkillArchive(file, request => unwrap(remote.toolboxInstaller.prepareLocalImport(request)), request => unwrap(remote.toolboxInstaller.prepareArchive(request))),
     pickSkillDirectory: () => pickSkillDirectory(() => ctx.uiWorkspace.pickDirectory()),
@@ -155,6 +165,48 @@ export function registerToolboxUi(ctx: Context): void {
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'toolbox', priority: -15, locale: namespace, inject: injected }, ToolboxPage))
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'toolbox', priority: -15, order: 11, locale: namespace, label: () => t('sidebarLabel') }, Icon))
   ctx.slots.inject('conversation.input.selection', () => ctx.slots.register({ name: 'conversation.input.selection', id: 'toolbox.selection', order: -20, locale: namespace, inject: injected }, ChoiceDock))
+  ctx.inject(['remote.toolboxEmail'], emailCtx => {
+    const emailRemote = emailCtx.remote.toolboxEmail
+    const emailApi: EmailSettingsApi = {
+      getConfig: () => unwrap(emailRemote.getConfig()),
+      saveConfig: request => unwrap(emailRemote.saveConfig(request)),
+      clearConfig: () => unwrap(emailRemote.clearConfig()),
+      testConnection: (request, signal) => unwrap(emailRemote.testConnection(request, signal)),
+    }
+    const confirmWatch = new EmailSendConfirmWatch(emailCtx.remote, req => {
+      try {
+        if (typeof document !== 'undefined' && document.hasFocus?.()) return
+        const notify = (globalThis as { dshDesktop?: { notifications?: { show?: (opts: { title: string; body: string }) => unknown } } }).dshDesktop?.notifications?.show
+        if (typeof notify === 'function') {
+          void Promise.resolve(notify({
+            title: t('emailConfirmNotifyTitle'),
+            body: t('emailConfirmNotifyBody', { to: req.to.join(', '), subject: req.subject }),
+          })).catch(() => undefined)
+        }
+      } catch { /* optional unfocused desktop notification */ }
+    })
+    emailCtx.effect(() => () => { void confirmWatch.dispose() })
+    emailCtx.on('connection/reset', () => confirmWatch.reconnect())
+    emailCtx.slots.inject('settings.section', () => emailCtx.slots.register({
+      name: 'settings.section',
+      id: 'email',
+      order: 25,
+      label: () => t('emailSettingsTitle'),
+      locale: namespace,
+      inject: () => ({ api: emailApi, onChanged: () => { void model.refresh('skills') } }),
+    }, EmailSettings as (props: EmailSettingsProps) => ReturnType<typeof EmailSettings>))
+    emailCtx.slots.inject('shell.overlay', () => emailCtx.slots.register({
+      name: 'shell.overlay',
+      id: 'tpcowork-email-send-confirm',
+      locale: namespace,
+      inject: () => ({
+        source: confirmWatch.state,
+        onResolve: async (id: string, approved: boolean) => {
+          await unwrap(emailRemote.resolveSendConfirmation({ id, approved }))
+        },
+      }),
+    }, EmailSendConfirmOverlay as (props: EmailSendConfirmOverlayProps) => ReturnType<typeof EmailSendConfirmOverlay>))
+  })
   ctx.provide('toolboxNavigation', { open: (tab: Parameters<UiActions['setTab']>[0] = 'teams') => { model.setTab(tab); ctx.layout.selectPanel('toolbox' as MainPanelId) } })
 }
 declare module '@deepseek-ai/cordis' { interface Context { toolboxNavigation: { open(tab?: Parameters<UiActions['setTab']>[0]): void } } }
