@@ -40,7 +40,7 @@ export async function nativeMissing(ctx: Context, name: string, config: NativeOp
   }
   if (name === 'email') {
     const email = ctx.get('toolboxEmail')
-    if (!email) return ['请先在「设置 → 邮箱配置」中填写邮箱账号、密码与服务器信息。']
+    if (!email) return ['请先在「设置 → 办公邮箱」中填写邮箱账号、密码与服务器信息。']
     return email.missingReasons()
   }
   return []

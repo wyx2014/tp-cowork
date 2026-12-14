@@ -151,7 +151,8 @@ describe('Email UI components', () => {
       t: tZh,
     }))
     const btn = screen.getByTestId('email-setup')
-    expect(btn.textContent).toBe('配置邮箱')
+    expect(btn.textContent).toBe('设置邮箱')
+    expect(screen.getByText('办公邮箱')).toBeTruthy()
     fireEvent.click(btn)
     expect(openEmailSettings).toHaveBeenCalledOnce()
   })

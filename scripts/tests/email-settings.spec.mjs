@@ -126,14 +126,14 @@ it('renders Settings Email config, Toolbox Email skill card, and Client hard-con
   await mkdir(screenshotDir, { recursive: true })
   await page.goto(scaffold.authenticatedUrl)
 
-  // 1. Settings → 基础设置 → 邮箱配置
+  // 1. Settings → 基础设置 → 办公邮箱
   const settingsBtn = page.getByRole('button', { name: '设置', exact: true })
   await settingsBtn.waitFor()
   await settingsBtn.click()
   const settingsDialog = page.getByRole('dialog', { name: '设置', exact: true })
   await settingsDialog.waitFor()
 
-  const emailNavBtn = settingsDialog.getByRole('button', { name: '邮箱配置', exact: true })
+  const emailNavBtn = settingsDialog.getByRole('button', { name: '办公邮箱', exact: true })
   await emailNavBtn.waitFor()
   await emailNavBtn.click()
 
@@ -180,32 +180,33 @@ it('renders Settings Email config, Toolbox Email skill card, and Client hard-con
   })
   await page.waitForTimeout(200)
 
-  // Screenshot 1: Settings → 邮箱配置 (with nav mail icon, test success, and encrypted saved state)
+  // Screenshot 1: Settings → 办公邮箱 (with nav mail icon, test success, and encrypted saved state)
   await page.screenshot({ path: join(screenshotDir, '01-email-settings.png') })
 
   // Close Settings
   await page.keyboard.press('Escape')
   await settingsDialog.waitFor({ state: 'hidden' })
 
-  // 2. Toolbox → 技能 → Built-in 「邮箱」 skill card
+  // 2. Toolbox → 技能 → Built-in 「办公邮箱」 skill card (paired alongside 「办公电话」)
   const toolboxNav = page.locator('[data-testid="toolbox-navigation"]').locator('xpath=ancestor::button[1]')
   await toolboxNav.click()
   const skillsTab = page.getByTestId('toolbox-tab-skills')
   await skillsTab.waitFor()
   await skillsTab.click()
 
-  // Search for 邮箱 so the built-in Email skill card is prominently displayed
+  // Search for 办公 so both 「办公电话」 and 「办公邮箱」 appear side by side for visual symmetry check
   const searchInput = page.getByPlaceholder('搜索名称或描述')
   await searchInput.waitFor()
-  await searchInput.fill('邮箱')
+  await searchInput.fill('办公')
   const emailSetupBtn = page.getByTestId('email-setup')
   await emailSetupBtn.waitFor()
+  expect(await emailSetupBtn.textContent()).toBe('设置邮箱')
   await page.waitForTimeout(250)
 
-  // Screenshot 3: Toolbox → 技能 built-in 「邮箱」 skill card
+  // Screenshot 3: Toolbox → 技能 built-in 「办公邮箱」 skill card alongside 「办公电话」
   await page.screenshot({ path: join(screenshotDir, '03-email-skill-card.png') })
 
-  // Verify clicking 「配置邮箱」 on the skill card jumps straight to Settings → 邮箱配置
+  // Verify clicking 「设置邮箱」 on the skill card jumps straight to Settings → 办公邮箱
   await emailSetupBtn.click()
   await settingsDialog.waitFor()
   await page.getByTestId('email-settings').waitFor()
@@ -226,7 +227,7 @@ it('renders Settings Email config, Toolbox Email skill card, and Client hard-con
       '',
       '附件为整理后的《2026 Q1 研发进度复盘报告》与下周关键里程碑清单，请查收。',
       '重点确认事项：',
-      '1. 内置企业邮箱（POP3 只读 + SMTP 强确认）已完成联调与安全验收；',
+      '1. 内置办公邮箱（POP3 只读 + SMTP 强确认）已完成联调与安全验收；',
       '2. 下周二 14:00 评审最终交付清单与内网打包计划。',
       '',
       '祝工作顺利！',

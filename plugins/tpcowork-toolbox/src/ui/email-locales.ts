@@ -1,9 +1,9 @@
 /** Localized zh/en copy for built-in POP3/SMTP email settings and client hard-confirmation modal. */
 
 export const emailZh = {
-  emailSettingsTitle: '邮箱配置',
-  emailSettingsSubtitle: '配置公司标准 POP3 / SMTP 邮箱用于收发邮件。密码仅在本机加密保存，不会进入对话上下文或诊断日志。',
-  emailSetupShortcut: '配置邮箱',
+  emailSettingsTitle: '办公邮箱',
+  emailSettingsSubtitle: '配置公司标准 POP3 / SMTP 办公邮箱用于收发邮件。密码仅在本机加密保存，不会进入对话上下文或诊断日志。',
+  emailSetupShortcut: '设置邮箱',
   emailAccountSection: '账号信息',
   emailServerSection: '服务器设置',
   emailAddressLabel: '邮箱地址',
@@ -76,9 +76,9 @@ export const emailZh = {
 } as const
 
 export const emailEn: Record<keyof typeof emailZh, string> = {
-  emailSettingsTitle: 'Email',
-  emailSettingsSubtitle: 'Configure your corporate POP3 / SMTP mailbox. Passwords are stored encrypted locally and never exposed to chats or diagnostic logs.',
-  emailSetupShortcut: 'Configure email',
+  emailSettingsTitle: 'Office Email',
+  emailSettingsSubtitle: 'Configure your office POP3 / SMTP mailbox. Passwords are stored encrypted locally and never exposed to chats or diagnostic logs.',
+  emailSetupShortcut: 'Set up email',
   emailAccountSection: 'Account',
   emailServerSection: 'Server settings',
   emailAddressLabel: 'Email address',

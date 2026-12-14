@@ -216,7 +216,7 @@ export class EmailSecretVault {
       } catch {
         throw new EmailVaultError(
           'email/secret-unreadable',
-          '本机系统密钥环无法解密已保存的邮箱密码，请在「设置 → 邮箱配置」中重新输入密码并保存。',
+          '本机系统密钥环无法解密已保存的邮箱密码，请在「设置 → 办公邮箱」中重新输入密码并保存。',
         )
       }
     }
@@ -259,7 +259,7 @@ export class EmailSecretVault {
       if (error instanceof EmailVaultError) throw error
       throw new EmailVaultError(
         'email/secret-unreadable',
-        '本机加密凭据无法解密，请在「设置 → 邮箱配置」中重新输入密码并保存。',
+        '本机加密凭据无法解密，请在「设置 → 办公邮箱」中重新输入密码并保存。',
       )
     }
   }

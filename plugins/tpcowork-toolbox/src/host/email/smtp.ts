@@ -207,7 +207,7 @@ function classifySmtpError(error: unknown, endpoint: EmailServerEndpoint, passwo
   }
   if (/DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|CERT_HAS_EXPIRED|ERR_TLS_CERT_ALTNAME_INVALID/u.test(code)
     || /self[- ]signed|certificate|unable to verify/iu.test(detail)) {
-    return new SmtpError('email/tls-cert-error', `SMTP 服务器 TLS 证书校验失败（${endpoint.host}:${endpoint.port}）。如为公司内网自签名证书，请在「设置 → 邮箱配置」开启“允许内网自签名证书”。`)
+    return new SmtpError('email/tls-cert-error', `SMTP 服务器 TLS 证书校验失败（${endpoint.host}:${endpoint.port}）。如为公司内网自签名证书，请在「设置 → 办公邮箱」开启“允许内网自签名证书”。`)
   }
   if (code === 'ECONNREFUSED') {
     return new SmtpError('email/connection-refused', `SMTP 服务器拒绝连接（${endpoint.host}:${endpoint.port}），请确认端口与加密方式设置正确。`)
