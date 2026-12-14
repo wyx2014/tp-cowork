@@ -7,6 +7,7 @@ import type { InstallerModuleApi } from '../host/skills/remote.ts'
 // Pure public schema: Host permits incomplete stored definitions for editing.
 import { definitionSchema as definition, editorEntrySchema, importRequestSchema, draftProbeSchema } from '../host/mcp/schema.ts'
 import { descriptors as hubDescriptors } from '../host/tpcoworkhub/remote.ts'
+import { descriptors as emailDescriptors } from '../host/email/remote.ts'
 
 export { skillsContribution }
 export type SkillsClientApi = SkillsApi & { detail(request: { id: string; sessionId?: string }): Promise<{ item: SkillItem; content: string }> }
@@ -52,8 +53,8 @@ endpoint('toolboxTasks', 'selection', z.object({ sessionId: id }).strict(), z.ob
 endpoint('toolboxTasks', 'context', z.object({ sessionId: id, taskId: id }).strict(), context.nullable())
 // The native request's content is validated by the DSH Host attachment intake.
 endpoint('toolboxTasks', 'submit', z.object({ message: z.object({ requestId: id, sessionId: id, mode: z.enum(['queue', 'steer']), content: z.array(z.unknown()), clientTimeZone: z.string().optional() }).strict(), selection }).strict(), z.object({ accepted: z.literal(true), context, runId: id.optional() }).strict(), true)
-// T5 owns these codecs; mount them once with the existing management facade.
-descriptors.push(...hubDescriptors)
+// T5 & built-in email own these codecs; mount them once with the existing management facade.
+descriptors.push(...hubDescriptors, ...emailDescriptors)
 export const managementContribution: TypertRemoteContribution = { package: '@tpcowork/dsh-toolbox-client', descriptors }
 
 /** Preserve structured failures; rendering maps codes to localized text without echoing Host exceptions. */

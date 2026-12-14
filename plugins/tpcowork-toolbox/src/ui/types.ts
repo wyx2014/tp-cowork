@@ -15,6 +15,7 @@ export type UiActions = {
   skillCheck: SkillsClientApi['checkReadiness']
   callSetup: SkillsClientApi['callSetup']
   saveCallSetup: SkillsClientApi['saveCallSetup']
+  openEmailSettings?(): void
   prepareImport: InstallerClientApi['prepareLocalImport']
   prepareSkillArchive(file: File): Promise<{ importId: string; name: string }>
   pickSkillDirectory(): Promise<string | null>

@@ -1,0 +1,16 @@
+{
+  "requiredFiles": [
+    "SKILL.md"
+  ],
+  "checksums": {
+    "SKILL.md": "7c60ddded343eb7b441decf94617f6399b3044003aeaa8d1ff02503ed3d0faf8"
+  },
+  "tools": [
+    "tp_email_list",
+    "tp_email_read",
+    "tp_email_download_attachment",
+    "tp_email_send"
+  ],
+  "pythonModules": [],
+  "limitations": []
+}

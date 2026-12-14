@@ -27,6 +27,7 @@ for (const [directory, buildArgs] of [
   if (!product.bundles.includes(directory.replace('tpcowork-', '@tpcowork/dsh-'))) continue
   const cwd = join(productRoot, 'plugins', directory)
   if (directory === 'tpcowork-browser') await runCommand('npm', ['ci', '--legacy-peer-deps', '--no-audit', '--no-fund'], { cwd, env })
+  if (directory === 'tpcowork-toolbox') await runCommand('npm', ['ci', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--no-fund'], { cwd, env })
   await runCommand(process.execPath, buildArgs, { cwd, env })
 }
 if (!product.bundles.includes('@tpcowork/dsh-browser') && product.bundles.includes('@tpcowork/dsh-diagnostics')) {

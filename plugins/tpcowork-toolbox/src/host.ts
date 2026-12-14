@@ -9,6 +9,7 @@ import { Config, composeToolbox } from './composition.ts'
 import { userSkillsDirectory } from './host/skills/user-directory.ts'
 import type { ToolboxSkills } from './host/skills/index.ts'
 import type { ToolboxTpcoworkHub } from './host/tpcoworkhub/index.ts'
+import type { ToolboxEmailService } from './host/email/index.ts'
 export { Config } from './composition.ts'
 export type * from './contracts/index.ts'
 
@@ -20,6 +21,7 @@ declare module '@deepseek-ai/cordis' {
     toolboxTeams: TeamsApi
     toolboxInstaller: InstallerApi
     toolboxTpcoworkHub: TpcoworkHubApi & Pick<ToolboxTpcoworkHub, 'dialCisco' | 'executeSkillAuthRequest' | 'getSkillAuthPolicyStore'>
+    toolboxEmail: ToolboxEmailService
   }
   interface Events { 'toolbox/changed'(change: Change): void }
 }

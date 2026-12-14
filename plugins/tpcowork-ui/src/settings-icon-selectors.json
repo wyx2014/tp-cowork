@@ -8,6 +8,7 @@
   "blocks": ":has(path[d=\"M3.25 7.16357C3.20417 7.32247 3.17778 7.48993 3.17773 7.66357C3.17773 7.83698 3.20336 8.00486 3.24902 8.16357H1.85742V7.16357H3.25ZM14.1426 8.16357H6.71484C6.76052 8.00485 6.78613 7.837 6.78613 7.66357C6.78609 7.48991 6.75971 7.32249 6.71387 7.16357H14.1426V8.16357Z\"])",
   "keyboard": "[viewBox=\"0 0 24 24\"]:has(rect[x=\"2\"][y=\"4\"])",
   "globe-2": "[data-tpcowork-nav-icon=\"browser\"]",
+  "mail": "[data-tpcowork-nav-icon=\"email\"]",
   "palette": "[data-tpcowork-nav-icon=\"appearance\"]",
   "chart-column": "[data-tpcowork-nav-icon=\"usage\"]"
 }

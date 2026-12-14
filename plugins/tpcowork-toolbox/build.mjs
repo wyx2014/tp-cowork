@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { resolve, dirname } from 'node:path'
 import { loadCiscoDeployment } from './src/host/skills/cisco-deployment.ts'
 import { loadImageExtractDeployment } from './src/host/skills/image-extract-deployment.ts'
+import { loadEmailDeployment } from './src/host/email/deployment.ts'
 import { resolveHubEnvironment } from './src/host/tpcoworkhub/hub-environment.ts'
 import { readProductVersion } from '../../scripts/product-version.mjs'
 const root = dirname(fileURLToPath(import.meta.url))
@@ -22,6 +23,7 @@ for (const module of ['tpcoworkhub', 'teams', 'web-search-step']) {
 const paths = {
   zod: [resolve(harness, 'node_modules/zod')],
   yaml: [resolve(harness, 'packages/skill/skill-filesystem/node_modules/yaml')],
+  'postal-mime': [resolve(root, 'node_modules/postal-mime/dist/cjs/postal-mime.d.ts')],
   react: [resolve(dirname(requireHarness.resolve('@types/react/package.json')), 'index.d.ts')],
   'react-dom': [resolve(dirname(requireHarness.resolve('@types/react-dom/package.json')), 'index.d.ts')],
 }
@@ -69,6 +71,11 @@ const ciscoFile = resolve(output, 'cisco-call.local.json')
 await writeFile(ciscoFile, JSON.stringify(ciscoDeployment, null, 2) + '\n', { mode: 0o600 })
 await chmod(ciscoFile, 0o600)
 console.log(`Toolbox: Cisco office phone ${ciscoDeployment.ciscoQueryUrl && ciscoDeployment.ciscoDialUrl ? 'configured' : 'not configured'}`)
+const emailDeployment = await loadEmailDeployment(new URL('./', import.meta.url))
+const emailDefaultsFile = resolve(output, 'email-defaults.local.json')
+await writeFile(emailDefaultsFile, JSON.stringify(emailDeployment, null, 2) + '\n', { mode: 0o600 })
+await chmod(emailDefaultsFile, 0o600)
+console.log(`Toolbox: Email server defaults ${emailDeployment.pop3?.host || emailDeployment.smtp?.host ? 'configured' : 'not configured'}`)
 // The Hub this build talks to; installers pass TPCOWORK_HUB_ENV (default test), local runs use the local Hub.
 const hub = resolveHubEnvironment(JSON.parse(await readFile(resolve(root, 'hub-environments.json'), 'utf8')), process.env.TPCOWORK_HUB_ENV)
 console.log(`Toolbox: TP Cowork Hub ${hub.environment} (${hub.endpoint}${hub.outsourceEndpoint ? `, outsource: ${hub.outsourceEndpoint}` : ''})`)
@@ -105,6 +112,7 @@ await cp(resolve(harness, 'node_modules/zod/LICENSE'), resolve(output, 'licenses
 await cp(resolve(harness, 'LICENSE'), resolve(output, 'licenses/deepseek-harness.txt'))
 await cp(resolve(root, 'src/ui/suggestions/assets/LICENSE.txt'), resolve(output, 'licenses/task-suggestion-icons.txt'))
 await cp(resolve(root, 'src/ui/suggestions/assets/NOTICE.md'), resolve(output, 'licenses/task-suggestion-icons-notice.md'))
+await cp(resolve(root, 'node_modules/postal-mime/LICENSE.txt'), resolve(output, 'licenses/postal-mime.txt'))
 await cp(resolve(root, 'runtime-scripts/playwright-launcher.mjs'), resolve(output, 'playwright-launcher.mjs'))
 await cp(resolve(root, 'resources/python/tpcowork_auth.py'), resolve(output, 'tpcowork_auth.py'))
 for (const sitePackages of ['runtime/python/site-packages', 'runtime/python/Lib/site-packages', 'runtime/python/lib/python3.12/site-packages']) {

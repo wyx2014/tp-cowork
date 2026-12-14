@@ -123,6 +123,7 @@ export function Skills({ load, available, t, query, actions }: SectionProps & { 
       <Reasons value={item.readiness} /></div>
       <div className="tp-toolbox-actions"><Button id={`${editorId}-detail-${item.id}`} onClick={event => { removeToast.clear(); setDetail({ item, scrollTop: event.currentTarget.closest('.tp-toolbox')?.scrollTop ?? 0 }) }}>{t('detail')}</Button>
         {item.name === 'call' && <Button id={`${editorId}-phone-${item.id}`} data-testid="call-setup" disabled={!mutable} onClick={event => { removeToast.clear(); setPhone({ id: item.id, scrollTop: event.currentTarget.closest('.tp-toolbox')?.scrollTop ?? 0 }) }}>{t('callSetup')}</Button>}
+        {item.name === 'email' && actions.openEmailSettings && <Button id={`${editorId}-email-${item.id}`} data-testid="email-setup" onClick={() => { removeToast.clear(); actions.openEmailSettings?.() }}>{t('emailSetupShortcut')}</Button>}
         {item.origin === 'user' && item.managed !== false && <Button id={`${editorId}-update-${item.id}`} disabled={!mutable || !item.installed} onClick={() => importSkill(item)}>{t('update')}</Button>}
         {item.origin !== 'bundled' && item.origin !== 'project' && <Button disabled={!mutable || !item.installed} onClick={() => setRemoving({ item, revision: load.value!.revision })}>{t('remove')}</Button>}</div>
     </article>)}</div>

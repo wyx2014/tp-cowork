@@ -9,6 +9,7 @@ const glyphs = {
   idea: '<path d="M9 18h6m-5 3h4M8 14a6 6 0 1 1 8 0c-1 .8-1 1.5-1 2H9c0-.5 0-1.2-1-2Z"/>',
   brand: '<path d="M12 3 5 6v6c0 4 7 8 7 8s7-4 7-8V6Z"/><path d="m8 11 3 3 5-5"/>',
   phone: '<path d="m7 3 3 5-3 3c2 3 3 4 6 6l3-3 5 3c0 4-3 5-6 4C8 18 3 13 3 7c0-3 1-4 4-4Z"/>',
+  mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m3 17 6-5 4 4 3-3 5 5"/>',
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>',
   review: '<path d="m8 6-5 5 5 5m8-10 5 5-3 3m-7 3 3 3 6-6"/>',
