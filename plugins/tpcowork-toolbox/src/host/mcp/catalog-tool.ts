@@ -9,9 +9,9 @@ import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { USE_MCP_TOOL_NAME } from './tool-filter.ts'
 
-/** Canonical model-facing tool name for on-demand MCP server connection. */
-export const USE_MCP_TOOL_NAME = 'use_mcp'
+export { USE_MCP_TOOL_NAME }
 
 const DESCRIPTION_MAX_LENGTH = 500
 

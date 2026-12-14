@@ -1,6 +1,6 @@
 /** Built Host/Gateway and browser ModuleLoader smoke; execution has its real Loader suite. */
 import assert from 'node:assert/strict'
-import { createRequire, registerHooks } from 'node:module'
+import { createRequire, isBuiltin, registerHooks } from 'node:module'
 import { readFile, readdir, realpath } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -8,6 +8,36 @@ import { runInNewContext } from 'node:vm'
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const root = process.env.EXPERTS_PACKAGE_ROOT ?? sourceRoot
 const harness = await realpath(resolve(sourceRoot, '../../../deepseek-harness'))
+const manifest = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'))
+const declared = new Set([
+  ...Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies }),
+  ...(typeof manifest.name === 'string' ? [manifest.name] : []),
+])
+const IMPORT_SPECIFIER_RE = /(?:^|\n)[ \t]*(?:import|export)\s+(?:[^;'"`]*?\s+from\s+)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/g
+function barePackageName(specifier) {
+  if (specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('file:') || specifier.startsWith('#') || isBuiltin(specifier)) {
+    return null
+  }
+  const parts = specifier.split('/')
+  return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
+}
+// Linked desktop installs (`app-boot` routeLinked) resolve only declared peers, unlike the broad test resolver.
+for (const file of await readdir(resolve(root, 'lib'))) {
+  if (!file.endsWith('.js')) continue
+  const code = await readFile(resolve(root, 'lib', file), 'utf8')
+  for (const match of code.matchAll(IMPORT_SPECIFIER_RE)) {
+    const pkg = barePackageName(match[1] ?? match[2])
+    if (pkg !== null) {
+      assert.ok(declared.has(pkg), `undeclared Host/artifact peer in ${file}: ${pkg}`)
+    }
+  }
+}
+const realRoot = await realpath(root)
+const expertsLibPrefixes = [...new Set([root, realRoot].map(dir => {
+  const url = pathToFileURL(resolve(dir, 'lib')).href
+  return url.endsWith('/') ? url : `${url}/`
+}))]
+const isExpertsArtifact = parentURL => Boolean(parentURL && expertsLibPrefixes.some(prefix => parentURL.startsWith(prefix)))
 const peers = new Map()
 async function collect(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -23,7 +53,20 @@ async function collect(directory) {
   }
 }
 await collect(resolve(harness, 'packages')); await collect(resolve(harness, 'vendor'))
-const hook = registerHooks({ resolve(specifier, context, next) { return next(peers.get(specifier) ?? specifier, context) } })
+const hook = registerHooks({
+  resolve(specifier, context, next) {
+    if (isExpertsArtifact(context.parentURL)) {
+      const pkg = barePackageName(specifier)
+      if (pkg !== null && !declared.has(pkg)) {
+        throw Object.assign(
+          new Error(`Cannot find package '${pkg}' imported from ${fileURLToPath(context.parentURL)} (not declared in ${manifest.name} package.json)`),
+          { code: 'ERR_MODULE_NOT_FOUND' },
+        )
+      }
+    }
+    return next(peers.get(specifier) ?? specifier, context)
+  },
+})
 const [{ Context }, Registry, RemoteAccess, Gateway, { Peer }, Sessions, Agents, Projections, Tools, Prompt, Fs, Directory, Controller, host, teams] = await Promise.all([
   import('@deepseek-ai/cordis'), import('@deepseek-ai/dsh-typert-registry'), import('@deepseek-ai/dsh-api-remote-access'), import('@deepseek-ai/dsh-api-gateway'), import('@deepseek-ai/dsh-client-connection'),
   import('@deepseek-ai/dsh-session'), import('@deepseek-ai/dsh-agent'), import('@deepseek-ai/dsh-session-projection'),

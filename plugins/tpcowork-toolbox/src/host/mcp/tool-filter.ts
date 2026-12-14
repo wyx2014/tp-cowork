@@ -1,7 +1,10 @@
 /**
- * Shared oversized Juyuan MCP tool allowlist and pruning helper used by both
+ * Shared zero-dependency MCP tool constants and oversized Juyuan MCP pruning helper used by both
  * ordinary task MCP leases (`ToolboxMcp.openTask`) and expert-team stages.
  */
+
+/** Canonical model-facing tool name for on-demand MCP server connection. */
+export const USE_MCP_TOOL_NAME = 'use_mcp'
 
 /**
  * Curated 32 high-frequency tools verified verbatim against live `juyuan-ds-mcp` (605 tools).
