@@ -24,6 +24,12 @@ export const PET_TOKEN_HEADER = 'x-dsh-pet-token';
 /** 单次 bridge 请求超时（ms），覆盖长轮询与模型调用。 */
 const BRIDGE_TIMEOUT_MS = 45_000;
 
+/** 普通静态素材缓存策略（与宿主 `sendFile` 对齐）。 */
+const ASSET_CACHE_CONTROL = 'public, max-age=3600';
+
+/** 带版本号（`?assets=...`）的内置静态素材按不可变长期缓存，避免每 6 秒切动画反复读盘与环回传输。 */
+const IMMUTABLE_ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+
 /** 静态辅助资源白名单扩展名与 MIME。 */
 const HELPER_MIME: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
@@ -175,6 +181,7 @@ export function createDesktopPetProxy(options: DesktopPetProxyOptions): DesktopP
     file: string,
     contentType: string,
     status: number,
+    cacheControl: string,
   ): Promise<void> => {
     let data: Buffer;
     try {
@@ -191,6 +198,7 @@ export function createDesktopPetProxy(options: DesktopPetProxyOptions): DesktopP
         'content-type': contentType,
         'content-range': `bytes */${data.length}`,
         'accept-ranges': 'bytes',
+        'cache-control': cacheControl,
       });
       res.end();
       return;
@@ -202,6 +210,7 @@ export function createDesktopPetProxy(options: DesktopPetProxyOptions): DesktopP
         'content-length': String(slice.length),
         'content-range': `bytes ${decision.start}-${decision.end}/${data.length}`,
         'accept-ranges': 'bytes',
+        'cache-control': cacheControl,
       });
       res.end(slice);
       return;
@@ -210,6 +219,7 @@ export function createDesktopPetProxy(options: DesktopPetProxyOptions): DesktopP
       'content-type': contentType,
       'content-length': String(data.length),
       'accept-ranges': 'bytes',
+      'cache-control': cacheControl,
     });
     res.end(data);
   };
@@ -277,12 +287,14 @@ export function createDesktopPetProxy(options: DesktopPetProxyOptions): DesktopP
       }
       if (res.destroyed || res.writableEnded) return;
       if (resp.file) {
+        const cacheControl = parsed.searchParams.has('assets') ? IMMUTABLE_ASSET_CACHE_CONTROL : ASSET_CACHE_CONTROL;
         await serveFileWithRange(
           req,
           res,
           resp.file,
           resp.contentType || 'application/octet-stream',
           resp.status || 200,
+          cacheControl,
         );
         return;
       }

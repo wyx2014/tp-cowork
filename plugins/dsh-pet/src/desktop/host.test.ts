@@ -466,7 +466,7 @@ describe('desktop/proxy — 受鉴权环回静态与业务代理', () => {
             contentType: 'application/json; charset=utf-8',
             body: JSON.stringify({ main: { pets: [] } }),
           });
-        } else if (req.url === '/dsh-pet-7340/webm/test.webm') {
+        } else if (req.url === '/dsh-pet-7340/webm/test.webm' || req.url.startsWith('/dsh-pet-7340/webm/test.webm?')) {
           proxy.resolveBridge({
             id: req.id,
             status: 200,
@@ -515,16 +515,23 @@ describe('desktop/proxy — 受鉴权环回静态与业务代理', () => {
     assert.deepEqual(await cfg.json(), { main: { pets: [] } });
     assert.equal(received[0].method, 'GET');
 
-    // 文件响应支持完整读取、206 Range 与 416 越界
+    // 文件响应支持完整读取、206 Range、416 越界与缓存头
     const full = await fetch(`${origin}/dsh-pet-7340/webm/test.webm`, { headers: authHeader });
     assert.equal(full.status, 200);
+    assert.equal(full.headers.get('cache-control'), 'public, max-age=3600');
     assert.equal(await full.text(), '0123456789abcdef');
+
+    const versioned = await fetch(`${origin}/dsh-pet-7340/webm/test.webm?assets=webm-alpha-9`, { headers: authHeader });
+    assert.equal(versioned.status, 200);
+    assert.equal(versioned.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    assert.equal(await versioned.text(), '0123456789abcdef');
 
     const partial = await fetch(`${origin}/dsh-pet-7340/webm/test.webm`, {
       headers: { ...authHeader, Range: 'bytes=4-9' },
     });
     assert.equal(partial.status, 206);
     assert.equal(partial.headers.get('content-range'), 'bytes 4-9/16');
+    assert.equal(partial.headers.get('cache-control'), 'public, max-age=3600');
     assert.equal(await partial.text(), '456789');
 
     const badRange = await fetch(`${origin}/dsh-pet-7340/webm/test.webm`, {

@@ -7,9 +7,35 @@
  */
 'use strict';
 
+// 空闲动画播完后定帧休息时长（ms）：停在末帧暂停解码，避免桌面常驻无休止软解视频。
+// 任意交互、工作状态变化或第三方点播调用 switchTo 时立即清掉定时器，零延迟响应。
+const IDLE_REST_MIN_MS = 10000;
+const IDLE_REST_JITTER_MS = 6000;
+
 Object.assign(PetSprite.prototype, {
+  clearIdleRest() {
+    if (this.idleRestTimer !== null) {
+      window.clearTimeout(this.idleRestTimer);
+      this.idleRestTimer = null;
+    }
+  },
+
+  scheduleIdleRest() {
+    this.clearIdleRest();
+    if (this.frozen || this.sleeping || this.dragState.active) return;
+    const frontEl = this.front === 0 ? this.videoA : this.videoB;
+    if (frontEl) frontEl.pause();
+    const delayMs = IDLE_REST_MIN_MS + Math.floor(Math.random() * IDLE_REST_JITTER_MS);
+    this.idleRestTimer = window.setTimeout(() => {
+      this.idleRestTimer = null;
+      if (this.frozen || this.sleeping || this.dragState.active) return;
+      this.playIdle();
+    }, delayMs);
+  },
+
   switchTo(next, nextOnce, playbackId, url) {
     if (!next) return;
+    this.clearIdleRest();
     // 「当前在播哪一段」只在这里写：ended 分流、回空闲补丁、随机链避重都读它。
     // 交给调用方维护时 switchTo(x, false) 会留下过期值，events.js 判「是不是工作动画」就永远不成立。
     this.anim = next;
@@ -156,6 +182,7 @@ Object.assign(PetSprite.prototype, {
     if (next) {
       // 停住正在播的那一段：宿主停不掉一段视频，完全静止只能由渲染端执行；只堵随机链入口不够，
       // 那个入口要等动画播完才被调用。
+      this.clearIdleRest();
       this.stopMove();
       if (el) el.pause();
       // 播放回执：冻结打断了正在播的第三方点播 → 如实回 cancelled，而不是让它一直挂着 playing
@@ -239,6 +266,7 @@ Object.assign(PetSprite.prototype, {
     this.sleeping = true;
     this.sleepSet = { start: state.start, loop: state.loop, end: state.end };
     this.sleepPhase = 'start';
+    this.clearIdleRest();
     this.stopMove();
     // 与占用锁同一口径：进睡就把任务状态气泡收掉（醒来不补亮，等下一次状态变化再对齐）
     if (this.workTimer !== null) window.clearTimeout(this.workTimer);
@@ -381,7 +409,7 @@ Object.assign(PetSprite.prototype, {
       }
       return;
     }
-    this.playIdle();
+    this.scheduleIdleRest();
   },
 
   // 互动/事件动画播完后恢复工作状态档位循环：非终态 → 按当前档位重选动画（避开当前段）；

@@ -101,6 +101,7 @@ class PetSprite {
   }
 
   dispose() {
+    this.clearIdleRest?.();
     this.cancelPendingSwap?.();
     this.officePhone.close();
     this.ac.abort();
