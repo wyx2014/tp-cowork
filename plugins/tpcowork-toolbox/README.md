@@ -102,7 +102,7 @@ Windows 产品安装包统一通过根目录 `npm run build:win` 准备工具箱
 
 下游可以调用 Client 服务 `toolboxNavigation.open('teams' | 'skills' | 'mcp' | 'tpcoworkhub')`。T5/T6 的 UI 入口分别位于 `src/ui/tpcoworkhub/index.tsx`、`src/ui/teams/index.tsx`，接线说明见 `../../docs/toolbox/client-handoff.md`。
 
-从「＋ → 连接器」选择 MCP 后，编辑器显示连接器名称，复制和发送时使用 `#MCP[服务ID "显示名"]`。例如，`#MCP[juyuan "全量-取数版"]` 对应当前消息工具列表里的 `mcp__juyuan__` 前缀。旧消息中的 `@显示名` 仍可显示为连接器标签。实际能调用的工具由 Host 根据本次提交的选择加载。
+从「＋ → 连接器」选择 MCP 后，编辑器显示连接器名称，复制和发送时使用 `#MCP[服务ID "显示名"]`。例如，`#MCP[juyuan "全量-取数版"]` 对应当前消息工具列表里的 `mcp__juyuan__` 前缀。旧消息中的 `@显示名` 仍可显示为连接器标签。通过「＋ → 连接器」选中的 MCP 在首步即预挂载（零额外往返）；未通过 `/` 选中时，Host 在 `agent/pre-step` 注入 digest 去重的 `<available_mcps>` 目录并提供按需挂载工具 `use_mcp({ id })`，模型在同轮按需连接已启用且就绪的托管或自定义 MCP（同样应用聚源 32 核心工具裁剪）并在下一步调用其工具，与预选 MCP 幂等共存，回合 `idle`/销毁/登出/停用/配置变更时自动释放连接。
 
 新会话的初始标题优先显示问题正文。首条消息只有连接器引用时，标题使用连接器显示名。
 

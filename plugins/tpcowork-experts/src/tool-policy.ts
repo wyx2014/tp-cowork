@@ -8,8 +8,9 @@ import {
   JUYUAN_FILTER_THRESHOLD,
   filterOversizedMcpTools,
 } from '../../tpcowork-toolbox/src/host/mcp/tool-filter.ts'
+import { USE_MCP_TOOL_NAME } from '../../tpcowork-toolbox/src/host/mcp/catalog-tool.ts'
 
-export { JUYUAN_CORE_TOOLS, JUYUAN_FILTER_THRESHOLD, filterOversizedMcpTools }
+export { JUYUAN_CORE_TOOLS, JUYUAN_FILTER_THRESHOLD, USE_MCP_TOOL_NAME, filterOversizedMcpTools }
 
 /**
  * Whether a child subagent in the given workflow phase needs financial MCPs mounted.
@@ -35,7 +36,7 @@ export function filterTeamTools<T extends { name: string }>(
     const kept: T[] = []
     const deniedNames = new Set<string>()
     for (const tool of tools) {
-      if (tool.name.startsWith('mcp__')) deniedNames.add(tool.name)
+      if (tool.name.startsWith('mcp__') || tool.name === USE_MCP_TOOL_NAME) deniedNames.add(tool.name)
       else kept.push(tool)
     }
     return { kept, deniedNames }

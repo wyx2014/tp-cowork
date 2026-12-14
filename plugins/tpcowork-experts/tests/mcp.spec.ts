@@ -34,6 +34,8 @@ it.each(['success', 'cancel', 'revoke'] as const)('native MCP scopes on the lead
     const synthesisReq = h.adapter.requests.find(req => JSON.stringify(req.messages).includes('【目标单一真源 Markdown 文件路径】'))
     expect(synthesisReq).toBeDefined()
     expect(synthesisReq?.tools?.some(t => t.name.startsWith('mcp__'))).toBe(false)
+    expect(synthesisReq?.tools?.some(t => t.name === 'use_mcp')).toBe(false)
+    expect(JSON.stringify(synthesisReq?.messages)).not.toContain('<available_mcps>')
     const leadReq = h.adapter.requests.find(req => JSON.stringify(req.messages).includes('团队研究状态：'))
     expect(leadReq).toBeDefined()
     expect(leadReq?.tools?.some(t => t.name.startsWith('mcp__'))).toBe(false)

@@ -1233,4 +1233,196 @@ describe('MCP profile management and native runtime', () => {
       await http.close()
     }
   })
+
+  it('mounts MCP on demand via use_mcp, coexists with openTask, stays idempotent, enforces permissions, and releases on idle/disposed/disable/logout/update', async () => {
+    const httpA = await startHttpMcpFixture()
+    const httpB = await startHttpMcpFixture()
+    try {
+      const secrets: Record<string, string> = {}
+      const definitions: McpDefinition[] = [
+        stdio,
+        { id: 'disabled_custom', label: '停用服务', origin: 'custom', enabled: false, transport: 'streamable-http', endpoint: httpA.url, credentials: [] },
+        { id: 'blocked_custom', label: '缺凭证服务', origin: 'custom', enabled: true, transport: 'streamable-http', endpoint: httpA.url, credentials: [{ ref: 'MISSING_SECRET', target: 'header', key: 'Authorization' }] },
+        { ...mcp.defaultMcpDefinitions()[0]!, id: 'bundled_hidden', transport: 'streamable-http', endpoint: httpA.url, credentials: [] },
+      ]
+      const { ctx, service, call } = await setup(definitions, secrets)
+      const expiresAt = Date.now() + 60_000
+      service.setGatewayMcps([
+        { name: 'juyuan_api', label: '聚源金融数据', description: '行情与财报 <raw> & test', endpoint: httpA.url, query: { token: 'tok-a' }, headers: {}, source: 'skillhub', expiresAt },
+        { name: 'caihui_api', label: '财汇数据', description: '公告与债券', endpoint: httpB.url, query: {}, headers: { Authorization: 'Bearer tok-b' }, source: 'skillhub', expiresAt },
+      ])
+
+      const makeAgent = (id: string) => {
+        const key = { id } as unknown as Agent & { ctx: Context }
+        const scope = createScope(ctx, key)
+        key.ctx = scope.ctx
+        return { key, scope }
+      }
+
+      // 1. catalogSnapshot exposes only visible, enabled, ready servers with descriptions; incomplete while gatewayLoading=true.
+      service.setGatewayLoading(true)
+      expect((await service.catalogSnapshot()).complete).toBe(false)
+      service.setGatewayLoading(false)
+      const snap = await service.catalogSnapshot()
+      expect(snap.complete).toBe(true)
+      expect(snap.entries).toEqual(expect.arrayContaining([
+        { id: 'local', label: 'Local' },
+        { id: 'juyuan_api', label: '聚源金融数据', description: '行情与财报 <raw> & test' },
+        { id: 'caihui_api', label: '财汇数据', description: '公告与债券' },
+      ]))
+      expect(snap.entries.map(e => e.id)).not.toContain('disabled_custom')
+      expect(snap.entries.map(e => e.id)).not.toContain('blocked_custom')
+      expect(snap.entries.map(e => e.id)).not.toContain('bundled_hidden')
+
+      // 2. Permission boundaries: unknown / disabled / blocked / non-visible / missing-agent calls fail cleanly.
+      const a = makeAgent('agent-a')
+      expect((await call('use_mcp', undefined, { id: 'local' })).isError).toBe(true)
+      expect((await call('use_mcp', a.key, { id: 'nonexistent' })).isError).toBe(true)
+      expect((await call('use_mcp', a.key, { id: 'disabled_custom' })).isError).toBe(true)
+      expect((await call('use_mcp', a.key, { id: 'blocked_custom' })).isError).toBe(true)
+      expect((await call('use_mcp', a.key, { id: 'bundled_hidden' })).isError).toBe(true)
+
+      // 3. Coexistence: openTask pre-mounts juyuan_api while use_mcp additively mounts local & caihui_api; repeating use_mcp is idempotent.
+      const inv = await service.inventory()
+      const jyRev = inv.items.find(i => i.id === 'juyuan_api')!.configRevision
+      const openLease = await service.openTask(
+        { ...task('agent-a', []), mcp: [{ id: 'juyuan_api', managed: true, configRevision: jyRev }] },
+        a.scope.ctx,
+        new AbortController().signal,
+      )
+      // Idempotent call for already-openTask-mounted server does not reconnect or throw.
+      const idempotentPre = await call('use_mcp', a.key, { id: 'juyuan_api' })
+      expect(idempotentPre.isError).toBe(false)
+      expect(String(idempotentPre.value)).toContain('already connected')
+      expect(String(idempotentPre.value)).toContain('mcp__juyuan_api__ping')
+
+      // Additive dynamic mount of custom stdio `local` + managed `caihui_api` on same agent.
+      const mountedLocal = await call('use_mcp', a.key, { id: 'local' })
+      expect(mountedLocal.isError).toBe(false)
+      expect(String(mountedLocal.value)).toContain('mcp__local__ping')
+      const mountedCaihui = await call('use_mcp', a.key, { id: 'caihui_api' })
+      expect(mountedCaihui.isError).toBe(false)
+      expect(String(mountedCaihui.value)).toContain('mcp__caihui_api__ping')
+      // Repeating use_mcp on dynamically mounted server is idempotent.
+      const idempotentDyn = await call('use_mcp', a.key, { id: 'local' })
+      expect(idempotentDyn.isError).toBe(false)
+      expect(String(idempotentDyn.value)).toContain('already connected')
+
+      // All three servers work simultaneously on agent A, isolated from agent B.
+      const b = makeAgent('agent-b')
+      expect((await call('mcp__juyuan_api__ping', a.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+      expect((await call('mcp__local__ping', a.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+      expect((await call('mcp__caihui_api__ping', a.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+      expect((await call('mcp__local__ping', b.key)).isError).toBe(true)
+
+      // 4. Closing openTask lease leaves dynamic leases intact; idle releases dynamic leases cleanly.
+      await openLease.close()
+      expect((await call('mcp__juyuan_api__ping', a.key)).isError).toBe(true)
+      expect((await call('mcp__local__ping', a.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+      expect((await call('mcp__caihui_api__ping', a.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+
+      ctx.emit('agent/status', { agent: a.key, status: 'idle' } as never)
+      await vi.waitFor(async () => expect((await call('mcp__local__ping', a.key)).isError).toBe(true))
+      expect((await call('mcp__caihui_api__ping', a.key)).isError).toBe(true)
+
+      // 5. Logout (setGatewayMcps([])) revokes managed dynamic lease immediately while preserving local custom dynamic lease;
+      //    update() and setEnabled(false) revoke local custom dynamic lease; agent/disposed cleans remaining leases.
+      expect((await call('use_mcp', b.key, { id: 'local' })).isError).toBe(false)
+      expect((await call('use_mcp', b.key, { id: 'caihui_api' })).isError).toBe(false)
+      service.setGatewayMcps([])
+      await vi.waitFor(async () => expect((await call('mcp__caihui_api__ping', b.key)).isError).toBe(true))
+      expect((await call('use_mcp', b.key, { id: 'caihui_api' })).isError).toBe(true)
+      expect((await call('mcp__local__ping', b.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+
+      // Config update tears down local dynamic lease.
+      const localDef = await service.definition({ id: 'local' })
+      await service.update({ expectedRevision: (await service.inventory()).revision, definition: { ...localDef, label: 'Local Renamed' } })
+      expect((await call('mcp__local__ping', b.key)).isError).toBe(true)
+
+      // Re-mount then disable tears down local dynamic lease and blocks re-mount.
+      expect((await call('use_mcp', b.key, { id: 'local' })).isError).toBe(false)
+      await service.setEnabled({ expectedRevision: (await service.inventory()).revision, id: 'local', enabled: false })
+      expect((await call('mcp__local__ping', b.key)).isError).toBe(true)
+      expect((await call('use_mcp', b.key, { id: 'local' })).isError).toBe(true)
+
+      // Re-enable, mount on agent C, then dispose agent C -> releases cleanly.
+      await service.setEnabled({ expectedRevision: (await service.inventory()).revision, id: 'local', enabled: true })
+      const c = makeAgent('agent-c')
+      expect((await call('use_mcp', c.key, { id: 'local' })).isError).toBe(false)
+      ctx.emit('agent/disposed', { agent: c.key })
+      await vi.waitFor(async () => expect((await call('mcp__local__ping', c.key)).isError).toBe(true))
+    } finally {
+      await httpA.close()
+      await httpB.close()
+    }
+  })
+
+  it('prunes oversized juyuan-ds-mcp to 32 core tools when mounted dynamically via use_mcp', async () => {
+    const juyuanNoise = Array.from({ length: 20 }, (_, i) => `NoiseTool_${i}`)
+    const allTools = [...JUYUAN_CORE_TOOLS, ...juyuanNoise]
+    const server = createServer((req, res) => {
+      if (req.method === 'DELETE' || req.method === 'GET') { res.writeHead(200).end(); return }
+      const chunks: Buffer[] = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8')
+        if (!raw) { res.writeHead(200).end(); return }
+        const msg = JSON.parse(raw) as { id?: string | number; method: string }
+        if (msg.method === 'notifications/initialized') { res.writeHead(202).end(); return }
+        if (msg.method === 'server/discover') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' },
+          }))
+          return
+        }
+        if (msg.method === 'initialize') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'jy-dyn', version: '1.0.0' } },
+          }))
+          return
+        }
+        if (msg.method === 'tools/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { tools: allTools.map(name => ({ name, description: name, inputSchema: { type: 'object', properties: {} } })) },
+          }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }))
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address() as { port: number }
+    const endpoint = `http://127.0.0.1:${address.port}/mcp`
+    try {
+      const { ctx, service, call } = await setup([])
+      service.setGatewayMcps([{
+        name: 'juyuan-ds-mcp', endpoint, label: '聚源综合', query: {}, headers: {}, expiresAt: Date.now() + 60_000,
+      }])
+      const key = { id: 'jy-dyn-agent' } as unknown as Agent & { ctx: Context }
+      const scope = createScope(ctx, key)
+      key.ctx = scope.ctx
+
+      const res = await call('use_mcp', key, { id: 'juyuan-ds-mcp' })
+      expect(res.isError).toBe(false)
+      const output = String(res.value)
+      expect(output).toContain(`Available tools (${JUYUAN_CORE_TOOLS.size})`)
+      expect(output).toContain('mcp__juyuan-ds-mcp__AShareLiveQuote')
+      expect(output).not.toContain('NoiseTool_0')
+
+      const assembled = await ctx.systemPrompt.assemble({ scope: key })
+      expect(assembled.tools.filter(t => t.name.startsWith('mcp__juyuan-ds-mcp__'))).toHaveLength(JUYUAN_CORE_TOOLS.size)
+      expect((await call('mcp__juyuan-ds-mcp__NoiseTool_0', key)).isError).toBe(true)
+
+      ctx.emit('agent/status', { agent: key, status: 'idle' } as never)
+      await vi.waitFor(async () => {
+        const after = await ctx.systemPrompt.assemble({ scope: key })
+        expect(after.tools.some(t => t.name.startsWith('mcp__'))).toBe(false)
+      })
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
 })

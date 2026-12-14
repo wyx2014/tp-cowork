@@ -166,9 +166,13 @@ describe('structured investment research team v3', () => {
     expect(forResearch.kept.some(t => t.name === 'mcp__juyuan-ds-mcp__BondNoiseTool_0')).toBe(false)
     expect(forResearch.kept.filter(t => t.name.startsWith('mcp__ifind-ds-stock-mcp__'))).toHaveLength(32)
 
-    const forSynthesis = filterTeamTools(all684, { allowMcp: false })
+    const forSynthesis = filterTeamTools([...all684, { name: 'use_mcp' }], { allowMcp: false })
     expect(forSynthesis.kept).toHaveLength(47)
-    expect(forSynthesis.kept.some(t => t.name.startsWith('mcp__'))).toBe(false)
+    expect(forSynthesis.kept.some(t => t.name.startsWith('mcp__') || t.name === 'use_mcp')).toBe(false)
+    expect(forSynthesis.deniedNames.has('use_mcp')).toBe(true)
+
+    const researchWithLoader = filterTeamTools([...builtins, { name: 'use_mcp' }], { allowMcp: true })
+    expect(researchWithLoader.kept.some(t => t.name === 'use_mcp')).toBe(true)
 
     // Small custom/mock Juyuan servers (<=40 tools) are never pruned
     const smallMock = [...builtins, { name: 'mcp__juyuan_api__ping' }, { name: 'mcp__juyuan_api__quote' }]

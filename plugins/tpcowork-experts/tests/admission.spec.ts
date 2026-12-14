@@ -285,3 +285,180 @@ it('reads an existing singleton context without rewriting or duplicating its rec
   expect(h.agent.session.snapshotEvents().filter(event => event.type === contextRecord)).toHaveLength(1)
   expect(readSelection(h.agent.session.snapshotEvents())!.taskId).toBe('message:new-message')
 })
+
+it('discovers and mounts unselected managed HTTP and custom stdio MCPs on demand via <available_mcps> + use_mcp, deduplicates/retires catalog, and releases on idle', async () => {
+  const h = await fixture({ skill: true, mcp: true })
+  const http = await startHttpMcpFixture()
+  try {
+    h.ctx.toolboxMcpRuntime.setGatewayMcps!([{
+      name: 'juyuan_api',
+      label: '聚源金融数据',
+      description: '查询A股与港股行情财报',
+      endpoint: http.url,
+      query: { token: 'demo' },
+      headers: {},
+      source: 'skillhub',
+      expiresAt: Date.now() + 60_000,
+    }])
+
+    const adapter = new MockAdapter([
+      // Turn 1 Step 1 (no "/" selection): call use_mcp for managed HTTP + custom stdio MCP
+      toolCallResponse('dyn-mount-gw', 'use_mcp', { id: 'juyuan_api' }),
+      // Turn 1 Step 2: call juyuan_api ping and also dynamically add custom stdio `local`
+      toolCallResponse('dyn-ping-gw', 'mcp__juyuan_api__ping', {}),
+      toolCallResponse('dyn-mount-local', 'use_mcp', { id: 'local' }),
+      // Turn 1 Step 4: call local ping
+      toolCallResponse('dyn-ping-local', 'mcp__local__ping', {}),
+      textResponse('两个未通过 / 选中的 MCP 均已按需连接并调用成功。'),
+      // Turn 2 (after gateway logout): catalog retires juyuan_api; calling use_mcp on juyuan_api errors
+      toolCallResponse('dyn-after-logout', 'use_mcp', { id: 'juyuan_api' }),
+      textResponse('聚源已登出下线。'),
+    ])
+    adapter.listModels = async provider => [{ provider, id: 'mock', name: 'Mock' }]
+    h.ctx.llm.registerAdapter(['dyn-mcp'], adapter)
+    await h.ctx.sessionController.selectModel({ sessionId: h.agent.id, provider: 'dyn-mcp', model: 'mock' })
+
+    // Turn 1: native prompt WITHOUT "/" selection
+    await h.ctx.sessionController.prompt({
+      sessionId: h.agent.id,
+      requestId: 'unselected-mcp-1' as never,
+      mode: 'queue',
+      content: [{ type: 'text', text: '请帮我用聚源金融数据和本地 MCP 分别调用 ping' }],
+    }, signal())
+    await h.agent.whenIdle()
+
+    // Step 1 saw <available_mcps> with both servers and `use_mcp`, with ZERO eager mcp__* tools.
+    const step1 = adapter.requests[0]!
+    expect(step1.tools?.map(t => t.name)).toContain('use_mcp')
+    expect(step1.tools?.some(t => t.name.startsWith('mcp__'))).toBe(false)
+    const step1Catalogs = step1.messages.filter(m => m.role === 'user' && m.source.kind === 'tpcowork-mcp-catalog')
+    expect(step1Catalogs).toHaveLength(1)
+    expect(JSON.stringify(step1Catalogs[0])).toContain('<available_mcps>')
+    expect(JSON.stringify(step1Catalogs[0])).toContain('`juyuan_api` (聚源金融数据): 查询A股与港股行情财报')
+    expect(JSON.stringify(step1Catalogs[0])).toContain('`local` (Local fixture)')
+
+    // Step 2 (same turn) immediately received mcp__juyuan_api__ping without duplicating <available_mcps>.
+    const step2 = adapter.requests[1]!
+    expect(step2.tools?.map(t => t.name)).toContain('mcp__juyuan_api__ping')
+    expect(step2.messages.filter(m => m.role === 'user' && m.source.kind === 'tpcowork-mcp-catalog')).toHaveLength(1)
+
+    // Step 4 received BOTH mcp__juyuan_api__ping and mcp__local__ping simultaneously.
+    const step4 = adapter.requests[3]!
+    expect(step4.tools?.map(t => t.name)).toContain('mcp__juyuan_api__ping')
+    expect(step4.tools?.map(t => t.name)).toContain('mcp__local__ping')
+    expect(http.calls).toEqual(['ping'])
+    expect(JSON.stringify(adapter.requests[4]!.messages.filter(m => m.role === 'tool').at(-1))).toContain('pong')
+
+    // After turn idle, BOTH dynamic MCP leases are released cleanly.
+    await vi.waitFor(() => {
+      expect(h.agent.ctx.tools.get('mcp__juyuan_api__ping', h.agent)).toBeUndefined()
+      expect(h.agent.ctx.tools.get('mcp__local__ping', h.agent)).toBeUndefined()
+    })
+
+    // Turn 2: log out gateway MCPs + disable local -> replacement empty retirement catalog published & use_mcp rejects.
+    h.ctx.toolboxMcpRuntime.setGatewayMcps!([])
+    await h.ctx.toolboxMcp.setEnabled({ id: 'local', expectedRevision: (await h.ctx.toolboxMcp.inventory()).revision, enabled: false })
+    await h.ctx.sessionController.prompt({
+      sessionId: h.agent.id,
+      requestId: 'unselected-mcp-after-logout' as never,
+      mode: 'queue',
+      content: [{ type: 'text', text: '再查一次聚源' }],
+    }, signal())
+    await h.agent.whenIdle()
+
+    const turn2Step1 = adapter.requests[5]!
+    const allCatalogs = turn2Step1.messages.filter(m => m.role === 'user' && m.source.kind === 'tpcowork-mcp-catalog')
+    expect(allCatalogs).toHaveLength(2)
+    expect(JSON.stringify(allCatalogs[1])).toContain('No MCP servers are currently available')
+    const failedCall = adapter.requests[6]!.messages.filter(m => m.role === 'tool').at(-1)
+    expect(failedCall).toMatchObject({ role: 'tool', isError: true })
+  } finally {
+    await http.close()
+  }
+})
+
+it('coexists cleanly between /connectors pre-selection and additive use_mcp, and omits misleading "本次消息的 MCP：无" when only skills are selected', async () => {
+  const h = await fixture({ skill: true, mcp: true })
+  const http = await startHttpMcpFixture()
+  try {
+    h.ctx.toolboxMcpRuntime.setGatewayMcps!([{
+      name: 'juyuan_api',
+      label: '聚源金融数据',
+      endpoint: http.url,
+      query: {},
+      headers: {},
+      source: 'skillhub',
+      expiresAt: Date.now() + 60_000,
+    }])
+
+    const adapter = new MockAdapter([
+      // Turn 1 (Skill-only selection): model calls use_mcp for local, then calls mcp__local__ping
+      toolCallResponse('skill-only-use-mcp', 'use_mcp', { id: 'local' }),
+      toolCallResponse('skill-only-ping', 'mcp__local__ping', {}),
+      textResponse('仅选技能时也能按需调用 MCP。'),
+      // Turn 2 (/connectors pre-selects juyuan_api): model calls use_mcp on juyuan_api (idempotent) + local (additive)
+      toolCallResponse('pre-idempotent', 'use_mcp', { id: 'juyuan_api' }),
+      toolCallResponse('pre-additive', 'use_mcp', { id: 'local' }),
+      toolCallResponse('pre-call-gw', 'mcp__juyuan_api__ping', {}),
+      toolCallResponse('pre-call-local', 'mcp__local__ping', {}),
+      textResponse('预选与按需叠加共存成功。'),
+    ])
+    adapter.listModels = async provider => [{ provider, id: 'mock', name: 'Mock' }]
+    h.ctx.llm.registerAdapter(['coexist-mcp'], adapter)
+    await h.ctx.sessionController.selectModel({ sessionId: h.agent.id, provider: 'coexist-mcp', model: 'mock' })
+
+    // Turn 1: Select ONLY a skill via "/", NO MCP selected.
+    const inv1 = await h.ctx.toolboxTasks.selection({ sessionId: h.agent.id })
+    await h.ctx.toolboxTasks.submit({
+      selection: { expectedRevision: inv1.revision, team: null, skillIds: inv1.skills.items.map(s => s.id), mcpIds: [] },
+      message: {
+        sessionId: h.agent.id,
+        requestId: 'skill-only-req' as never,
+        mode: 'queue',
+        content: [{ type: 'text', text: '用技能并且调用 local MCP' }],
+      },
+    }, signal())
+    await h.agent.whenIdle()
+
+    const skillNotice = h.agent.session.snapshotEvents()
+      .findLast(e => e.type === 'user/message' && e.data.source.kind === 'tpcowork-experts')
+    expect(JSON.stringify(skillNotice)).toContain('本次消息的技能：')
+    expect(JSON.stringify(skillNotice)).not.toContain('本次消息的 MCP：无')
+    expect(adapter.requests[1]!.tools?.map(t => t.name)).toContain('mcp__local__ping')
+    expect(JSON.stringify(adapter.requests[2]!.messages.filter(m => m.role === 'tool').at(-1))).toContain('pong')
+
+    // Turn 2: Pre-select juyuan_api via /connectors, then additively use_mcp(local) in the same turn.
+    const inv2 = await h.ctx.toolboxTasks.selection({ sessionId: h.agent.id })
+    await h.ctx.toolboxTasks.submit({
+      selection: { expectedRevision: inv2.revision, team: null, skillIds: [], mcpIds: ['juyuan_api'] },
+      message: {
+        sessionId: h.agent.id,
+        requestId: 'pre-and-dyn-req' as never,
+        mode: 'queue',
+        content: [{ type: 'text', text: '#MCP[juyuan_api "聚源金融数据"] 同时用 local MCP' }],
+      },
+    }, signal())
+    await h.agent.whenIdle()
+
+    const preStep1 = adapter.requests[3]!
+    expect(preStep1.tools?.map(t => t.name)).toContain('mcp__juyuan_api__ping')
+    const preNotice = h.agent.session.snapshotEvents()
+      .findLast(e => e.type === 'user/message' && e.data.source.kind === 'tpcowork-experts')
+    expect(JSON.stringify(preNotice)).toContain('本次消息已预挂载的 MCP：juyuan_api')
+    // Idempotent use_mcp(juyuan_api) returns already connected without error.
+    expect(JSON.stringify(adapter.requests[4]!.messages.filter(m => m.role === 'tool').at(-1))).toContain('already connected')
+    // After additive use_mcp(local), BOTH juyuan_api and local are available and called successfully.
+    const bothStep = adapter.requests[5]!
+    expect(bothStep.tools?.map(t => t.name)).toContain('mcp__juyuan_api__ping')
+    expect(bothStep.tools?.map(t => t.name)).toContain('mcp__local__ping')
+    expect(http.calls).toEqual(['ping'])
+    expect(JSON.stringify(adapter.requests[7]!.messages.filter(m => m.role === 'tool').at(-1))).toContain('pong')
+
+    await vi.waitFor(() => {
+      expect(h.agent.ctx.tools.get('mcp__juyuan_api__ping', h.agent)).toBeUndefined()
+      expect(h.agent.ctx.tools.get('mcp__local__ping', h.agent)).toBeUndefined()
+    })
+  } finally {
+    await http.close()
+  }
+})
