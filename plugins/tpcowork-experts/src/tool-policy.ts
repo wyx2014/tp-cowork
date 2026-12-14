@@ -6,9 +6,9 @@ import type { TeamDefinition } from './teams.ts'
 import {
   JUYUAN_CORE_TOOLS,
   JUYUAN_FILTER_THRESHOLD,
+  USE_MCP_TOOL_NAME,
   filterOversizedMcpTools,
 } from '../../tpcowork-toolbox/src/host/mcp/tool-filter.ts'
-import { USE_MCP_TOOL_NAME } from '../../tpcowork-toolbox/src/host/mcp/catalog-tool.ts'
 
 export { JUYUAN_CORE_TOOLS, JUYUAN_FILTER_THRESHOLD, USE_MCP_TOOL_NAME, filterOversizedMcpTools }
 
