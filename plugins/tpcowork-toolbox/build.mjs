@@ -78,7 +78,7 @@ await chmod(emailDefaultsFile, 0o600)
 console.log(`Toolbox: Email server defaults ${emailDeployment.pop3?.host || emailDeployment.smtp?.host ? 'configured' : 'not configured'}`)
 // The Hub this build talks to; installers pass TPCOWORK_HUB_ENV (default test), local runs use the local Hub.
 const hub = resolveHubEnvironment(JSON.parse(await readFile(resolve(root, 'hub-environments.json'), 'utf8')), process.env.TPCOWORK_HUB_ENV)
-console.log(`Toolbox: TP Cowork Hub ${hub.environment} (${hub.endpoint}${hub.outsourceEndpoint ? `, outsource: ${hub.outsourceEndpoint}` : ''})`)
+console.log(`Toolbox: TP Cowork Hub ${hub.environment} (${hub.endpoint}${hub.outsourceEndpoint ? `, outsource: ${hub.outsourceEndpoint}` : ''}${hub.ssoPortalUrl ? `, ssoPortal: ${hub.ssoPortalUrl}` : ''})`)
 await writeFile(resolve(output, 'hub.json'), JSON.stringify(hub, null, 2) + '\n')
 const toolboxPackage = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'))
 const common = {
@@ -87,6 +87,7 @@ const common = {
     __TPCOWORK_HUB_ENV__: JSON.stringify(hub.environment),
     __TPCOWORK_HUB_ENDPOINT__: JSON.stringify(hub.endpoint),
     __TPCOWORK_HUB_OUTSOURCE_ENDPOINT__: JSON.stringify(hub.outsourceEndpoint ?? hub.endpoint),
+    __TPCOWORK_HUB_SSO_PORTAL_URL__: JSON.stringify(hub.ssoPortalUrl ?? ''),
     __TPCOWORK_BUILD_VERSION__: JSON.stringify(process.env.TPCOWORK_APP_VERSION?.trim() || process.env.DSH_DESKTOP_BUILD_VERSION?.trim() || ''),
     __TPCOWORK_PRODUCT_VERSION__: JSON.stringify(readProductVersion()),
     __TPCOWORK_PACKAGE_VERSION__: JSON.stringify(typeof toolboxPackage.version === 'string' ? toolboxPackage.version : ''),

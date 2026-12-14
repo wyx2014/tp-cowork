@@ -4,7 +4,9 @@
 
 桌面启动时，产品插件通过现有的启动注入表发布 `__DSH_DESKTOP_LOGIN_ENTRY__ = "application"`，声明由应用内页面管理登录。桌面壳在首次启动、底座账号退出和过期时均不再打开底座欢迎窗口，因此不会出现「添加 API Key」「保存并继续」「稍后配置」页面或入口。该标记不代表认证成功；未登录时仍由 `LoginGate` 隔离工作台，登录后由现有账号配置服务下发个人网关及模型配置，用户无需填写密钥。没有该声明的底座保持原生欢迎流程。
 
-- 常态显示品牌图标、欢迎标题、副标题和「开始登录」按钮，支持中英文。登录身份选择暂时隐藏，点击「开始登录」直接进入内勤登录流程。生产环境使用 `https://isp.tpasset.com`，测试环境使用配置的测试地址。
+- 常态显示品牌图标、欢迎标题、副标题和「开始登录」按钮，支持中英文。登录身份选择暂时隐藏，点击「开始登录」直接进入内勤登录流程。
+  - **测试与生产环境（统一门户直跳 + 协议短码登录）**：点击「开始登录」直接通过系统浏览器打开统一门户（生产环境 `https://login.cntaiping.com`，测试环境 `https://login.test.cntaiping.com`），桌面进入等待状态并保留「取消」按钮与超时保护，不再启动 `127.0.0.1` 临时回调服务。用户在门户完成认证并点击 TP Cowork 图标后，SkillHub 生成 30 秒一次性短码并通过 `dsh://auth?code=...` 拉起客户端；原生桥接 `DesktopTpcoworkHub.handleProtocolAuth(code)` 无论桌面是否处于等待态（含直接从门户冷启动/热启动拉起、或已登录态在门户切号）都会调用 Host `acceptHandoffCode({ code })` 向对应 Hub（生产 `https://isp.tpasset.com`、测试 `http://isptest.tpasset.com:54905`）的 `POST /tpcoworkapi/users/desktop-handoff-exchange` 兑换 `accessToken`，校验 `users:me` 后落库并同步模型、MCP 与技能鉴权配置，再将主窗口提到前台。短码过期或重复使用时，未登录/等待态会退出等待并展示错误提示供重试，已登录态会保留原会话不被冲掉。
+  - **本地开发环境（`local` 或手动配置 `endpointOverride`）**：不跳转外部统一门户，继续沿用原有 `<hub>/tp-cowork/desktop/authorize` + `127.0.0.1` 临时本机回调，保证本地开发与自动化测试流程不变。
 - 参照 `tp-cowork/packages/ui/src/WelcomeScreen.tsx` 与 `openWorkspacePageThemeHero.tsx` 的 Zai Light / Zai Dark：居中 384px 卡片、40px 内边距、64px 图标、标题及副标题分组、40px 操作区间距。单按钮自然收紧卡片高度。
 - 浅色为白色到浅蓝的背景、柔和蓝色光晕和浅灰卡片；深色为中性黑到深蓝的背景、蓝色光晕和深色卡片。登录专用颜色在 `theme.json` 中成对维护，不影响工作台主题。
 - 小窗口保持居中和安全边距，内容超过窗口高度时可滚动。Windows 和 Linux 复用桌面标题栏的「应用程序」「编辑」菜单和原生窗控，允许拖拽窗口和用 Tab 在菜单与登录卡片间移动。登录内容在标题栏下方居中，全屏时使用完整窗口高度。

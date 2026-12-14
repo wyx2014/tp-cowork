@@ -524,3 +524,195 @@ it('preserves signed_in on transient account read errors while publishing unavai
   expect(await tracked.state()).toEqual({ status: 'signed_out', phase: 'idle' })
   expect(stateChanged).toHaveBeenCalledExactlyOnceWith({ status: 'signed_out', phase: 'idle' })
 })
+
+const validHandoffCode = 'ProtocolCode_0123456789abcdef0123456789ABCD'
+const secondHandoffCode = 'SecondCode_9876543210fedcba9876543210ZYXWVU'
+const secondUser = { id: 'fixture-user-2', username: 'portal2', name: 'Portal User 2' }
+
+it.each([
+  ['test', 'https://login.test.cntaiping.com'],
+  ['production', 'https://login.cntaiping.com'],
+])('opens the unified %s SSO portal directly in protocol mode without loopback params and settles start() via handleProtocolAuth()', async (_env, portalUrl) => {
+  const logs: DesktopAuthLogEntry[] = []
+  let activeUser = user
+  invoke.mockImplementation(async (method, args) => {
+    if (method === 'browserAuth') return { loginUrl: portalUrl, timeoutMs: 5000, mode: 'protocol' }
+    if (method === 'acceptHandoffCode') {
+      expect(args).toEqual({ request: { code: validHandoffCode } })
+      loggedIn = true
+      return { configured: true }
+    }
+    if (method === 'account') {
+      return { configured: loggedIn, writable: true, state: loggedIn ? 'signed_in' : 'signed_out', ...(loggedIn ? { user: activeUser } : {}) }
+    }
+    throw new Error(`unexpected method ${method}`)
+  })
+  const protocolAuth = new DesktopTpcoworkHub(() => owner, invoke, changed, undefined, entry => { logs.push(entry) }, { powerMonitor: null })
+  extraAuths.push(protocolAuth)
+
+  const pendingStart = protocolAuth.start()
+  await vi.waitFor(() => { expect(native.open).toHaveBeenCalledOnce() })
+  expect(native.open).toHaveBeenCalledWith(portalUrl)
+  expect(changed).toHaveBeenCalledWith({ status: 'signed_out', phase: 'waiting' })
+
+  const protocolResult = await protocolAuth.handleProtocolAuth(validHandoffCode)
+  expect(protocolResult).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(await pendingStart).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(owner.focus).toHaveBeenCalledOnce()
+  expect(JSON.stringify(changed.mock.calls)).not.toContain(validHandoffCode)
+  expect(JSON.stringify(logs)).not.toContain(validHandoffCode)
+})
+
+it('supports cancel and timeout during protocol-mode start() and rejects non-allowlisted portal URLs', async () => {
+  // Cancel exits waiting cleanly without error.
+  invoke.mockImplementation(async (method) => {
+    if (method === 'browserAuth') return { loginUrl: 'https://login.test.cntaiping.com', timeoutMs: 5000, mode: 'protocol' }
+    if (method === 'account') return { configured: false, writable: true, state: 'signed_out' }
+    throw new Error(`unexpected method ${method}`)
+  })
+  const cancelAuth = new DesktopTpcoworkHub(() => owner, invoke, changed, undefined, () => {}, { powerMonitor: null })
+  extraAuths.push(cancelAuth)
+  const pendingCancel = cancelAuth.start()
+  await vi.waitFor(() => { expect(native.open).toHaveBeenCalledOnce() })
+  expect(await cancelAuth.cancel()).toEqual({ status: 'signed_out', phase: 'idle' })
+  expect(await pendingCancel).toEqual({ status: 'signed_out', phase: 'idle' })
+
+  // Timeout exits waiting with error: 'timeout'.
+  native.open.mockClear()
+  invoke.mockImplementation(async (method) => {
+    if (method === 'browserAuth') return { loginUrl: 'https://login.cntaiping.com', timeoutMs: 1000, mode: 'protocol' }
+    if (method === 'account') return { configured: false, writable: true, state: 'signed_out' }
+    throw new Error(`unexpected method ${method}`)
+  })
+  vi.useFakeTimers()
+  try {
+    const timeoutAuth = new DesktopTpcoworkHub(() => owner, invoke, changed, undefined, () => {}, { powerMonitor: null })
+    extraAuths.push(timeoutAuth)
+    const pendingTimeout = timeoutAuth.start()
+    await vi.waitFor(() => { expect(native.open).toHaveBeenCalledOnce() })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(await pendingTimeout).toEqual({ status: 'signed_out', phase: 'idle', error: 'timeout' })
+  } finally {
+    vi.useRealTimers()
+  }
+
+  // Non-allowlisted portal URLs (foreign HTTPS or plain HTTP) are rejected without opening a browser.
+  for (const badPortal of ['https://evil.example.com', 'http://login.test.cntaiping.com']) {
+    native.open.mockClear()
+    invoke.mockImplementation(async (method) => {
+      if (method === 'browserAuth') return { loginUrl: badPortal, timeoutMs: 5000, mode: 'protocol' }
+      if (method === 'account') return { configured: false, writable: true, state: 'signed_out' }
+      throw new Error(`unexpected method ${method}`)
+    })
+    const rejectedAuth = new DesktopTpcoworkHub(() => owner, invoke, changed, undefined, () => {}, { powerMonitor: null })
+    extraAuths.push(rejectedAuth)
+    expect(await rejectedAuth.start()).toEqual({ status: 'signed_out', phase: 'idle', error: 'failed' })
+    expect(native.open).not.toHaveBeenCalled()
+  }
+})
+
+it('accepts handleProtocolAuth() directly without start() (cold/warm launch) and coalesces duplicate codes', async () => {
+  let finishExchange: () => void = () => {}
+  const exchangeGate = new Promise<void>((resolve) => { finishExchange = resolve })
+  let exchangeCalls = 0
+  invoke.mockImplementation(async (method, args) => {
+    if (method === 'acceptHandoffCode') {
+      exchangeCalls++
+      expect(args).toEqual({ request: { code: validHandoffCode } })
+      await exchangeGate
+      loggedIn = true
+      return { configured: true }
+    }
+    if (method === 'account') {
+      return { configured: loggedIn, writable: true, state: loggedIn ? 'signed_in' : 'signed_out', ...(loggedIn ? { user } : {}) }
+    }
+    throw new Error(`unexpected method ${method}`)
+  })
+  const directAuth = new DesktopTpcoworkHub(() => owner, invoke, changed, undefined, () => {}, { powerMonitor: null })
+  extraAuths.push(directAuth)
+
+  const first = directAuth.handleProtocolAuth(validHandoffCode)
+  const duplicate = directAuth.handleProtocolAuth(validHandoffCode)
+  await vi.waitFor(() => { expect(exchangeCalls).toBe(1) })
+  expect(changed).toHaveBeenCalledWith({ status: 'signed_out', phase: 'committing' })
+  finishExchange()
+
+  expect(await first).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(await duplicate).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(exchangeCalls).toBe(1)
+  expect(owner.focus).toHaveBeenCalledOnce()
+})
+
+it('switches accounts via handleProtocolAuth() when already signed in, and preserves existing session on expired code failure', async () => {
+  const logs: DesktopAuthLogEntry[] = []
+  let activeUser = user
+  loggedIn = true
+  const expiredCode = 'ExpiredProtocol_0123456789abcdef0123456789A'
+  invoke.mockImplementation(async (method, args) => {
+    if (method === 'acceptHandoffCode') {
+      const code = (args.request as { code: string }).code
+      if (code === expiredCode) throw new Error(`expired handoff ${expiredCode}`)
+      if (code === secondHandoffCode) {
+        activeUser = secondUser
+        loggedIn = true
+        return { configured: true }
+      }
+      throw new Error('unexpected code')
+    }
+    if (method === 'account') {
+      return { configured: loggedIn, writable: true, state: loggedIn ? 'signed_in' : 'signed_out', ...(loggedIn ? { user: activeUser } : {}) }
+    }
+    throw new Error(`unexpected method ${method}`)
+  })
+  const switchAuth = new DesktopTpcoworkHub(() => owner, invoke, changed, undefined, entry => { logs.push(entry) }, { powerMonitor: null })
+  extraAuths.push(switchAuth)
+  expect(await switchAuth.state()).toEqual({ status: 'signed_in', phase: 'idle', user })
+  changed.mockClear()
+
+  // Expired code failure preserves existing signed_in session without clearing or clobbering user A, and redacts code.
+  expect(await switchAuth.handleProtocolAuth(expiredCode)).toEqual({ status: 'signed_in', phase: 'idle', user })
+  expect(changed).toHaveBeenLastCalledWith({ status: 'signed_in', phase: 'idle', user })
+  expect(logs).toContainEqual(expect.objectContaining({ level: 'warn', module: 'auth', event: 'auth.protocol.exchange_failed' }))
+  expect(JSON.stringify(logs)).not.toContain(expiredCode)
+
+  // Valid switch code transitions to user B and focuses window.
+  expect(await switchAuth.handleProtocolAuth(secondHandoffCode)).toEqual({ status: 'signed_in', phase: 'idle', user: secondUser })
+  expect(changed).toHaveBeenLastCalledWith({ status: 'signed_in', phase: 'idle', user: secondUser })
+  expect(owner.focus).toHaveBeenCalledOnce()
+})
+
+it('recovers waiting/signed-out state with retryable error on exchange failure and rejects invalid protocol codes safely', async () => {
+  const logs: DesktopAuthLogEntry[] = []
+  const expiredCode = 'ExpiredWaiting_0123456789abcdef0123456789AB'
+  const badSecretCode = 'bad-invalid-secret-code!'
+  invoke.mockImplementation(async (method) => {
+    if (method === 'browserAuth') return { loginUrl: 'https://login.test.cntaiping.com', timeoutMs: 5000, mode: 'protocol' }
+    if (method === 'acceptHandoffCode') throw new Error(`code expired ${expiredCode}`)
+    if (method === 'account') return { configured: false, writable: true, state: 'signed_out' }
+    throw new Error(`unexpected method ${method}`)
+  })
+  const retryAuth = new DesktopTpcoworkHub(() => owner, invoke, changed, undefined, entry => { logs.push(entry) }, { powerMonitor: null })
+  extraAuths.push(retryAuth)
+
+  const pendingStart = retryAuth.start()
+  await vi.waitFor(() => { expect(native.open).toHaveBeenCalledOnce() })
+
+  // Invalid code does not disrupt the active waiting attempt or leak raw value.
+  expect(await retryAuth.handleProtocolAuth(badSecretCode)).toEqual({ status: 'signed_out', phase: 'waiting' })
+  expect(invoke.mock.calls.some(call => call[0] === 'acceptHandoffCode')).toBe(false)
+  expect(logs).toContainEqual(expect.objectContaining({ level: 'warn', module: 'auth', event: 'auth.protocol.invalid_code' }))
+  expect(JSON.stringify(logs)).not.toContain(badSecretCode)
+
+  // Expired valid-format code takes over waiting attempt, exits waiting, and publishes retryable failed state.
+  const failedState = await retryAuth.handleProtocolAuth(expiredCode)
+  expect(failedState).toEqual({ status: 'signed_out', phase: 'idle', error: 'failed' })
+  expect(await pendingStart).toEqual({ status: 'signed_out', phase: 'idle', error: 'failed' })
+  expect(JSON.stringify(logs)).not.toContain(expiredCode)
+
+  // State machine is clean and allows starting a fresh retry attempt immediately.
+  native.open.mockClear()
+  const retryStart = retryAuth.start()
+  await vi.waitFor(() => { expect(native.open).toHaveBeenCalledOnce() })
+  await retryAuth.cancel()
+  expect(await retryStart).toEqual({ status: 'signed_out', phase: 'idle' })
+})

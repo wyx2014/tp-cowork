@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { buildWindows, collectWindowsInstallers, standaloneBuildVersion } from '../build-windows.mjs'
+import { assertWindowsProtocolRegistration, buildWindows, collectWindowsInstallers, standaloneBuildVersion } from '../build-windows.mjs'
+import { windowsProtocolRegistration } from '../desktop-branding.mjs'
 import { runCommand } from '../package-command.mjs'
 import { stageCoreBundle } from '../stage-core-bundle.mjs'
 import { withStagedWindowsApplication } from '../stage-windows-smoke.mjs'
@@ -161,4 +162,22 @@ test('default core staging loads SkillHub models and ignores even an ambient dep
     assert.deepEqual(JSON.parse(await readFile(join(destination, 'model.patch.yml'), 'utf8')),
       [{ insert: [{ id: 'tpcowork-hub-model', name: '@tpcowork/dsh-core/hub-model' }] }])
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('Windows NSIS protocol registration writes Software\\Classes\\dsh passing "%1" and cleans up on uninstall', () => {
+  const baseNsis = [
+    '!macro customInstall',
+    '  WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" InstallLocation "$INSTDIR"',
+    '!macroend',
+    '',
+  ].join('\n')
+  const branded = windowsProtocolRegistration(baseNsis)
+  assert.doesNotThrow(() => assertWindowsProtocolRegistration(branded))
+  assert.match(branded, /WriteRegStr SHELL_CONTEXT "Software\\Classes\\dsh\\shell\\open\\command" "" '"\$appExe" "%1"'/u)
+  assert.match(branded, /!macro customUnInstall[\s\S]*DeleteRegKey SHELL_CONTEXT "Software\\Classes\\dsh"[\s\S]*!macroend/u)
+  assert.equal(windowsProtocolRegistration(branded), branded, 'protocol registration transform must be idempotent')
+  assert.throws(() => assertWindowsProtocolRegistration(baseNsis), /URL Protocol/u)
+  const missingArg = branded.replaceAll('"%1"', '')
+  assert.throws(() => assertWindowsProtocolRegistration(missingArg), /"%1"/u)
+  assert.throws(() => windowsProtocolRegistration(missingArg), /without passing "%1"/u)
 })

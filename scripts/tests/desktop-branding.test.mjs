@@ -14,6 +14,7 @@ test('brands the welcome flow, native menus, developer application and browser b
   const files = [
     'apps/desktop/src/locale.ts', 'apps/desktop/src/main.ts', 'apps/desktop/package.json',
     'apps/desktop/scripts/development-app.ts', 'apps/desktop/scripts/electron-builder-config.mjs',
+    'apps/desktop/scripts/installer.nsh',
     'scripts/client-build-environment.ts', 'apps/web/index.html', 'apps/web/vite.config.ts',
     'apps/web/public/manifest.webmanifest',
     'packages/client/locale/src/locales/en.ts', 'packages/client/locale/src/locales/zh.ts',
@@ -43,6 +44,10 @@ test('brands the welcome flow, native menus, developer application and browser b
   const main = await readFile(join(harness, 'apps/desktop/src/main.ts'), 'utf8')
   assert.match(main, /label: darwin \? currentDesktopLocale\(\)\.messages\.aboutProduct/u)
   assert.match(main, /@deepseek-ai\/dsh-deepseek-account|@deepseek-ai\/dsh-client-product-analytics/u)
+  const installerNsh = await readFile(join(harness, 'apps/desktop/scripts/installer.nsh'), 'utf8')
+  assert.match(installerNsh, /WriteRegStr SHELL_CONTEXT "Software\\Classes\\dsh" "URL Protocol" ""/u)
+  assert.match(installerNsh, /WriteRegStr SHELL_CONTEXT "Software\\Classes\\dsh\\shell\\open\\command" "" '"\$appExe" "%1"'/u)
+  assert.match(installerNsh, /DeleteRegKey SHELL_CONTEXT "Software\\Classes\\dsh"/u)
   const official = await readFile(join(harness, 'scripts/client-build-environment.ts'), 'utf8')
   assert.match(official, /DSH_CLIENT_TITLE: 'TP Cowork'/u)
   const manifest = JSON.parse(await readFile(join(harness, 'apps/web/public/manifest.webmanifest'), 'utf8'))
@@ -117,6 +122,19 @@ test('brands the welcome flow, native menus, developer application and browser b
     assert.equal(linux.linux.syncDesktopName, true)
     assert.equal(linux.linux.desktop.entry.StartupWMClass, linuxProduct.artifactPrefix)
     assert.equal(linux.linux.desktop.entry.Name, linuxProduct.displayName)
+    assert.deepEqual(linux.protocols, [{ name: linuxProduct.productName, schemes: ['dsh'] }])
+    const { LinuxTargetHelper } = createRequire(join(harnessRoot, 'apps/desktop/package.json'))('app-builder-lib/out/targets/LinuxTargetHelper.js')
+    const helper = new LinuxTargetHelper({
+      config: linux,
+      platformSpecificBuildOptions: linux.linux,
+      executableName: linux.linux.executableName,
+      fileAssociations: [],
+      info: { metadata: { desktopName: linux.extraMetadata.desktopName } },
+      appInfo: { productName: linux.productName, sanitizedProductName: linux.productName, description: linux.linux.synopsis },
+    })
+    const desktopEntry = await helper.computeDesktopEntry(linux.linux)
+    assert.match(desktopEntry, /^Exec=.+\s%U$/mu)
+    assert.match(desktopEntry, /^MimeType=(?:[^\r\n;]*;)*x-scheme-handler\/dsh;$/mu)
     const set = await convertIcon({ ...options, format: 'set', sources: [linux.linux.icon] })
     assert.deepEqual(set.icons.map(icon => icon.size).sort((a, b) => a - b), [16, 24, 32, 48, 64, 128, 256, 512])
   } finally {

@@ -125,6 +125,15 @@ try {
         }
         # NSIS requires /D last and unquoted, even when the path contains spaces.
         Invoke-InstallerProcess $installers[0].FullName ("/S /D=" + $application)
+        $protocolKey = 'HKCU:\Software\Classes\dsh'
+        $protocolCommandKey = "$protocolKey\shell\open\command"
+        if (-not (Test-Path -LiteralPath $protocolCommandKey)) { throw "Installer did not register the dsh:// URL protocol at $protocolCommandKey." }
+        $null = Get-ItemPropertyValue -LiteralPath $protocolKey -Name 'URL Protocol'
+        $protocolCommand = [string](Get-ItemPropertyValue -LiteralPath $protocolCommandKey -Name '(default)')
+        $expectedExe = Join-Path $application 'TP Cowork.exe'
+        if (-not ($protocolCommand.Contains($expectedExe) -and $protocolCommand.Contains('"%1"'))) {
+            throw "Unexpected dsh:// protocol command (must target $expectedExe and pass `"%1`"): $protocolCommand"
+        }
         if ($mode -eq 'first installation') {
             $longest = Get-ChildItem -LiteralPath $application -Recurse -File |
                 Sort-Object { $_.FullName.Length } -Descending | Select-Object -First 1

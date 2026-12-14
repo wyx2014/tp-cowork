@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { InvocationDescriptor, TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
 import type { TypertContribution } from '@deepseek-ai/dsh-typert-registry/types'
 import { installSchema } from '../skills/remote.ts'
+import { HANDOFF_CODE_PATTERN } from './hub-url.ts'
 
 const id = z.string().min(1).max(200)
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
@@ -13,7 +14,9 @@ export const loginChannelSchema = z.object({ channel: z.enum(['internal', 'outso
 const modelGrantId = z.string().uuid()
 const revealPublicKey = z.string().min(1).max(256).regex(/^[A-Za-z0-9+/]+={0,2}$/)
 export const modelKeyRevealSchema = z.object({ grantId: modelGrantId, publicKey: revealPublicKey }).strict()
+export const browserAuthModeSchema = z.enum(['protocol', 'loopback'])
 export const browserSessionSchema = z.object({ token: z.string().min(1).max(32768) }).strict()
+export const handoffCodeSchema = z.object({ code: z.string().regex(HANDOFF_CODE_PATTERN) }).strict()
 export const loginSchema = z.object({ username: id, passwordRef: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(200) }).strict()
 export const listSchema = z.object({ query: z.string().max(200).optional(), cursor: z.string().max(200).optional() }).strict()
 export const detailSchema = z.object({ id, preview: z.boolean().optional() }).strict()
@@ -67,9 +70,10 @@ function descriptor(method: string, input: z.ZodType | undefined, output: z.ZodT
   }
 }
 export const descriptors: InvocationDescriptor[] = [
-  descriptor('browserAuth', undefined, z.object({ loginUrl: z.string(), timeoutMs: z.number().positive() }).strict()),
+  descriptor('browserAuth', undefined, z.object({ loginUrl: z.string(), timeoutMs: z.number().positive(), mode: browserAuthModeSchema.optional() }).strict()),
   descriptor('selectLoginChannel', loginChannelSchema, loginChannelSchema),
   descriptor('acceptBrowserSession', browserSessionSchema, z.object({ configured: z.boolean() }).strict(), true),
+  descriptor('acceptHandoffCode', handoffCodeSchema, z.object({ configured: z.boolean() }).strict(), true),
   descriptor('account', undefined, accountSchema), descriptor('login', loginSchema, z.object({ configured: z.boolean() }).strict(), true), descriptor('logout', undefined, z.void()),
   descriptor('submitFeedback', feedbackSchema, feedbackReceiptSchema, true),
   descriptor('attachFeedbackIssue', feedbackIssueAttachments, feedbackReceiptSchema, true),

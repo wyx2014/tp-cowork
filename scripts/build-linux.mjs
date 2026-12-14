@@ -34,6 +34,34 @@ export async function collectLinuxInstallers(source, output, revisions) {
   return names
 }
 
+/** Verify a Linux `.desktop` entry registers `dsh://` (`x-scheme-handler/dsh;`) and forwards URIs via `%U` or `%u`. */
+export function assertLinuxDesktopProtocolHandler(entry, productName = 'TP Cowork') {
+  if (!/^MimeType=(?:[^\r\n;]*;)*x-scheme-handler\/dsh;/mu.test(entry)) {
+    throw new Error(`${productName}: desktop entry lacks MimeType=x-scheme-handler/dsh;`)
+  }
+  if (!/^Exec=[^\r\n]+\s%[Uu](?:\s|$)/mu.test(entry)) {
+    throw new Error(`${productName}: desktop entry Exec must pass %U or %u for dsh:// protocol arguments`)
+  }
+}
+
+/** Verify a packaged Linux `.desktop` file's menu identity, executable target, and `dsh://` protocol handler. */
+export function assertLinuxDesktopEntry(entry, { productName, displayName, artifactPrefix, applicationDir }) {
+  if (!entry.includes(`Name=${displayName ?? productName}\n`)) {
+    throw new Error(`${productName}: desktop menu has unexpected Name`)
+  }
+  const command = entry.match(/^Exec=(?:"([^"]+)"|(\S+))/mu)
+  const executable = command?.[1] ?? command?.[2]
+  const expected = `/opt/${basename(applicationDir)}/${artifactPrefix}`
+  if (executable !== expected && executable !== artifactPrefix) {
+    throw new Error(`${productName}: desktop menu does not point to ${expected}`)
+  }
+  assertLinuxDesktopProtocolHandler(entry, productName)
+  if (!entry.includes(`\nIcon=${artifactPrefix}\n`)) throw new Error(`${productName}: desktop menu has no product icon`)
+  if (!entry.includes(`\nStartupWMClass=${artifactPrefix}\n`)) {
+    throw new Error(`${productName}: desktop menu StartupWMClass must match ${artifactPrefix}`)
+  }
+}
+
 /** Extract the Debian package and execute its bundled runtime before collecting it. */
 async function verifyLinuxInstallers(source, product, env, variant) {
   const [deb] = await linuxInstallerNames(source)
@@ -66,25 +94,18 @@ async function verifyLinuxInstallers(source, product, env, variant) {
     if (!existsSync(join(applications[0], 'resources/icon.png'))) {
       throw new Error(`${product.productName}: DEB lacks the packaged runtime window/tray icon`)
     }
+    const desktopEntryPath = join(extracted, 'usr/share/applications', `${product.artifactPrefix}.desktop`)
+    if (!existsSync(desktopEntryPath)) {
+      throw new Error(`${product.productName}: DEB lacks /usr/share/applications/${product.artifactPrefix}.desktop`)
+    }
+    const entry = await readFile(desktopEntryPath, 'utf8')
     if (variant !== 'full') {
-      const desktopEntryPath = join(extracted, 'usr/share/applications', `${product.artifactPrefix}.desktop`)
-      if (!existsSync(desktopEntryPath)) {
-        throw new Error(`${product.productName}: DEB lacks /usr/share/applications/${product.artifactPrefix}.desktop`)
-      }
-      const entry = await readFile(desktopEntryPath, 'utf8')
-      if (!entry.includes(`Name=${product.displayName ?? product.productName}\n`)) {
-        throw new Error(`${product.productName}: desktop menu has unexpected Name`)
-      }
-      const command = entry.match(/^Exec=(?:"([^"]+)"|(\S+))/mu)
-      const executable = command?.[1] ?? command?.[2]
-      const expected = `/opt/${basename(applications[0])}/${product.artifactPrefix}`
-      if (executable !== expected && executable !== product.artifactPrefix) {
-        throw new Error(`${product.productName}: desktop menu does not point to ${expected}`)
-      }
-      if (!entry.includes(`\nIcon=${product.artifactPrefix}\n`)) throw new Error(`${product.productName}: desktop menu has no product icon`)
-      if (!entry.includes(`\nStartupWMClass=${product.artifactPrefix}\n`)) {
-        throw new Error(`${product.productName}: desktop menu StartupWMClass must match ${product.artifactPrefix}`)
-      }
+      assertLinuxDesktopEntry(entry, {
+        productName: product.productName,
+        displayName: product.displayName,
+        artifactPrefix: product.artifactPrefix,
+        applicationDir: applications[0],
+      })
       for (const size of [48, 128, 256]) {
         if (!existsSync(join(extracted, `usr/share/icons/hicolor/${size}x${size}/apps/${product.artifactPrefix}.png`))) {
           throw new Error(`${product.productName}: DEB lacks the ${size}px menu icon`)
@@ -95,6 +116,8 @@ async function verifyLinuxInstallers(source, product, env, variant) {
       if (!(await readFile(join(control, 'postinst'), 'utf8')).includes('desktop-shortcut')) {
         throw new Error(`${product.productName}: DEB does not create the desktop shortcut`)
       }
+    } else {
+      assertLinuxDesktopProtocolHandler(entry, product.productName)
     }
     await smoke(applications[0])
   } finally {

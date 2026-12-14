@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { buildLinux, collectLinuxInstallers, linuxInstallerNames } from '../build-linux.mjs'
+import { assertLinuxDesktopEntry, assertLinuxDesktopProtocolHandler, buildLinux, collectLinuxInstallers, linuxInstallerNames } from '../build-linux.mjs'
 import { prepareDesktopBasic } from '../prepare-desktop-basic.mjs'
 import { prepareLinuxDesktopUtilities } from '../prepare-linux-desktop-utilities.mjs'
 import { productClientModules } from '../installed-ui-checks.mjs'
@@ -136,4 +136,31 @@ test('Linux utilities compile without any excluded plugin input or browser asset
   assert.ok(metadata.inputs.some(path => path.includes('tpcowork-diagnostics/')))
   assert.ok(metadata.inputs.some(path => path.includes('tpcowork-ui/')))
   assert.equal(metadata.inputs.some(path => /tpcowork-(browser|computer-use)\//u.test(path)), false)
+})
+
+test('Linux desktop entry verification requires MimeType=x-scheme-handler/dsh; and %U/%u Exec argument', () => {
+  const validDesktop = [
+    '[Desktop Entry]',
+    'Name=TP Cowork',
+    'Exec="/opt/TP Cowork Linux/tpcowork" %U',
+    'Terminal=false',
+    'Type=Application',
+    'Icon=tpcowork',
+    'StartupWMClass=tpcowork',
+    'MimeType=x-scheme-handler/dsh;',
+    'Categories=Development;',
+    '',
+  ].join('\n')
+  const meta = { productName: 'TP Cowork Linux', displayName: 'TP Cowork', artifactPrefix: 'tpcowork', applicationDir: '/opt/TP Cowork Linux' }
+  assert.doesNotThrow(() => assertLinuxDesktopEntry(validDesktop, meta))
+  assert.doesNotThrow(() => assertLinuxDesktopProtocolHandler(validDesktop.replace('%U', '%u'), 'TP Cowork'))
+  assert.doesNotThrow(() => assertLinuxDesktopProtocolHandler(validDesktop.replace('MimeType=x-scheme-handler/dsh;', 'MimeType=text/plain;x-scheme-handler/dsh;'), 'TP Cowork'))
+  assert.throws(
+    () => assertLinuxDesktopEntry(validDesktop.replace('MimeType=x-scheme-handler/dsh;\n', ''), meta),
+    /MimeType=x-scheme-handler\/dsh;/u,
+  )
+  assert.throws(
+    () => assertLinuxDesktopEntry(validDesktop.replace(' %U', ''), meta),
+    /pass %U or %u/u,
+  )
 })

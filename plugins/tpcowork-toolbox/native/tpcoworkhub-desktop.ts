@@ -1,4 +1,5 @@
-/** System-browser authentication with a temporary loopback callback and Host-owned credentials.
+/** System-browser authentication supporting unified-portal protocol handoff (`dsh://auth?code=...`)
+ * and local-dev loopback callback, with Host-owned credentials.
  * Built to a standalone ESM payload and installed into the desktop shell's lib/tpcoworkhub/desktop.js;
  * the shell only ever imports this file dynamically through a thin, generic loader (see
  * deepseek-harness/apps/desktop/src/tpcoworkhub-plugin.ts) and never contains TP Cowork Hub logic itself. */
@@ -6,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer, type ServerResponse } from 'node:http'
 import * as electron from 'electron'
 import type { BrowserWindow } from 'electron'
-import { allowedHubUrl } from '../src/host/tpcoworkhub/hub-url.ts'
+import { allowedHubUrl, allowedSsoPortalUrl, HANDOFF_CODE_PATTERN } from '../src/host/tpcoworkhub/hub-url.ts'
 import { JsonlLogSink } from '../../tpcowork-diagnostics/src/log-files.ts'
 import { serializeDiagnosticError } from '../../tpcowork-diagnostics/src/runtime-info.ts'
 import { LOG_LIMITS } from '../../tpcowork-diagnostics/src/paths.ts'
@@ -130,6 +131,8 @@ type Failure = 'failed' | 'timeout' | 'cancelled'
 interface AuthenticationAttempt {
   controller: AbortController
   committing: boolean
+  takenOverBy?: Promise<TpcoworkHubAccountState>
+  cancelWait?: () => void
 }
 class AuthenticationError extends Error {
   constructor(readonly code: Failure) { super(code) }
@@ -171,6 +174,7 @@ export class DesktopTpcoworkHub {
   private snapshot: TpcoworkHubAccountState = { status: 'signed_out', phase: 'idle' }
   private pending: Promise<TpcoworkHubAccountState> | undefined
   private attempt: AuthenticationAttempt | undefined
+  private activeProtocolCode: string | undefined
   private signingOut: Promise<TpcoworkHubAccountState> | undefined
   private generation = 0
   private disposed = false
@@ -304,20 +308,121 @@ export class DesktopTpcoworkHub {
     this.attempt = attempt
     const { error: _previousError, ...previous } = this.snapshot
     this.publish({ ...previous, phase: 'waiting' })
-    this.pending = this.authenticate(attempt).finally(() => { this.pending = undefined; this.attempt = undefined })
+    this.pending = this.authenticate(attempt).finally(() => {
+      if (this.attempt === attempt) {
+        this.pending = undefined
+        this.attempt = undefined
+      }
+    })
     return this.pending
+  }
+
+  /**
+   * Complete sign-in from a `dsh://auth?code=...` protocol invocation delivered by the desktop shell.
+   * Accepted regardless of whether `start()` is currently waiting (covers waiting login, portal cold/warm launch,
+   * and account switching while already signed in).
+   */
+  async handleProtocolAuth(code: string): Promise<TpcoworkHubAccountState> {
+    if (this.disposed) return { status: 'unavailable', phase: 'idle', error: 'failed' }
+    if (typeof code !== 'string' || !HANDOFF_CODE_PATTERN.test(code)) {
+      this.emitLog('warn', 'auth.protocol.invalid_code', 'Rejected protocol handoff auth with invalid code format.', {
+        data: { codeType: typeof code, length: typeof code === 'string' ? code.length : 0 },
+        secrets: typeof code === 'string' && code.length > 0 ? [code] : [],
+      })
+      return this.snapshot
+    }
+    while (this.signingOut !== undefined || (this.pending !== undefined && this.attempt?.committing === true)) {
+      if (this.activeProtocolCode === code && this.pending !== undefined) return this.pending
+      await (this.signingOut ?? this.pending)
+      if (this.disposed) return { status: 'unavailable', phase: 'idle', error: 'failed' }
+    }
+    const priorSignedIn: TpcoworkHubAccountState | undefined = this.snapshot.status === 'signed_in'
+      ? { status: 'signed_in', phase: 'idle', ...(this.snapshot.user === undefined ? {} : { user: this.snapshot.user }) }
+      : undefined
+    this.generation++
+    this.activeProtocolCode = code
+    if (this.attempt !== undefined && !this.attempt.committing && this.pending !== undefined) {
+      const waitingAttempt = this.attempt
+      const pendingStart = this.pending
+      waitingAttempt.committing = true
+      const commitPromise = this.commitProtocolAuth(code, priorSignedIn).finally(() => {
+        if (this.activeProtocolCode === code) this.activeProtocolCode = undefined
+      })
+      waitingAttempt.takenOverBy = commitPromise
+      waitingAttempt.cancelWait?.()
+      waitingAttempt.controller.abort()
+      return pendingStart
+    }
+    const attempt: AuthenticationAttempt = { controller: new AbortController(), committing: true }
+    this.attempt = attempt
+    const pending = this.commitProtocolAuth(code, priorSignedIn).finally(() => {
+      if (this.activeProtocolCode === code) this.activeProtocolCode = undefined
+      if (this.attempt === attempt) {
+        this.pending = undefined
+        this.attempt = undefined
+      }
+    })
+    this.pending = pending
+    return pending
+  }
+
+  private async commitProtocolAuth(
+    code: string,
+    priorSignedIn: TpcoworkHubAccountState | undefined,
+  ): Promise<TpcoworkHubAccountState> {
+    const startedAt = Date.now()
+    const { error: _previousError, ...previous } = this.snapshot
+    this.publish({ ...previous, phase: 'committing' })
+    try {
+      const accepted = await this.invoke('acceptHandoffCode', { request: { code } })
+      if (!record(accepted) || accepted.configured !== true) throw new AuthenticationError('failed')
+      const account = await this.read()
+      if (account.status !== 'signed_in') throw new AuthenticationError('failed')
+      const published = this.publish(account)
+      try { this.focusOwner() }
+      catch (error) {
+        this.emitLog('warn', 'auth.focus.failed', 'TP Cowork Hub signed in via protocol handoff, but the application window could not be focused.', { error })
+      }
+      return published
+    } catch (error) {
+      this.emitLog('warn', 'auth.protocol.exchange_failed', 'Protocol handoff code sign-in failed.', {
+        durationMs: Date.now() - startedAt,
+        data: { hadSignedInSession: priorSignedIn !== undefined },
+        error,
+        secrets: [code],
+      })
+      let state: TpcoworkHubAccountState
+      try {
+        state = await this.read()
+      } catch (readError) {
+        this.emitLog('warn', 'auth.state.read_failed', 'Failed to refresh account state after protocol handoff failure.', {
+          error: readError,
+          secrets: [code],
+        })
+        if (priorSignedIn !== undefined) return this.publish(priorSignedIn)
+        return this.publish({ status: 'unavailable', phase: 'idle', error: 'failed' })
+      }
+      if (state.status === 'signed_in') return this.publish(state)
+      return this.publish({ ...state, phase: 'idle', error: 'failed' })
+    }
   }
 
   private async authenticate(attempt: AuthenticationAttempt): Promise<TpcoworkHubAccountState> {
     const startedAt = Date.now()
     try {
       const options = await this.invoke('browserAuth', {}, attempt.controller.signal)
+      if (attempt.takenOverBy !== undefined) return await attempt.takenOverBy
       attempt.controller.signal.throwIfAborted()
       if (!record(options) || typeof options.loginUrl !== 'string' || typeof options.timeoutMs !== 'number'
         || !Number.isFinite(options.timeoutMs) || options.timeoutMs < 1000) throw new AuthenticationError('failed')
+      const mode = options.mode === undefined ? 'loopback' : options.mode
+      if (mode !== 'loopback' && mode !== 'protocol') throw new AuthenticationError('failed')
       const login = new URL(options.loginUrl)
-      if (!allowedHubUrl(login)) throw new AuthenticationError('failed')
-      const state = await this.browserSession(login, options.timeoutMs, attempt)
+      if (mode === 'protocol' ? !allowedSsoPortalUrl(login) : !allowedHubUrl(login)) throw new AuthenticationError('failed')
+      const state = mode === 'protocol'
+        ? await this.protocolSession(login, options.timeoutMs, attempt)
+        : await this.browserSession(login, options.timeoutMs, attempt)
+      if (attempt.takenOverBy !== undefined) return await attempt.takenOverBy
       const published = this.publish(state)
       try { this.focusOwner() }
       catch (error) {
@@ -325,6 +430,7 @@ export class DesktopTpcoworkHub {
       }
       return published
     } catch (error) {
+      if (attempt.takenOverBy !== undefined) return await attempt.takenOverBy
       const code = attempt.controller.signal.aborted ? 'cancelled' : error instanceof AuthenticationError ? error.code : 'failed'
       if (code !== 'cancelled') {
         this.emitLog('warn', code === 'timeout' ? 'auth.oauth.timeout' : 'auth.oauth.failed',
@@ -337,6 +443,40 @@ export class DesktopTpcoworkHub {
         state = { status: 'unavailable', phase: 'idle' }
       }
       return this.publish({ ...state, ...(code === 'cancelled' ? {} : { error: code }) })
+    }
+  }
+
+  private async protocolSession(login: URL, timeoutMs: number, attempt: AuthenticationAttempt): Promise<TpcoworkHubAccountState> {
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    let abort = (): void => {}
+    try {
+      return await new Promise<TpcoworkHubAccountState>((resolve, reject) => {
+        let settled = false
+        const finish = (value: TpcoworkHubAccountState | AuthenticationError): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(deadline)
+          deadline = undefined
+          if (value instanceof AuthenticationError) reject(value)
+          else resolve(value)
+        }
+        abort = () => { finish(new AuthenticationError('cancelled')) }
+        attempt.cancelWait = abort
+        attempt.controller.signal.addEventListener('abort', abort, { once: true })
+        if (attempt.controller.signal.aborted) { abort(); return }
+        deadline = setTimeout(() => { finish(new AuthenticationError('timeout')) }, timeoutMs)
+        const portalUrl = login.pathname === '/' && !login.search && !login.hash ? login.origin : login.href
+        void this.openBrowser(portalUrl).catch(error => {
+          this.emitLog('error', 'auth.oauth.browser_open_failed', 'Failed to launch system browser for unified portal sign-in.', {
+            data: { loginOrigin: login.origin, mode: 'protocol' }, error,
+          })
+          finish(new AuthenticationError('failed'))
+        })
+      })
+    } finally {
+      clearTimeout(deadline)
+      attempt.cancelWait = undefined
+      attempt.controller.signal.removeEventListener('abort', abort)
     }
   }
 
@@ -480,6 +620,7 @@ export class DesktopTpcoworkHub {
           finish(new AuthenticationError('failed'))
         })
         abort = () => { finish(new AuthenticationError('cancelled')) }
+        attempt.cancelWait = abort
         server.listen(0, '127.0.0.1', () => {
           attempt.controller.signal.addEventListener('abort', abort, { once: true })
           if (attempt.controller.signal.aborted) { abort(); return }
@@ -500,6 +641,7 @@ export class DesktopTpcoworkHub {
       })
     } finally {
       clearTimeout(deadline)
+      attempt.cancelWait = undefined
       attempt.controller.signal.removeEventListener('abort', abort)
       server.closeAllConnections()
       await new Promise<void>((resolve) => { server.close(() => { resolve() }) })

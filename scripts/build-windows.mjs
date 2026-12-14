@@ -37,6 +37,16 @@ export async function collectWindowsInstallers(source, output, revisions) {
   return names
 }
 
+/** Verify NSIS customInstall registers the `dsh://` URL protocol and forwards the URI via `"%1"`. */
+export function assertWindowsProtocolRegistration(nsisScript) {
+  if (!/WriteRegStr\s+SHELL_CONTEXT\s+["']Software\\Classes\\dsh["']\s+["']URL Protocol["']\s+["']["']/iu.test(nsisScript)) {
+    throw new Error('TP Cowork: Windows installer.nsh must register Software\\Classes\\dsh with "URL Protocol"')
+  }
+  if (!/WriteRegStr\s+SHELL_CONTEXT\s+["']Software\\Classes\\dsh\\shell\\open\\command["']\s+["']["']\s+[^\r\n]*"%1"/iu.test(nsisScript)) {
+    throw new Error('TP Cowork: Windows installer.nsh must pass "%1" in Software\\Classes\\dsh\\shell\\open\\command')
+  }
+}
+
 /** The TP Cowork Hub the toolbox was built for (`lib/hub.json`), when this build includes the toolbox. */
 export async function builtHub(root = productRoot) {
   try { return { hub: JSON.parse(await readFile(join(root, 'plugins/tpcowork-toolbox/lib/hub.json'), 'utf8')) } }
@@ -89,7 +99,10 @@ export async function buildWindows(argv = process.argv.slice(2)) {
     }
     const buildEnv = { ...env, TPCOWORK_APP_VERSION: version }
     await runCommand('pnpm', ['install', '--frozen-lockfile'], { cwd: harnessRoot, env: buildEnv })
-    if (!values.check) await prepareDesktopBranding()
+    if (!values.check) {
+      await prepareDesktopBranding()
+      assertWindowsProtocolRegistration(await readFile(join(harnessRoot, 'apps/desktop/scripts/installer.nsh'), 'utf8'))
+    }
     const args = ['run', 'package:desktop:win:x64:unsigned', '--product', productConfig,
       ...(standalone ? ['--standalone'] : []),
       ...(version ? ['--build-version', version] : []), ...(values.check ? ['--check'] : [])]
