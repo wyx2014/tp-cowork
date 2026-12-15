@@ -7,6 +7,7 @@
  */
 import { join, resolve } from 'node:path';
 import { BUILTIN_WEBM_DIRECTORY, ROUTE_SEGMENT } from '../../../shared/constants.ts';
+import type { DesktopPetStartPayload } from '../../../desktop/protocol.ts';
 import { PACKAGE_ROOT } from '../../paths.ts';
 import type { DesktopHelperDeps } from './types.ts';
 import type { DesktopPets } from './pets.ts';
@@ -234,12 +235,26 @@ export function createDesktopSpawn(deps: DesktopSpawnInput) {
       });
   };
 
+  const buildBridgeStartPayload = (port: number): { payload: DesktopPetStartPayload; configUrl: string } => {
+    const { siteUrl, configUrl } = resolveSiteContext(port);
+    return {
+      configUrl,
+      payload: {
+        pets: desktopPetList(),
+        trayEnabled: getTrayOn(),
+        helperDir: deps.desktopBridge?.helperDir ?? defaultHelperDir,
+        openTarget: 'desktop',
+        siteUrl,
+      },
+    };
+  };
+
   const launchDesktopBridge = (): void => {
     if (inProcessHost || helper || hostBridge || pendingHostBridge || disposed) return;
     if (!getHasDesktopPet() && !(desktopModeEverActive && getTrayOn())) return;
     const port = waitWebServerPort(() => launchDesktopBridge());
     if (port === undefined) return;
-    const { siteUrl, configUrl } = resolveSiteContext(port);
+    const { payload, configUrl } = buildBridgeStartPayload(port);
     const gen = ++nativeGeneration;
     const bridge = createDesktopHostBridge({
       ...(deps.desktopBridge?.carrier === undefined ? {} : { carrier: deps.desktopBridge.carrier }),
@@ -256,16 +271,10 @@ export function createDesktopSpawn(deps: DesktopSpawnInput) {
     });
     pendingHostBridge = bridge;
     void bridge
-      .start({
-        pets: desktopPetList(),
-        trayEnabled: getTrayOn(),
-        helperDir: deps.desktopBridge?.helperDir ?? defaultHelperDir,
-        openTarget: 'desktop',
-        siteUrl,
-      })
+      .start(payload)
       .then((result) => {
-        if (pendingHostBridge === bridge) pendingHostBridge = undefined;
         if (gen !== nativeGeneration || disposed) return;
+        if (pendingHostBridge === bridge) pendingHostBridge = undefined;
         hostBridge = bridge;
         desktopModeEverActive = true;
         log.info(
@@ -273,8 +282,8 @@ export function createDesktopSpawn(deps: DesktopSpawnInput) {
         );
       })
       .catch((error: unknown) => {
-        if (pendingHostBridge === bridge) pendingHostBridge = undefined;
         if (gen !== nativeGeneration || disposed) return;
+        if (pendingHostBridge === bridge) pendingHostBridge = undefined;
         bridge.detach();
         if (isUnsupportedDesktopBridgeError(error)) {
           hostBridgeUnsupported = true;
@@ -288,6 +297,43 @@ export function createDesktopSpawn(deps: DesktopSpawnInput) {
         log.warn(`[dsh-pet] 桌面主进程启动桌宠失败：${message}`);
         reportDownload(`桌面宠物启动失败：${message}`, 'error', true);
       });
+  };
+
+  /**
+   * 复用已有的桌面主进程桥接原地同步窗口与托盘菜单，避免先发 `pet:stop` 销毁单例 `Tray`
+   * 再立即 `pet:start` 重建（Linux/UKUI 常驻进程内 `tray.destroy()` 无法移除旧图标会导致重复堆积）。
+   * @returns 已原地刷新（或已被后续停机/重载接管）返回 true；需要回退 `stopHelperAndWait + startHelper` 时返回 false。
+   */
+  const reloadDesktopBridge = async (): Promise<boolean> => {
+    const activeBridge = hostBridge ?? pendingHostBridge;
+    if (!activeBridge || inProcessHost || disposed) return false;
+    if (!getHasDesktopPet() && !(desktopModeEverActive && getTrayOn())) return false;
+    const port = typeof ctx.webServer?.port === 'number' && ctx.webServer.port > 0 ? ctx.webServer.port : undefined;
+    if (port === undefined) return false;
+    const { payload, configUrl } = buildBridgeStartPayload(port);
+    const gen = ++nativeGeneration;
+    try {
+      const result = await activeBridge.start(payload);
+      if (gen !== nativeGeneration || disposed) return true;
+      hostBridge = activeBridge;
+      if (pendingHostBridge === activeBridge) pendingHostBridge = undefined;
+      desktopModeEverActive = true;
+      log.info(
+        `[dsh-pet] dsh-pet desktop pet reloaded via desktop host bridge (windows=${result.windows}, config: ${configUrl})`,
+      );
+      return true;
+    } catch (error: unknown) {
+      if (gen !== nativeGeneration || disposed) return true;
+      if (hostBridge === activeBridge) hostBridge = undefined;
+      if (pendingHostBridge === activeBridge) pendingHostBridge = undefined;
+      activeBridge.detach();
+      if (isUnsupportedDesktopBridgeError(error)) {
+        hostBridgeUnsupported = true;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      log.warn(`[dsh-pet] 桌面主进程原地重载桌宠失败，回退重启：${message}`);
+      return false;
+    }
   };
 
   const startHelper = (): void => {
@@ -363,7 +409,15 @@ export function createDesktopSpawn(deps: DesktopSpawnInput) {
     disposed = true;
   };
 
-  return { startHelper, stopHelper, stopHelperAndWait, markDisposed, assetRootFor, userRootFor };
+  return {
+    startHelper,
+    stopHelper,
+    stopHelperAndWait,
+    reloadDesktopBridge,
+    markDisposed,
+    assetRootFor,
+    userRootFor,
+  };
 }
 
 /** DesktopSpawn的产出。 */

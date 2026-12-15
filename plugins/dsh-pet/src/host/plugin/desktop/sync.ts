@@ -14,7 +14,7 @@ import type { DesktopSpawn } from './spawn.ts';
 /** DesktopSync的输入。 */
 export type DesktopSyncInput = Pick<DesktopHelperDeps, 'log'> &
   Pick<DesktopPets, 'logDesktopDecision' | 'desktopPetList'> &
-  Pick<DesktopSpawn, 'startHelper' | 'stopHelperAndWait'>;
+  Pick<DesktopSpawn, 'startHelper' | 'stopHelperAndWait' | 'reloadDesktopBridge'>;
 
 /** 应用模式下由内嵌 helper 注册的重建钩子；双进程模式下不存在。 */
 type RebuildHook = (() => Promise<void>) | undefined;
@@ -23,7 +23,7 @@ type RebuildHook = (() => Promise<void>) | undefined;
  * 创建DesktopSync。
  */
 export function createDesktopSync(deps: DesktopSyncInput) {
-  const { log, logDesktopDecision, desktopPetList, startHelper, stopHelperAndWait } = deps;
+  const { log, logDesktopDecision, desktopPetList, startHelper, stopHelperAndWait, reloadDesktopBridge } = deps;
 
   /** 同进程内跑 helper（打包应用）：没有子进程可重启，只能让 helper 自己重建窗口。 */
   const inProcessHost = process.env.DSH_PET_IN_PROCESS === '1';
@@ -42,6 +42,7 @@ export function createDesktopSync(deps: DesktopSyncInput) {
           await (globalThis as { __dshPetRebuildUi?: RebuildHook }).__dshPetRebuildUi?.();
           return;
         }
+        if (await reloadDesktopBridge()) return;
         await stopHelperAndWait('desktop-config-change');
         startHelper();
       })
