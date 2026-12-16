@@ -10,6 +10,7 @@ import { SectionLayout } from './layout.tsx'
 import { ToolboxIcon } from './Icon.tsx'
 import { ToolboxDetail, ToolboxEditor, EditorField } from './Editor.tsx'
 import { CallSetup } from './CallSetup.tsx'
+import { EmailSetup } from './EmailSetup.tsx'
 
 function installed(result: InstallResult): void {
   if (result.state !== 'installed' && result.state !== 'unchanged') throw result.error ?? { code: 'skills/installation-failed' }
@@ -24,6 +25,7 @@ export function Skills({ load, available, t, query, actions }: SectionProps & { 
   const gridRef = React.useRef<HTMLDivElement | null>(null)
   const [detail, setDetail] = React.useState<{ item: SkillItem; scrollTop: number } | null>(null)
   const [phone, setPhone] = React.useState<{ id: string; scrollTop: number } | null>(null)
+  const [email, setEmail] = React.useState<{ id: string; scrollTop: number } | null>(null)
   const [removing, setRemoving] = React.useState<{ item: SkillItem; revision: number } | null>(null)
   const [imported, setImported] = React.useState(false)
   const [creating, setCreating] = React.useState(false)
@@ -96,6 +98,7 @@ export function Skills({ load, available, t, query, actions }: SectionProps & { 
   }
   if (creating) return <CreateSkill available={mutable} actions={actions} t={t} returnFocusId={`${editorId}-create`} onClose={() => setCreating(false)} onSaved={() => { setCreating(false); setSource('mine') }} />
   if (phone) return <CallSetup actions={actions} t={t} returnFocusId={`${editorId}-phone-${phone.id}`} returnScrollTop={phone.scrollTop} onClose={() => setPhone(null)} />
+  if (email) return <EmailSetup actions={actions} t={t} returnFocusId={`${editorId}-email-${email.id}`} returnScrollTop={email.scrollTop} onClose={() => setEmail(null)} />
   if (detail) return <SkillDetail key={detail.item.id} item={detail.item} read={actions.skillDetail} openDirectory={actions.openSkillDirectory} t={t} returnFocusId={`${editorId}-detail-${detail.item.id}`} returnScrollTop={detail.scrollTop} onClose={() => setDetail(null)} />
   return <SectionLayout actions={<>
     <Button icon={<ToolboxIcon name="wand" />} onClick={() => actions.prepareSkill(t('createPrompt', { skill: '{skill}' }))}>{t('createSkill')}</Button>
@@ -123,7 +126,7 @@ export function Skills({ load, available, t, query, actions }: SectionProps & { 
       <Reasons value={item.readiness} /></div>
       <div className="tp-toolbox-actions"><Button id={`${editorId}-detail-${item.id}`} onClick={event => { removeToast.clear(); setDetail({ item, scrollTop: event.currentTarget.closest('.tp-toolbox')?.scrollTop ?? 0 }) }}>{t('detail')}</Button>
         {item.name === 'call' && <Button id={`${editorId}-phone-${item.id}`} data-testid="call-setup" disabled={!mutable} onClick={event => { removeToast.clear(); setPhone({ id: item.id, scrollTop: event.currentTarget.closest('.tp-toolbox')?.scrollTop ?? 0 }) }}>{t('callSetup')}</Button>}
-        {item.name === 'email' && actions.openEmailSettings && <Button id={`${editorId}-email-${item.id}`} data-testid="email-setup" onClick={() => { removeToast.clear(); actions.openEmailSettings?.() }}>{t('emailSetupShortcut')}</Button>}
+        {item.name === 'email' && <Button id={`${editorId}-email-${item.id}`} data-testid="email-setup" disabled={!mutable} onClick={event => { removeToast.clear(); setEmail({ id: item.id, scrollTop: event.currentTarget.closest('.tp-toolbox')?.scrollTop ?? 0 }) }}>{t('emailSetupShortcut')}</Button>}
         {item.origin === 'user' && item.managed !== false && <Button id={`${editorId}-update-${item.id}`} disabled={!mutable || !item.installed} onClick={() => importSkill(item)}>{t('update')}</Button>}
         {item.origin !== 'bundled' && item.origin !== 'project' && <Button disabled={!mutable || !item.installed} onClick={() => setRemoving({ item, revision: load.value!.revision })}>{t('remove')}</Button>}</div>
     </article>)}</div>

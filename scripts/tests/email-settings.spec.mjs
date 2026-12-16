@@ -8,15 +8,14 @@ import { expect, it, onTestFinished } from 'vitest'
 import { launchWebScaffold } from '../../../deepseek-harness/apps/web/tests/scaffold.ts'
 import { artifactPeers } from '../../plugins/tpcowork-toolbox/tests/artifact-peers.mjs'
 import {
-  getEphemeralSelfSignedCert,
   startMockPop3Server,
   startMockSmtpServer,
 } from '../../plugins/tpcowork-toolbox/tests/mock-mail-servers.ts'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
-const screenshotDir = process.env.TPCOWORK_EMAIL_SCREENSHOT_DIR || join(root, 'artifacts/email-settings')
+const screenshotDir = process.env.TPCOWORK_EMAIL_SCREENSHOT_DIR || join(root, 'artifacts/email-skill-config')
 
-it('renders Settings Email config, Toolbox Email skill card, and Client hard-confirmation modal in real TP Cowork UI', async () => {
+it('removes Office Email from Settings, configures it inside Skills like Office Phone with built-in corporate defaults, and preserves hard send confirmation', async () => {
   const requireUrls = registerHooks({
     resolve(specifier, context, next) {
       return next(specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier, context)
@@ -26,22 +25,39 @@ it('renders Settings Email config, Toolbox Email skill card, and Client hard-con
   const peers = await artifactPeers()
   onTestFinished(() => peers.deregister())
 
-  const cert = getEphemeralSelfSignedCert()
+  const envKeys = [
+    'TPCOWORK_EMAIL_POP3_HOST',
+    'TPCOWORK_EMAIL_POP3_PORT',
+    'TPCOWORK_EMAIL_POP3_SECURITY',
+    'TPCOWORK_EMAIL_SMTP_HOST',
+    'TPCOWORK_EMAIL_SMTP_PORT',
+    'TPCOWORK_EMAIL_SMTP_SECURITY',
+    'TPCOWORK_EMAIL_ALLOW_SELF_SIGNED',
+    'TPCOWORK_EMAIL_DOMAIN_HINT',
+  ]
+  const savedEnv = Object.fromEntries(envKeys.map(k => [k, process.env[k]]))
+  for (const key of envKeys) delete process.env[key]
+  onTestFinished(() => {
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key]
+      else process.env[key] = savedEnv[key]
+    }
+  })
+
   const secretPass = 'CorpMailPass#2026'
   const pop3 = await startMockPop3Server({
-    security: 'ssl',
-    username: 'zhangsan@tparuyi.com',
+    security: 'none',
+    username: 'zhangsan@cntaiping.com',
     password: secretPass,
-    cert,
     messages: [
       {
         uidl: 'uidl-demo-1',
         raw: [
-          'From: wangwu@tparuyi.com',
-          'To: zhangsan@tparuyi.com',
+          'From: wangwu@cntaiping.com',
+          'To: zhangsan@cntaiping.com',
           `Subject: =?UTF-8?B?${Buffer.from('2026 Q1 研发进度复盘会议纪要', 'utf8').toString('base64')}?=`,
           'Date: Mon, 13 Apr 2026 09:30:00 +0800',
-          'Message-ID: <demo-1@tparuyi.com>',
+          'Message-ID: <demo-1@cntaiping.com>',
           'Content-Type: text/plain; charset="utf-8"',
           '',
           '各位同事好，请查阅本周进度汇总并确认下周里程碑安排。',
@@ -50,11 +66,11 @@ it('renders Settings Email config, Toolbox Email skill card, and Client hard-con
       {
         uidl: 'uidl-demo-2',
         raw: [
-          'From: hr@tparuyi.com',
-          'To: zhangsan@tparuyi.com',
+          'From: hr@cntaiping.com',
+          'To: zhangsan@cntaiping.com',
           `Subject: =?UTF-8?B?${Buffer.from('五一假期值班与放假通知', 'utf8').toString('base64')}?=`,
           'Date: Tue, 14 Apr 2026 10:00:00 +0800',
-          'Message-ID: <demo-2@tparuyi.com>',
+          'Message-ID: <demo-2@cntaiping.com>',
           'Content-Type: text/plain; charset="utf-8"',
           '',
           '请各部门提前安排好节前工作交接。',
@@ -65,10 +81,9 @@ it('renders Settings Email config, Toolbox Email skill card, and Client hard-con
   onTestFinished(() => pop3.close())
 
   const smtp = await startMockSmtpServer({
-    security: 'ssl',
-    username: 'zhangsan@tparuyi.com',
+    security: 'none',
+    username: 'zhangsan@cntaiping.com',
     password: secretPass,
-    cert,
   })
   onTestFinished(() => smtp.close())
 
@@ -104,6 +119,22 @@ it('renders Settings Email config, Toolbox Email skill card, and Client hard-con
     return Boolean(scaffold.ctx.get('toolboxEmail'))
   }, { timeout: 30000 }).toBe(true)
 
+  const emailService = scaffold.ctx.get('toolboxEmail')
+
+  // Verify built-in corporate defaults on Host when NO test overrides are set
+  const defaultSnapshot = await emailService.getConfig()
+  expect(defaultSnapshot.pop3).toEqual({ host: 'pop3.intra.cntaiping.com', port: 110, security: 'none' })
+  expect(defaultSnapshot.smtp).toEqual({ host: 'smtp.intra.cntaiping.com', port: 25, security: 'none' })
+  expect(defaultSnapshot.allowSelfSigned).toBe(false)
+
+  // Inject local mock POP3/SMTP overrides via environment variables for live E2E connection test & save
+  process.env.TPCOWORK_EMAIL_POP3_HOST = '127.0.0.1'
+  process.env.TPCOWORK_EMAIL_POP3_PORT = String(pop3.port)
+  process.env.TPCOWORK_EMAIL_POP3_SECURITY = 'none'
+  process.env.TPCOWORK_EMAIL_SMTP_HOST = '127.0.0.1'
+  process.env.TPCOWORK_EMAIL_SMTP_PORT = String(smtp.port)
+  process.env.TPCOWORK_EMAIL_SMTP_SECURITY = 'none'
+
   const browser = await chromium.launch({
     executablePath: process.env.TPCOWORK_TEST_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   })
@@ -126,100 +157,117 @@ it('renders Settings Email config, Toolbox Email skill card, and Client hard-con
   await mkdir(screenshotDir, { recursive: true })
   await page.goto(scaffold.authenticatedUrl)
 
-  // 1. Settings → 基础设置 → 办公邮箱
+  // 1. Settings → 基础设置 MUST NOT contain 「办公邮箱」
   const settingsBtn = page.getByRole('button', { name: '设置', exact: true })
   await settingsBtn.waitFor()
   await settingsBtn.click()
   const settingsDialog = page.getByRole('dialog', { name: '设置', exact: true })
   await settingsDialog.waitFor()
+  await page.waitForTimeout(250)
 
-  const emailNavBtn = settingsDialog.getByRole('button', { name: '办公邮箱', exact: true })
-  await emailNavBtn.waitFor()
-  await emailNavBtn.click()
+  expect(await settingsDialog.getByRole('button', { name: '办公邮箱', exact: true }).count()).toBe(0)
+  expect(await settingsDialog.locator('svg[data-tpcowork-nav-icon="email"]').count()).toBe(0)
 
-  // Verify mail icon is wired in settings sidebar and positioned under 基础设置
-  await page.waitForFunction(() => Boolean(document.querySelector('svg[data-tpcowork-nav-icon="email"]')))
-  const navCheck = await emailNavBtn.evaluate(btn => {
-    const basicHeading = [...btn.parentElement.children].find(node => node.textContent === '基础设置')
-    const svg = btn.querySelector('svg')
-    return {
-      icon: svg?.dataset.tpcoworkNavIcon,
-      mask: svg ? getComputedStyle(svg).maskImage : '',
-      rowOrder: Number(btn.style.order),
-      headingOrder: Number(basicHeading?.style.order),
-    }
-  })
-  expect(navCheck.icon).toBe('email')
-  expect(navCheck.mask).not.toBe('none')
-  expect(navCheck.rowOrder).toBeGreaterThan(navCheck.headingOrder)
+  // Screenshot 1: Settings page proving 基础设置 has no 办公邮箱
+  await page.screenshot({ path: join(screenshotDir, '01-settings-no-email.png') })
 
-  // Fill form against live Mock POP3 + SMTP (SSL + self-signed cert)
-  await page.getByTestId('email-address').fill('zhangsan@tparuyi.com')
-  await page.getByTestId('email-password').fill(secretPass)
-  await page.getByTestId('email-pop3-host').fill('127.0.0.1')
-  await page.getByTestId('email-pop3-port').fill(String(pop3.port))
-  await page.getByTestId('email-smtp-host').fill('127.0.0.1')
-  await page.getByTestId('email-smtp-port').fill(String(smtp.port))
-  await settingsDialog.getByRole('switch', { name: '允许内网自签名证书' }).click()
-
-  // Test connection -> verify green POP3 & SMTP feedback
-  await page.getByTestId('email-test-btn').click()
-  const testResult = page.getByTestId('email-test-result')
-  await testResult.waitFor()
-  expect(await testResult.textContent()).toContain('连接成功（收件箱共 2 封邮件）')
-  expect(await testResult.textContent()).toContain('连接与认证成功')
-
-  // Save configuration -> verify password cleared and pill displays 已加密保存
-  await page.getByTestId('email-save-btn').click()
-  await expect.poll(async () => page.getByTestId('email-status-pill').textContent(), { timeout: 10000 }).toContain('已加密保存')
-  expect(await page.getByTestId('email-password').inputValue()).toBe('')
-  // Reset scroll to top so Settings title, form, test results, and bottom action bar are all visible cleanly
-  await page.evaluate(() => {
-    const scroller = document.querySelector('[data-testid="email-settings"]')?.parentElement
-    if (scroller) scroller.scrollTop = 0
-  })
-  await page.waitForTimeout(200)
-
-  // Screenshot 1: Settings → 办公邮箱 (with nav mail icon, test success, and encrypted saved state)
-  await page.screenshot({ path: join(screenshotDir, '01-email-settings.png') })
-
-  // Close Settings
   await page.keyboard.press('Escape')
   await settingsDialog.waitFor({ state: 'hidden' })
 
-  // 2. Toolbox → 技能 → Built-in 「办公邮箱」 skill card (paired alongside 「办公电话」)
+  // 2. Toolbox → 技能 → Built-in 「办公电话」 and 「办公邮箱」 cards aligned symmetrically
   const toolboxNav = page.locator('[data-testid="toolbox-navigation"]').locator('xpath=ancestor::button[1]')
   await toolboxNav.click()
   const skillsTab = page.getByTestId('toolbox-tab-skills')
   await skillsTab.waitFor()
   await skillsTab.click()
 
-  // Search for 办公 so both 「办公电话」 and 「办公邮箱」 appear side by side for visual symmetry check
   const searchInput = page.getByPlaceholder('搜索名称或描述')
   await searchInput.waitFor()
   await searchInput.fill('办公')
+  const callSetupBtn = page.getByTestId('call-setup')
   const emailSetupBtn = page.getByTestId('email-setup')
+  await callSetupBtn.waitFor()
   await emailSetupBtn.waitFor()
+  expect(await callSetupBtn.textContent()).toBe('设置电话')
   expect(await emailSetupBtn.textContent()).toBe('设置邮箱')
   await page.waitForTimeout(250)
 
-  // Screenshot 3: Toolbox → 技能 built-in 「办公邮箱」 skill card alongside 「办公电话」
-  await page.screenshot({ path: join(screenshotDir, '03-email-skill-card.png') })
+  // Screenshot 2: Skills list showing 「办公电话」 and 「办公邮箱」 aligned cleanly
+  await page.screenshot({ path: join(screenshotDir, '02-skills-list-call-and-email.png') })
 
-  // Verify clicking 「设置邮箱」 on the skill card jumps straight to Settings → 办公邮箱
+  // Reference screenshot of 「办公电话」 setup page for side-by-side visual parity check
+  await callSetupBtn.click()
+  await page.getByRole('heading', { name: '设置电话', exact: true }).waitFor()
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: join(screenshotDir, '04-call-skill-setup-reference.png') })
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await emailSetupBtn.waitFor()
+
+  // 3. Clicking 「设置邮箱」 opens 「办公邮箱」 skill configuration page (NOT System Settings)
   await emailSetupBtn.click()
-  await settingsDialog.waitFor()
-  await page.getByTestId('email-settings').waitFor()
-  await page.keyboard.press('Escape')
-  await settingsDialog.waitFor({ state: 'hidden' })
+  const emailSetupPage = page.getByTestId('email-setup-page')
+  await emailSetupPage.waitFor()
+  expect(await settingsDialog.count()).toBe(0)
 
-  // 3. Real Client hard-confirmation modal triggered from live Host EmailSendConfirmQueue
-  const emailService = scaffold.ctx.get('toolboxEmail')
+  const addressInput = page.getByTestId('email-address')
+  const passwordInput = page.getByTestId('email-password')
+  const testBtn = page.getByTestId('email-test-btn')
+  const saveBtn = page.getByTestId('email-save-btn')
+  const clearBtn = page.getByTestId('email-clear-btn')
+  await addressInput.waitFor()
+  await passwordInput.waitFor()
+  await testBtn.waitFor()
+  await saveBtn.waitFor()
+  await clearBtn.waitFor()
+  expect(await clearBtn.isDisabled()).toBe(true)
+
+  // Strictly assert ZERO legacy server / login username / encryption / self-signed controls exist
+  expect(await emailSetupPage.locator('[data-testid="email-username"], [data-testid="email-pop3-host"], [data-testid="email-pop3-port"], [data-testid="email-pop3-security"], [data-testid="email-smtp-host"], [data-testid="email-smtp-port"], [data-testid="email-smtp-security"]').count()).toBe(0)
+  expect(await emailSetupPage.locator('select, [role="switch"]').count()).toBe(0)
+  expect(await emailSetupPage.locator('input').count()).toBe(2)
+  const pageText = await emailSetupPage.textContent()
+  expect(pageText).not.toMatch(/登录账号|服务器地址|端口|加密方式|无加密|自签名证书/)
+
+  // Fill email + password -> Test connection -> verify POP3 & SMTP green results
+  await addressInput.fill('zhangsan@cntaiping.com')
+  await passwordInput.fill(secretPass)
+  await testBtn.click()
+  const testResult = page.getByTestId('email-test-result')
+  await testResult.waitFor()
+  expect(await testResult.textContent()).toContain('连接成功（收件箱共 2 封邮件）')
+  expect(await testResult.textContent()).toContain('连接与认证成功')
+
+  // Save configuration -> password cleared (never echoed), pill shows 已加密保存, clear button enabled
+  await saveBtn.click()
+  await expect.poll(async () => page.getByTestId('email-status-pill').textContent(), { timeout: 10000 }).toContain('已加密保存')
+  await expect.poll(async () => clearBtn.isDisabled(), { timeout: 10000 }).toBe(false)
+  expect(await passwordInput.inputValue()).toBe('')
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(200)
+
+  // Screenshot 3: 「办公邮箱」 skill configuration page (mirroring CallSetup, test success & saved state)
+  await page.screenshot({ path: join(screenshotDir, '03-email-skill-setup.png') })
+
+  // Clear configuration -> confirm modal -> status returns to 未配置 and inputs cleared
+  await clearBtn.click()
+  const clearConfirmBtn = page.getByTestId('email-clear-confirm-btn')
+  await clearConfirmBtn.waitFor()
+  await clearConfirmBtn.click()
+  await expect.poll(async () => page.getByTestId('email-status-pill').textContent(), { timeout: 10000 }).toContain('未配置')
+  expect(await addressInput.inputValue()).toBe('')
+  expect(await passwordInput.inputValue()).toBe('')
+  expect(await clearBtn.isDisabled()).toBe(true)
+
+  // Return to skills list via Cancel button
+  await emailSetupPage.getByRole('button', { name: '取消', exact: true }).click()
+  await emailSetupBtn.waitFor()
+
+  // 4. Real Client hard-confirmation modal triggered from live Host EmailSendConfirmQueue (zero regression)
   const confirmPromise = emailService.confirmQueue.request({
     sessionId: 'sess-e2e-demo',
-    from: 'zhangsan@tparuyi.com',
-    to: ['liming@tparuyi.com', 'wangwu@tparuyi.com'],
-    cc: ['pmo@tparuyi.com'],
+    from: 'zhangsan@cntaiping.com',
+    to: ['liming@cntaiping.com', 'wangwu@cntaiping.com'],
+    cc: ['pmo@cntaiping.com'],
     bcc: [],
     subject: 'Re: 2026 Q1 研发进度复盘会议纪要',
     bodyPreview: [
@@ -256,24 +304,21 @@ it('renders Settings Email config, Toolbox Email skill card, and Client hard-con
 
   const modal = page.getByTestId('email-send-confirm-modal')
   await modal.waitFor()
-  // Wait for modal autofocus to land on Cancel button
   await expect.poll(async () => page.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe('email-send-cancel')
   expect(await page.locator('[data-testid="email-send-confirm-modal"] input[type="checkbox"]').count()).toBe(0)
   await page.waitForTimeout(200)
 
-  // Screenshot 2: Client hard-confirmation modal (focus on Cancel, full recipients, attachments + sizes, countdown)
-  await page.screenshot({ path: join(screenshotDir, '02-email-send-confirm-modal.png') })
+  // Screenshot 5: Client hard-confirmation modal (zero regression)
+  await page.screenshot({ path: join(screenshotDir, '05-email-send-confirm-modal.png') })
 
-  // Clicking Approve resolves Host promise with { approved: true }
   await page.getByTestId('email-send-approve').click()
   expect(await confirmPromise).toEqual({ approved: true })
   await modal.waitFor({ state: 'hidden' })
 
-  // Pressing Escape on a second request resolves Host promise with { approved: false, reason: 'user_cancelled' }
   const escPromise = emailService.confirmQueue.request({
     sessionId: 'sess-e2e-demo',
-    from: 'zhangsan@tparuyi.com',
-    to: ['liming@tparuyi.com'],
+    from: 'zhangsan@cntaiping.com',
+    to: ['liming@cntaiping.com'],
     cc: [],
     bcc: [],
     subject: '测试取消发送',

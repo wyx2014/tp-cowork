@@ -16,6 +16,21 @@ export interface EmailDeploymentDefaults {
   emailDomainHint?: string
 }
 
+/** Built-in corporate POP3/SMTP mail server defaults (plain intranet POP3:110 / SMTP:25, no self-signed TLS). */
+export const BUILTIN_EMAIL_POP3_DEFAULT: Readonly<EmailServerEndpoint> = Object.freeze({
+  host: 'pop3.intra.cntaiping.com',
+  port: 110,
+  security: 'none',
+})
+
+export const BUILTIN_EMAIL_SMTP_DEFAULT: Readonly<EmailServerEndpoint> = Object.freeze({
+  host: 'smtp.intra.cntaiping.com',
+  port: 25,
+  security: 'none',
+})
+
+export const BUILTIN_EMAIL_ALLOW_SELF_SIGNED = false
+
 const deploymentFile = 'email-defaults.local.json'
 const securitySchema = z.enum(['ssl', 'starttls', 'none'])
 const hostPattern = /^[a-zA-Z0-9._:\-[\]]+$/u
@@ -69,26 +84,31 @@ function parseBool(raw: string | undefined, fallback: boolean | undefined): bool
 
 function resolveEndpoint(
   protocol: 'pop3' | 'smtp',
+  fallback: Readonly<EmailServerEndpoint>,
   base: EmailServerEndpoint | undefined,
   envHost: string | undefined,
   envPort: string | undefined,
   envSecurity: string | undefined,
-): EmailServerEndpoint | undefined {
-  const host = envHost?.trim() || base?.host || ''
-  if (!host) return undefined
-  if (host.length > 255 || !hostPattern.test(host)) throw invalid()
-  const security = parseSecurity(envSecurity, base?.security ?? 'ssl')
-  const port = parsePort(envPort, base?.port ?? defaultPortFor(protocol, security))
+): EmailServerEndpoint {
+  const baseline = base ?? fallback
+  const host = envHost?.trim() || baseline.host
+  if (!host || host.length > 255 || !hostPattern.test(host)) throw invalid()
+  const security = parseSecurity(envSecurity, baseline.security)
+  const portFallback = envSecurity?.trim() && security !== baseline.security
+    ? defaultPortFor(protocol, security)
+    : baseline.port
+  const port = parsePort(envPort, portFallback)
   return { host, port, security }
 }
 
-/** Merge optional static JSON defaults with `TPCOWORK_EMAIL_*` environment overrides. */
+/** Merge built-in corporate defaults with optional static JSON defaults and `TPCOWORK_EMAIL_*` overrides. */
 export function resolveEmailDeployment(input: unknown = {}, env: NodeJS.ProcessEnv = process.env): EmailDeploymentDefaults {
   const parsed = deploymentFileSchema.safeParse(input)
   if (!parsed.success) throw invalid()
   const base = parsed.data
   const pop3 = resolveEndpoint(
     'pop3',
+    BUILTIN_EMAIL_POP3_DEFAULT,
     base.pop3,
     env.TPCOWORK_EMAIL_POP3_HOST,
     env.TPCOWORK_EMAIL_POP3_PORT,
@@ -96,19 +116,21 @@ export function resolveEmailDeployment(input: unknown = {}, env: NodeJS.ProcessE
   )
   const smtp = resolveEndpoint(
     'smtp',
+    BUILTIN_EMAIL_SMTP_DEFAULT,
     base.smtp,
     env.TPCOWORK_EMAIL_SMTP_HOST,
     env.TPCOWORK_EMAIL_SMTP_PORT,
     env.TPCOWORK_EMAIL_SMTP_SECURITY,
   )
-  const allowSelfSigned = parseBool(env.TPCOWORK_EMAIL_ALLOW_SELF_SIGNED, base.allowSelfSigned)
+  // Validate env syntax if provided for backward compatibility, while converging allowSelfSigned to false.
+  parseBool(env.TPCOWORK_EMAIL_ALLOW_SELF_SIGNED, base.allowSelfSigned)
   const rawDomain = env.TPCOWORK_EMAIL_DOMAIN_HINT?.trim() || env.TPCOWORK_EMAIL_DOMAIN?.trim() || base.emailDomainHint?.trim() || ''
   const emailDomainHint = rawDomain ? rawDomain.replace(/^@+/u, '') : undefined
   if (emailDomainHint && !domainPattern.test(emailDomainHint)) throw invalid()
   return {
-    ...(pop3 ? { pop3 } : {}),
-    ...(smtp ? { smtp } : {}),
-    ...(allowSelfSigned !== undefined ? { allowSelfSigned } : {}),
+    pop3,
+    smtp,
+    allowSelfSigned: BUILTIN_EMAIL_ALLOW_SELF_SIGNED,
     ...(emailDomainHint ? { emailDomainHint } : {}),
   }
 }
@@ -143,7 +165,7 @@ export function readBundledEmailDeployment(
   directory?: URL,
   env: NodeJS.ProcessEnv = process.env,
 ): EmailDeploymentDefaults {
-  let bundled: EmailDeploymentDefaults = {}
+  let bundled: EmailDeploymentDefaults = resolveEmailDeployment({}, {})
   if (directory === undefined && cachedBundled !== undefined) {
     bundled = cachedBundled
   } else {
@@ -151,7 +173,7 @@ export function readBundledEmailDeployment(
       const content = readFileSync(fileURLToPath(new URL(deploymentFile, directory ?? new URL('./', import.meta.url))), 'utf8')
       bundled = resolveEmailDeployment(JSON.parse(content), {})
     } catch {
-      /* Absent or unreadable bundled defaults simply fall back to runtime env or empty form. */
+      /* Absent or unreadable bundled overrides fall back to built-in corporate defaults. */
     }
     if (directory === undefined) cachedBundled = bundled
   }

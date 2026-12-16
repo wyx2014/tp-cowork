@@ -4,8 +4,20 @@ import type { UiActions } from '../src/ui/types.ts'
 import { skillCatalog, mcpCatalog, teamCatalog } from '../src/examples.ts'
 import { en, type UiKey } from '../src/ui/locales.ts'
 import type { CallSetup } from '../src/contracts/call.ts'
+import type { EmailConfigSnapshot } from '../src/contracts/email.ts'
 
 export const phoneSetup: CallSetup = { type: 'yealink', caller: '', phoneUrl: '', pbx: 'pbx.test', outgoingPrefix: '9', sourceDirectory: '/local/call', usernameConfigured: true, passwordConfigured: true, confirmed: false, issues: [] }
+export const emailSnapshot: EmailConfigSnapshot = {
+  configured: false,
+  passwordConfigured: false,
+  encryptionBackend: 'none',
+  email: '',
+  username: '',
+  pop3: { host: 'pop3.intra.cntaiping.com', port: 110, security: 'none' },
+  smtp: { host: 'smtp.intra.cntaiping.com', port: 25, security: 'none' },
+  allowSelfSigned: false,
+  hasDefaults: true,
+}
 
 export const catalog = (): SelectionCatalog => structuredClone({ revision: 8, skills: skillCatalog, mcp: mcpCatalog, teams: teamCatalog })
 export const t = (key: UiKey, params?: Record<string, unknown>): string => en[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
@@ -15,6 +27,10 @@ export function actions(): UiActions {
     skillDetail: vi.fn(async () => ({ item: skillCatalog.items[0]!, content: '# Office skill\nFull resources.' })),
     skillEnable: vi.fn(async () => skillCatalog), skillRemove: vi.fn(async () => {}), skillCheck: vi.fn(async () => skillCatalog.items[0]!),
     callSetup: vi.fn(async request => ({ ...phoneSetup, ...request })), saveCallSetup: vi.fn(async request => ({ ...phoneSetup, ...request, confirmed: true })),
+    emailGetConfig: vi.fn(async () => ({ ...emailSnapshot })),
+    emailSaveConfig: vi.fn(async request => ({ ...emailSnapshot, configured: true, passwordConfigured: true, encryptionBackend: 'safeStorage' as const, email: request.email, username: request.email })),
+    emailClearConfig: vi.fn(async () => ({ ...emailSnapshot })),
+    emailTestConnection: vi.fn(async () => ({ ok: true, pop3: { ok: true, message: 'ok', messageCount: 0 }, smtp: { ok: true, message: 'ok' } })),
     prepareImport: vi.fn(async () => ({ importId: 'import-1', name: 'office-docx' })), skillInstall: vi.fn(async () => ({ operationId: 'operation-1', state: 'installed' as const })),
     prepareSkillArchive: vi.fn(async () => ({ importId: 'archive-1', name: 'skillhub-sample' })),
     pickSkillDirectory: vi.fn(async () => '/local/skill-folder'), openSkillDirectory: vi.fn(async () => {}),

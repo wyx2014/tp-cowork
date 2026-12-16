@@ -29,11 +29,7 @@ export const emailConfigSnapshotSchema = z.object({
 
 export const saveEmailConfigRequestSchema = z.object({
   email: z.string().max(320),
-  username: z.string().max(320).optional(),
   password: z.string().max(4096).optional(),
-  pop3: emailServerEndpointSchema,
-  smtp: emailServerEndpointSchema,
-  allowSelfSigned: z.boolean(),
 }).strict()
 
 export const testEmailConnectionRequestSchema = saveEmailConfigRequestSchema

@@ -6,7 +6,13 @@ import { Context } from '@deepseek-ai/cordis'
 import type { CredentialKey, CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import { createDesktopSecretVault, SECRET_BRIDGE_CHANNEL, SECRET_BRIDGE_VERSION } from '../native/secret-vault-desktop.ts'
 import { EmailConfigStore, emailSecretCredentialKey } from '../src/host/email/config.ts'
-import { loadEmailDeployment } from '../src/host/email/deployment.ts'
+import {
+  BUILTIN_EMAIL_ALLOW_SELF_SIGNED,
+  BUILTIN_EMAIL_POP3_DEFAULT,
+  BUILTIN_EMAIL_SMTP_DEFAULT,
+  loadEmailDeployment,
+} from '../src/host/email/deployment.ts'
+import { saveEmailConfigRequestSchema, testEmailConnectionRequestSchema } from '../src/host/email/remote.ts'
 import { EmailSecretVault, type SafeStorageClient } from '../src/host/email/vault.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -122,8 +128,35 @@ describe('EmailSecretVault & Desktop safeStorage bridge', () => {
   })
 })
 
-describe('EmailConfigStore, deployment defaults & account switch cleanup', () => {
-  it('merges enterprise deployment defaults, persists encrypted credentials without plaintext leak, and clears on account switch', async () => {
+describe('EmailConfigStore, built-in corporate defaults, legacy convergence & account switch cleanup', () => {
+  it('defaults to built-in corporate POP3/SMTP servers and strictly rejects UI-supplied server parameters', async () => {
+    const root = await tempDir('tp-email-builtin-')
+    const builtIn = await loadEmailDeployment(new URL(`file://${root}/`), {})
+    expect(builtIn.pop3).toEqual(BUILTIN_EMAIL_POP3_DEFAULT)
+    expect(builtIn.pop3).toEqual({ host: 'pop3.intra.cntaiping.com', port: 110, security: 'none' })
+    expect(builtIn.smtp).toEqual(BUILTIN_EMAIL_SMTP_DEFAULT)
+    expect(builtIn.smtp).toEqual({ host: 'smtp.intra.cntaiping.com', port: 25, security: 'none' })
+    expect(builtIn.allowSelfSigned).toBe(BUILTIN_EMAIL_ALLOW_SELF_SIGNED)
+    expect(builtIn.allowSelfSigned).toBe(false)
+
+    // Strict Typert wire schemas reject stray server/username/self-signed fields from Client UI.
+    expect(saveEmailConfigRequestSchema.safeParse({ email: 'a@cntaiping.com', password: 'pw' }).success).toBe(true)
+    expect(testEmailConnectionRequestSchema.safeParse({ email: 'a@cntaiping.com' }).success).toBe(true)
+    expect(saveEmailConfigRequestSchema.safeParse({
+      email: 'a@cntaiping.com',
+      username: 'other',
+    }).success).toBe(false)
+    expect(saveEmailConfigRequestSchema.safeParse({
+      email: 'a@cntaiping.com',
+      pop3: { host: 'evil.test', port: 995, security: 'ssl' },
+    }).success).toBe(false)
+    expect(testEmailConnectionRequestSchema.safeParse({
+      email: 'a@cntaiping.com',
+      allowSelfSigned: true,
+    }).success).toBe(false)
+  })
+
+  it('merges deployment overrides, persists encrypted credentials without plaintext leak, converges legacy files, and clears on account switch', async () => {
     const root = await tempDir('tp-email-cfg-')
     const profileDir = join(root, 'profile')
     const homeDir = join(root, 'home')
@@ -135,11 +168,11 @@ describe('EmailConfigStore, deployment defaults & account switch cleanup', () =>
     let currentHubUser: string | undefined = 'emp-1001'
     const defaults = await loadEmailDeployment(new URL(`file://${root}/`), {
       TPCOWORK_EMAIL_POP3_HOST: 'pop3.corp.local',
-      TPCOWORK_EMAIL_POP3_PORT: '995',
-      TPCOWORK_EMAIL_POP3_SECURITY: 'ssl',
+      TPCOWORK_EMAIL_POP3_PORT: '1110',
+      TPCOWORK_EMAIL_POP3_SECURITY: 'none',
       TPCOWORK_EMAIL_SMTP_HOST: 'smtp.corp.local',
-      TPCOWORK_EMAIL_SMTP_PORT: '465',
-      TPCOWORK_EMAIL_SMTP_SECURITY: 'ssl',
+      TPCOWORK_EMAIL_SMTP_PORT: '2525',
+      TPCOWORK_EMAIL_SMTP_SECURITY: 'none',
       TPCOWORK_EMAIL_ALLOW_SELF_SIGNED: 'true',
       TPCOWORK_EMAIL_DOMAIN_HINT: 'corp.local',
     })
@@ -153,35 +186,35 @@ describe('EmailConfigStore, deployment defaults & account switch cleanup', () =>
       readOwnerUserId: async () => currentHubUser,
     })
 
-    // Unconfigured snapshot exposes enterprise defaults cleanly
+    // Unconfigured snapshot exposes resolved defaults with allowSelfSigned forced false
     const initial = await store.getSnapshot()
     expect(initial.configured).toBe(false)
     expect(initial.hasDefaults).toBe(true)
-    expect(initial.pop3).toEqual({ host: 'pop3.corp.local', port: 995, security: 'ssl' })
-    expect(initial.smtp).toEqual({ host: 'smtp.corp.local', port: 465, security: 'ssl' })
-    expect(initial.allowSelfSigned).toBe(true)
+    expect(initial.pop3).toEqual({ host: 'pop3.corp.local', port: 1110, security: 'none' })
+    expect(initial.smtp).toEqual({ host: 'smtp.corp.local', port: 2525, security: 'none' })
+    expect(initial.allowSelfSigned).toBe(false)
     expect(initial.emailDomainHint).toBe('corp.local')
 
-    // Save config with secret password
+    // Save config with only email + password
     const secretPass = 'TopSecretMailboxPass!2026'
     const saved = await store.save({
       email: 'alice@corp.local',
       password: secretPass,
-      pop3: { host: 'pop3.corp.local', port: 995, security: 'ssl' },
-      smtp: { host: 'smtp.corp.local', port: 465, security: 'ssl' },
-      allowSelfSigned: true,
     })
     expect(saved.configured).toBe(true)
     expect(saved.passwordConfigured).toBe(true)
     expect(saved.encryptionBackend).toBe('aes-256-gcm')
+    expect(saved.username).toBe('alice@corp.local')
+    expect(saved.allowSelfSigned).toBe(false)
     expect(JSON.stringify(saved)).not.toContain(secretPass)
 
     // Verify disk file has 0o600 and zero plaintext password
-    const diskText = await readFile(join(profileDir, 'email-config.json'), 'utf8')
+    const diskPath = join(profileDir, 'email-config.json')
+    const diskText = await readFile(diskPath, 'utf8')
     expect(diskText).not.toContain(secretPass)
     expect(diskText).toContain('"ownerUserId": "emp-1001"')
     if (process.platform !== 'win32') {
-      expect((await stat(join(profileDir, 'email-config.json'))).mode & 0o777).toBe(0o600)
+      expect((await stat(diskPath)).mode & 0o777).toBe(0o600)
     }
 
     // Verify credential store holds ciphertext, never plaintext
@@ -189,16 +222,51 @@ describe('EmailConfigStore, deployment defaults & account switch cleanup', () =>
     expect(credRecord?.kind).toBe('grant')
     expect(JSON.stringify(credRecord)).not.toContain(secretPass)
 
-    // Re-saving without password preserves secret; changing email re-encrypts under new AAD
-    await store.save({
-      email: 'alice.renamed@corp.local',
-      pop3: { host: 'pop3.corp.local', port: 995, security: 'ssl' },
-      smtp: { host: 'smtp.corp.local', port: 465, security: 'ssl' },
-      allowSelfSigned: false,
-    })
+    // Simulate upgraded legacy email-config.json with stale custom host/port/TLS/username/allowSelfSigned=true
+    await writeFile(diskPath, JSON.stringify({
+      version: 1,
+      ownerUserId: 'emp-1001',
+      email: 'alice@corp.local',
+      username: 'stale-custom-login',
+      pop3: { host: 'legacy-broken.invalid', port: 995, security: 'ssl' },
+      smtp: { host: 'legacy-broken.invalid', port: 465, security: 'ssl' },
+      allowSelfSigned: true,
+      updatedAt: 1_700_000_000_000,
+    }, null, 2) + '\n')
+
+    // Snapshot, active resolution, and connection test MUST converge to built-in/override servers & email username!
+    const legacySnapshot = await store.getSnapshot()
+    expect(legacySnapshot.configured).toBe(true)
+    expect(legacySnapshot.username).toBe('alice@corp.local')
+    expect(legacySnapshot.pop3).toEqual({ host: 'pop3.corp.local', port: 1110, security: 'none' })
+    expect(legacySnapshot.smtp).toEqual({ host: 'smtp.corp.local', port: 2525, security: 'none' })
+    expect(legacySnapshot.allowSelfSigned).toBe(false)
+
+    const legacyActive = await store.resolveActive()
+    expect(legacyActive.username).toBe('alice@corp.local')
+    expect(legacyActive.password).toBe(secretPass)
+    expect(legacyActive.pop3).toEqual({ host: 'pop3.corp.local', port: 1110, security: 'none' })
+    expect(legacyActive.smtp).toEqual({ host: 'smtp.corp.local', port: 2525, security: 'none' })
+    expect(legacyActive.allowSelfSigned).toBe(false)
+
+    const legacyTestCandidate = await store.resolveForTest({ email: 'alice@corp.local' })
+    expect(legacyTestCandidate.username).toBe('alice@corp.local')
+    expect(legacyTestCandidate.password).toBe(secretPass)
+    expect(legacyTestCandidate.pop3).toEqual({ host: 'pop3.corp.local', port: 1110, security: 'none' })
+    expect(legacyTestCandidate.smtp).toEqual({ host: 'smtp.corp.local', port: 2525, security: 'none' })
+    expect(legacyTestCandidate.allowSelfSigned).toBe(false)
+
+    // Re-saving without password preserves secret, re-encrypts under new AAD, and rewrites converged disk config
+    await store.save({ email: 'alice.renamed@corp.local' })
     const active = await store.resolveActive()
     expect(active.email).toBe('alice.renamed@corp.local')
+    expect(active.username).toBe('alice.renamed@corp.local')
     expect(active.password).toBe(secretPass)
+    const convergedDisk = JSON.parse(await readFile(diskPath, 'utf8')) as Record<string, unknown>
+    expect(convergedDisk.username).toBe('alice.renamed@corp.local')
+    expect(convergedDisk.allowSelfSigned).toBe(false)
+    expect(convergedDisk.pop3).toEqual({ host: 'pop3.corp.local', port: 1110, security: 'none' })
+    expect(convergedDisk.smtp).toEqual({ host: 'smtp.corp.local', port: 2525, security: 'none' })
 
     // Same employee logs out (undefined) and logs back in -> config RETAINED!
     currentHubUser = undefined
@@ -216,6 +284,9 @@ describe('EmailConfigStore, deployment defaults & account switch cleanup', () =>
     expect(switched.email).toBe('')
     expect(switched.accountClearedNotice).toBe(true)
     expect(creds.records.size).toBe(0)
-    expect(await store.missingReasons()).toHaveLength(1)
+    const reasons = await store.missingReasons()
+    expect(reasons).toHaveLength(1)
+    expect(reasons[0]).toContain('技能 → 办公邮箱 → 设置邮箱')
+    expect(reasons[0]).not.toContain('设置 → 办公邮箱')
   })
 })
