@@ -64,7 +64,7 @@ function classifyNetworkError(error: unknown, endpoint: EmailServerEndpoint, pas
   }
   if (/DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|CERT_HAS_EXPIRED|ERR_TLS_CERT_ALTNAME_INVALID/u.test(code)
     || /self[- ]signed|certificate|unable to verify/iu.test(detail)) {
-    return new Pop3Error('email/tls-cert-error', `POP3 服务器 TLS 证书校验失败（${endpoint.host}:${endpoint.port}）。如为公司内网自签名证书，请在「设置 → 办公邮箱」开启“允许内网自签名证书”。`)
+    return new Pop3Error('email/tls-cert-error', `POP3 服务器 TLS 证书校验失败（${endpoint.host}:${endpoint.port}），请检查公司网络与邮件服务器证书状态。`)
   }
   if (code === 'ECONNREFUSED') {
     return new Pop3Error('email/connection-refused', `POP3 服务器拒绝连接（${endpoint.host}:${endpoint.port}），请确认端口与加密方式设置正确。`)

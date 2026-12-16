@@ -27,7 +27,6 @@ import { prepareSkillArchive } from '../client/skill-package.ts'
 import { admissionFailure } from '../client/failure.ts'
 import { ToolboxPage } from './Page.tsx'
 import { ChoiceDock } from './Choices.tsx'
-import { EmailSettings, type EmailSettingsApi, type EmailSettingsProps } from './EmailSettings.tsx'
 import { EmailSendConfirmOverlay, EmailSendConfirmWatch, type EmailSendConfirmOverlayProps } from './EmailSendConfirmModal.tsx'
 import { operationFailure } from './shared.tsx'
 import { choiceCommands } from './choice-commands.ts'
@@ -44,7 +43,7 @@ const namespace = 'tpcowork.toolbox'
 export const uiDependencies = [
   'slots', 'locale', 'layout', 'sessions', 'uiWorkspace', 'commandUi', 'conversation', 'inputTriggers',
   'remote.session', 'remote.toolbox', 'remote.toolboxChanges', 'remote.toolboxSkills', 'remote.toolboxInstaller',
-  'remote.toolboxMcp', 'remote.toolboxTeams', 'remote.toolboxTpcoworkHub', 'remote.toolboxTasks',
+  'remote.toolboxMcp', 'remote.toolboxTeams', 'remote.toolboxTpcoworkHub', 'remote.toolboxTasks', 'remote.toolboxEmail',
 ]
 
 export function registerToolboxUi(ctx: Context): void {
@@ -89,13 +88,10 @@ export function registerToolboxUi(ctx: Context): void {
     skillRemove: request => unwrap(remote.toolboxSkills.remove(request)), skillCheck: request => model.checkSkill(request),
     callSetup: request => unwrap(remote.toolboxSkills.callSetup(request)),
     saveCallSetup: request => unwrap(remote.toolboxSkills.saveCallSetup(request)),
-    openEmailSettings: () => {
-      const entry = ctx.slots.entries('sidebar.settings').find(row => row.store && 'create' in row.store && typeof row.store.create === 'function')
-      const store = entry?.store
-      if (!store || !('create' in store) || typeof store.create !== 'function') return
-      const shell = store.create() as { actions?: { openSection?: (id: string) => void } } | undefined
-      shell?.actions?.openSection?.('email')
-    },
+    emailGetConfig: async () => unwrap(remote.toolboxEmail.getConfig()),
+    emailSaveConfig: async request => unwrap(remote.toolboxEmail.saveConfig(request)),
+    emailClearConfig: async () => unwrap(remote.toolboxEmail.clearConfig()),
+    emailTestConnection: async (request, signal) => unwrap(remote.toolboxEmail.testConnection(request, signal)),
     prepareImport: request => unwrap(remote.toolboxInstaller.prepareLocalImport(request)), skillInstall: request => unwrap(remote.toolboxInstaller.install(request)),
     prepareSkillArchive: file => prepareSkillArchive(file, request => unwrap(remote.toolboxInstaller.prepareLocalImport(request)), request => unwrap(remote.toolboxInstaller.prepareArchive(request))),
     pickSkillDirectory: () => pickSkillDirectory(() => ctx.uiWorkspace.pickDirectory()),
@@ -167,12 +163,6 @@ export function registerToolboxUi(ctx: Context): void {
   ctx.slots.inject('conversation.input.selection', () => ctx.slots.register({ name: 'conversation.input.selection', id: 'toolbox.selection', order: -20, locale: namespace, inject: injected }, ChoiceDock))
   ctx.inject(['remote.toolboxEmail'], emailCtx => {
     const emailRemote = emailCtx.remote.toolboxEmail
-    const emailApi: EmailSettingsApi = {
-      getConfig: () => unwrap(emailRemote.getConfig()),
-      saveConfig: request => unwrap(emailRemote.saveConfig(request)),
-      clearConfig: () => unwrap(emailRemote.clearConfig()),
-      testConnection: (request, signal) => unwrap(emailRemote.testConnection(request, signal)),
-    }
     const confirmWatch = new EmailSendConfirmWatch(emailCtx.remote, req => {
       try {
         if (typeof document !== 'undefined' && document.hasFocus?.()) return
@@ -187,14 +177,6 @@ export function registerToolboxUi(ctx: Context): void {
     })
     emailCtx.effect(() => () => { void confirmWatch.dispose() })
     emailCtx.on('connection/reset', () => confirmWatch.reconnect())
-    emailCtx.slots.inject('settings.section', () => emailCtx.slots.register({
-      name: 'settings.section',
-      id: 'email',
-      order: 25,
-      label: () => t('emailSettingsTitle'),
-      locale: namespace,
-      inject: () => ({ api: emailApi, onChanged: () => { void model.refresh('skills') } }),
-    }, EmailSettings as (props: EmailSettingsProps) => ReturnType<typeof EmailSettings>))
     emailCtx.slots.inject('shell.overlay', () => emailCtx.slots.register({
       name: 'shell.overlay',
       id: 'tpcowork-email-send-confirm',

@@ -214,15 +214,16 @@ describe('Email native tools, session guards, TOCTOU, and zero-leak diagnostics'
       profileDir,
       homeDir,
       vault: new EmailSecretVault(homeDir, null),
-      defaults: () => ({}),
+      defaults: () => ({
+        pop3: { host: '127.0.0.1', port: pop3.port, security: 'none' },
+        smtp: { host: '127.0.0.1', port: smtp.port, security: 'none' },
+        allowSelfSigned: false,
+      }),
       readOwnerUserId: async () => 'emp-1',
     })
     await store.save({
       email: 'employee@corp.local',
       password: secretPass,
-      pop3: { host: '127.0.0.1', port: pop3.port, security: 'none' },
-      smtp: { host: '127.0.0.1', port: smtp.port, security: 'none' },
-      allowSelfSigned: false,
     })
 
     const queue = new EmailSendConfirmQueue({ timeoutMs: 30_000, noClientGraceMs: 3_000 })

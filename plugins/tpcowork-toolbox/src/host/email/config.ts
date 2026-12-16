@@ -13,12 +13,17 @@ import { z } from 'zod'
 import type {
   EmailConfigSnapshot,
   EmailEncryptionBackend,
-  EmailSecurity,
   EmailServerEndpoint,
   SaveEmailConfigRequest,
   TestEmailConnectionRequest,
 } from '../../contracts/email.ts'
-import { defaultPortFor, readBundledEmailDeployment, type EmailDeploymentDefaults } from './deployment.ts'
+import {
+  BUILTIN_EMAIL_ALLOW_SELF_SIGNED,
+  BUILTIN_EMAIL_POP3_DEFAULT,
+  BUILTIN_EMAIL_SMTP_DEFAULT,
+  readBundledEmailDeployment,
+  type EmailDeploymentDefaults,
+} from './deployment.ts'
 import {
   EmailSecretVault,
   EmailVaultError,
@@ -35,24 +40,41 @@ const HOST_RE = /^[a-zA-Z0-9._:\-[\]]+$/u
 const CONTROL_CHAR_RE = /[\r\n\0]/u
 
 const securitySchema = z.enum(['ssl', 'starttls', 'none'])
-const endpointSchema = z.object({
-  host: z.string().trim().min(1).max(255).regex(HOST_RE),
-  port: z.number().int().min(1).max(65535),
-  security: securitySchema,
-}).strict()
 
+/**
+ * Persisted email-config.json schema.
+ * Legacy server/username/self-signed fields remain accepted on read so upgraded profiles are
+ * never bricked by stale settings, while runtime resolution always converges to built-in/override
+ * corporate server defaults, `username === email`, and `allowSelfSigned === false`.
+ */
 const savedEmailConfigSchema = z.object({
   version: z.literal(1),
   ownerUserId: z.string().min(1).max(256).optional(),
   email: z.string().trim().min(3).max(320),
-  username: z.string().max(320).default(''),
-  pop3: endpointSchema,
-  smtp: endpointSchema,
-  allowSelfSigned: z.boolean().default(false),
-  updatedAt: z.number().int().nonnegative(),
+  username: z.string().max(320).optional(),
+  pop3: z.unknown().optional(),
+  smtp: z.unknown().optional(),
+  allowSelfSigned: z.boolean().optional(),
+  updatedAt: z.number().int().nonnegative().optional(),
 }).strict()
 
-export type SavedEmailConfig = z.infer<typeof savedEmailConfigSchema>
+export interface SavedEmailConfig {
+  version: 1
+  ownerUserId?: string
+  email: string
+  username: string
+  pop3: EmailServerEndpoint
+  smtp: EmailServerEndpoint
+  allowSelfSigned: false
+  updatedAt: number
+}
+
+interface StoredEmailRecord {
+  version: 1
+  ownerUserId?: string
+  email: string
+  updatedAt: number
+}
 
 export interface ResolvedActiveEmailConfig {
   email: string
@@ -82,49 +104,33 @@ export function isValidServerHost(value: string): boolean {
 }
 
 export function validateEmailInput(
-  input: Pick<SaveEmailConfigRequest, 'email' | 'username' | 'pop3' | 'smtp' | 'allowSelfSigned'>,
-): {
-  email: string
-  username: string
-  pop3: EmailServerEndpoint
-  smtp: EmailServerEndpoint
-  allowSelfSigned: boolean
-} {
+  input: Pick<SaveEmailConfigRequest, 'email'>,
+): { email: string } {
   const email = input.email.trim()
   if (!isValidEmailAddress(email)) {
     throw new EmailConfigError('email/invalid-address', '请填写有效的邮箱地址。')
   }
-  const username = (input.username ?? '').trim()
-  if (username.length > 320 || CONTROL_CHAR_RE.test(username)) {
-    throw new EmailConfigError('email/invalid-username', '登录账号格式无效。')
-  }
-  const validateEndpoint = (label: string, ep: EmailServerEndpoint): EmailServerEndpoint => {
-    const host = ep.host.trim()
-    if (!isValidServerHost(host)) {
-      throw new EmailConfigError('email/invalid-host', `请填写有效的 ${label} 服务器地址。`)
-    }
-    if (!Number.isInteger(ep.port) || ep.port < 1 || ep.port > 65535) {
-      throw new EmailConfigError('email/invalid-port', `${label} 端口须为 1–65535 的整数。`)
-    }
-    const sec = securitySchema.safeParse(ep.security)
-    if (!sec.success) {
-      throw new EmailConfigError('email/invalid-security', `${label} 加密方式无效。`)
-    }
-    return { host, port: ep.port, security: sec.data }
-  }
-  return {
-    email,
-    username,
-    pop3: validateEndpoint('POP3', input.pop3),
-    smtp: validateEndpoint('SMTP', input.smtp),
-    allowSelfSigned: Boolean(input.allowSelfSigned),
-  }
+  return { email }
 }
 
-function defaultEndpoint(protocol: 'pop3' | 'smtp', deployment?: EmailServerEndpoint): EmailServerEndpoint {
-  if (deployment) return { ...deployment }
-  const security: EmailSecurity = 'ssl'
-  return { host: '', port: defaultPortFor(protocol, security), security }
+function validateResolvedEndpoint(
+  label: string,
+  endpoint: EmailServerEndpoint | undefined,
+  fallback: Readonly<EmailServerEndpoint>,
+): EmailServerEndpoint {
+  if (!endpoint) return { ...fallback }
+  const host = endpoint.host.trim()
+  if (!isValidServerHost(host)) {
+    throw new EmailConfigError('email/invalid-host', `内置或覆盖的 ${label} 服务器地址无效。`)
+  }
+  if (!Number.isInteger(endpoint.port) || endpoint.port < 1 || endpoint.port > 65535) {
+    throw new EmailConfigError('email/invalid-port', `${label} 端口须为 1–65535 的整数。`)
+  }
+  const sec = securitySchema.safeParse(endpoint.security)
+  if (!sec.success) {
+    throw new EmailConfigError('email/invalid-security', `${label} 加密方式无效。`)
+  }
+  return { host, port: endpoint.port, security: sec.data }
 }
 
 /**
@@ -186,7 +192,22 @@ export class EmailConfigStore {
     return run
   }
 
-  private async readSavedFile(): Promise<SavedEmailConfig | undefined> {
+  private resolveServerParams(): {
+    pop3: EmailServerEndpoint
+    smtp: EmailServerEndpoint
+    allowSelfSigned: false
+    emailDomainHint?: string
+  } {
+    const deployment = this.defaults()
+    return {
+      pop3: validateResolvedEndpoint('POP3', deployment.pop3, BUILTIN_EMAIL_POP3_DEFAULT),
+      smtp: validateResolvedEndpoint('SMTP', deployment.smtp, BUILTIN_EMAIL_SMTP_DEFAULT),
+      allowSelfSigned: BUILTIN_EMAIL_ALLOW_SELF_SIGNED,
+      ...(deployment.emailDomainHint ? { emailDomainHint: deployment.emailDomainHint } : {}),
+    }
+  }
+
+  private async readSavedFile(): Promise<StoredEmailRecord | undefined> {
     try {
       const info = await lstat(this.configPath)
       if (info.isSymbolicLink() || !info.isFile()) {
@@ -194,10 +215,15 @@ export class EmailConfigStore {
       }
       const raw = await readFile(this.configPath, 'utf8')
       const parsed = savedEmailConfigSchema.safeParse(JSON.parse(raw))
-      if (!parsed.success) {
-        throw new EmailConfigError('email/config-corrupt', '已保存的办公邮箱配置格式损坏，请在「设置 → 办公邮箱」中重新保存。')
+      if (!parsed.success || !isValidEmailAddress(parsed.data.email)) {
+        throw new EmailConfigError('email/config-corrupt', '已保存的办公邮箱配置格式损坏，请在「技能 → 办公邮箱 → 设置邮箱」中重新保存。')
       }
-      return parsed.data
+      return {
+        version: 1,
+        ...(parsed.data.ownerUserId ? { ownerUserId: parsed.data.ownerUserId } : {}),
+        email: parsed.data.email,
+        updatedAt: parsed.data.updatedAt ?? 0,
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       if (error instanceof EmailConfigError) throw error
@@ -266,7 +292,7 @@ export class EmailConfigStore {
     return this.serialize(async () => {
       const currentUserId = await this.readOwnerUserId()
       if (!currentUserId) return false
-      let saved: SavedEmailConfig | undefined
+      let saved: StoredEmailRecord | undefined
       try {
         saved = await this.readSavedFile()
       } catch {
@@ -280,12 +306,11 @@ export class EmailConfigStore {
     })
   }
 
-  /** Return public non-secret configuration state for the Settings UI. */
+  /** Return public non-secret configuration state for the Email skill setup UI. */
   async getSnapshot(): Promise<EmailConfigSnapshot> {
     await this.reconcileAccountOwnership()
-    const deployment = this.defaults()
-    const hasDefaults = Boolean(deployment.pop3?.host || deployment.smtp?.host)
-    let saved: SavedEmailConfig | undefined
+    const server = this.resolveServerParams()
+    let saved: StoredEmailRecord | undefined
     try {
       saved = await this.readSavedFile()
     } catch {
@@ -303,22 +328,23 @@ export class EmailConfigStore {
       passwordConfigured,
       encryptionBackend,
       email: saved?.email ?? '',
-      username: saved?.username ?? '',
-      pop3: saved?.pop3 ?? defaultEndpoint('pop3', deployment.pop3),
-      smtp: saved?.smtp ?? defaultEndpoint('smtp', deployment.smtp),
-      allowSelfSigned: saved?.allowSelfSigned ?? deployment.allowSelfSigned ?? false,
-      ...(deployment.emailDomainHint ? { emailDomainHint: deployment.emailDomainHint } : {}),
-      hasDefaults,
+      username: saved?.email ?? '',
+      pop3: server.pop3,
+      smtp: server.smtp,
+      allowSelfSigned: false,
+      ...(server.emailDomainHint ? { emailDomainHint: server.emailDomainHint } : {}),
+      hasDefaults: true,
       ...(clearedNotice ? { accountClearedNotice: true } : {}),
     }
   }
 
-  /** Validate, encrypt password if supplied (or preserve existing), and persist settings. */
+  /** Validate, encrypt password if supplied (or preserve existing), and persist converged settings. */
   async save(request: SaveEmailConfigRequest): Promise<EmailConfigSnapshot> {
     await this.reconcileAccountOwnership()
     const normalized = validateEmailInput(request)
+    const server = this.resolveServerParams()
     return this.serialize(async () => {
-      let existing: SavedEmailConfig | undefined
+      let existing: StoredEmailRecord | undefined
       try {
         existing = await this.readSavedFile()
       } catch {
@@ -342,7 +368,7 @@ export class EmailConfigStore {
           nextEnvelope = existingEnvelope
         }
       } else {
-        throw new EmailConfigError('email/password-required', '请填写邮箱密码或授权码。')
+        throw new EmailConfigError('email/password-required', '请填写邮箱密码。')
       }
 
       const ownerUserId = await this.readOwnerUserId()
@@ -350,16 +376,16 @@ export class EmailConfigStore {
         version: 1,
         ...(ownerUserId ? { ownerUserId } : {}),
         email: normalized.email,
-        username: normalized.username,
-        pop3: normalized.pop3,
-        smtp: normalized.smtp,
-        allowSelfSigned: normalized.allowSelfSigned,
+        username: normalized.email,
+        pop3: server.pop3,
+        smtp: server.smtp,
+        allowSelfSigned: false,
         updatedAt: Date.now(),
       }
       await this.writeSecretEnvelope(nextEnvelope)
       await this.writeSavedFile(saved)
       this.accountClearedNotice = false
-      return this.getSnapshotWithoutReconcile(saved, nextEnvelope)
+      return this.getSnapshotWithoutReconcile(saved, nextEnvelope, server)
     })
   }
 
@@ -369,42 +395,41 @@ export class EmailConfigStore {
       await rm(this.configPath, { force: true }).catch(() => undefined)
       await this.deleteSecretEnvelope()
       this.accountClearedNotice = false
-      return this.getSnapshotWithoutReconcile(undefined, undefined)
+      return this.getSnapshotWithoutReconcile(undefined, undefined, this.resolveServerParams())
     })
   }
 
   private getSnapshotWithoutReconcile(
-    saved: SavedEmailConfig | undefined,
+    saved: StoredEmailRecord | undefined,
     envelope: EncryptedSecretEnvelope | undefined,
+    server: ReturnType<EmailConfigStore['resolveServerParams']>,
   ): EmailConfigSnapshot {
-    const deployment = this.defaults()
-    const hasDefaults = Boolean(deployment.pop3?.host || deployment.smtp?.host)
     return {
       configured: Boolean(saved && envelope),
       passwordConfigured: Boolean(envelope),
       encryptionBackend: envelope ? envelope.scheme : 'none',
       email: saved?.email ?? '',
-      username: saved?.username ?? '',
-      pop3: saved?.pop3 ?? defaultEndpoint('pop3', deployment.pop3),
-      smtp: saved?.smtp ?? defaultEndpoint('smtp', deployment.smtp),
-      allowSelfSigned: saved?.allowSelfSigned ?? deployment.allowSelfSigned ?? false,
-      ...(deployment.emailDomainHint ? { emailDomainHint: deployment.emailDomainHint } : {}),
-      hasDefaults,
+      username: saved?.email ?? '',
+      pop3: server.pop3,
+      smtp: server.smtp,
+      allowSelfSigned: false,
+      ...(server.emailDomainHint ? { emailDomainHint: server.emailDomainHint } : {}),
+      hasDefaults: true,
     }
   }
 
   /** Fast non-network readiness check used by `readiness.ts` / `nativeMissing()`. */
   async missingReasons(): Promise<string[]> {
     await this.reconcileAccountOwnership()
-    let saved: SavedEmailConfig | undefined
+    let saved: StoredEmailRecord | undefined
     try {
       saved = await this.readSavedFile()
     } catch {
-      return ['已保存的办公邮箱配置无法读取，请打开「设置 → 办公邮箱」重新保存。']
+      return ['已保存的办公邮箱配置无法读取，请在「技能 → 办公邮箱 → 设置邮箱」中重新保存。']
     }
     const envelope = await this.readSecretEnvelope()
     if (!saved || !envelope) {
-      return ['请先在「设置 → 办公邮箱」中填写邮箱账号、密码与服务器信息。']
+      return ['请先在「技能 → 办公邮箱 → 设置邮箱」中填写邮箱地址与密码。']
     }
     return []
   }
@@ -413,21 +438,22 @@ export class EmailConfigStore {
   async resolveActive(): Promise<ResolvedActiveEmailConfig> {
     const cleared = await this.reconcileAccountOwnership()
     if (cleared) {
-      throw new EmailConfigError('email/not-configured', '检测到已切换登录账号，原办公邮箱配置已自动清空，请在「设置 → 办公邮箱」重新配置。')
+      throw new EmailConfigError('email/not-configured', '检测到已切换登录账号，原办公邮箱配置已自动清空，请在「技能 → 办公邮箱 → 设置邮箱」重新配置。')
     }
     const saved = await this.readSavedFile()
     const envelope = await this.readSecretEnvelope()
     if (!saved || !envelope) {
-      throw new EmailConfigError('email/not-configured', '尚未配置办公邮箱，请前往「设置 → 办公邮箱」填写邮箱账号、密码和服务器信息。')
+      throw new EmailConfigError('email/not-configured', '尚未配置办公邮箱，请前往「技能 → 办公邮箱 → 设置邮箱」填写邮箱地址与密码。')
     }
+    const server = this.resolveServerParams()
     const password = await this.vault.decrypt(envelope, this.aad(saved.email))
     return {
       email: saved.email,
-      username: saved.username || saved.email,
+      username: saved.email,
       password,
-      pop3: saved.pop3,
-      smtp: saved.smtp,
-      allowSelfSigned: saved.allowSelfSigned,
+      pop3: server.pop3,
+      smtp: server.smtp,
+      allowSelfSigned: false,
       encryptionBackend: envelope.scheme,
     }
   }
@@ -436,6 +462,7 @@ export class EmailConfigStore {
   async resolveForTest(request: TestEmailConnectionRequest): Promise<ResolvedActiveEmailConfig> {
     await this.reconcileAccountOwnership()
     const normalized = validateEmailInput(request)
+    const server = this.resolveServerParams()
     const suppliedPassword = request.password ?? ''
     if (suppliedPassword.length > 4096 || CONTROL_CHAR_RE.test(suppliedPassword)) {
       throw new EmailConfigError('email/invalid-password', '邮箱密码格式无效或长度超限。')
@@ -443,28 +470,28 @@ export class EmailConfigStore {
     if (suppliedPassword.length > 0) {
       return {
         email: normalized.email,
-        username: normalized.username || normalized.email,
+        username: normalized.email,
         password: suppliedPassword,
-        pop3: normalized.pop3,
-        smtp: normalized.smtp,
-        allowSelfSigned: normalized.allowSelfSigned,
+        pop3: server.pop3,
+        smtp: server.smtp,
+        allowSelfSigned: false,
         encryptionBackend: await this.vault.detectBackend(),
       }
     }
     const saved = await this.readSavedFile()
     const envelope = await this.readSecretEnvelope()
     if (!saved || !envelope) {
-      throw new EmailConfigError('email/password-required', '请输入邮箱密码或授权码后再测试连接。')
+      throw new EmailConfigError('email/password-required', '请输入邮箱密码后再测试连接。')
     }
     try {
       const password = await this.vault.decrypt(envelope, this.aad(saved.email))
       return {
         email: normalized.email,
-        username: normalized.username || normalized.email,
+        username: normalized.email,
         password,
-        pop3: normalized.pop3,
-        smtp: normalized.smtp,
-        allowSelfSigned: normalized.allowSelfSigned,
+        pop3: server.pop3,
+        smtp: server.smtp,
+        allowSelfSigned: false,
         encryptionBackend: envelope.scheme,
       }
     } catch (error) {

@@ -27,22 +27,14 @@ export interface EmailConfigSnapshot {
 
 export interface SaveEmailConfigRequest {
   email: string
-  username?: string
   /** Leave empty/undefined when editing to keep the already encrypted password. */
   password?: string
-  pop3: EmailServerEndpoint
-  smtp: EmailServerEndpoint
-  allowSelfSigned: boolean
 }
 
 export interface TestEmailConnectionRequest {
   email: string
-  username?: string
   /** Leave empty/undefined to reuse the currently saved encrypted password. */
   password?: string
-  pop3: EmailServerEndpoint
-  smtp: EmailServerEndpoint
-  allowSelfSigned: boolean
 }
 
 export interface EmailProtocolTestResult {
