@@ -2,6 +2,15 @@ const TEST_HUB_ORIGIN = 'http://isptest.tpasset.com:54905'
 const PRODUCTION_HUB_ORIGINS = new Set(['https://isp.tpasset.com', 'https://api.isp.tpasset.com'])
 const API_PREFIX = '/tpcoworkapi'
 
+/** Explicit allowlist of unified SSO portal origins used by protocol-based desktop sign-in. */
+export const ALLOWED_SSO_PORTAL_ORIGINS = new Set([
+  'https://login.test.cntaiping.com',
+  'https://login.cntaiping.com',
+])
+
+/** Format constraint shared by Host and Desktop native handoff-code validation (base64url, 32-128 chars). */
+export const HANDOFF_CODE_PATTERN = /^[A-Za-z0-9_-]{32,128}$/
+
 /** Whether `url` may serve as the TP Cowork Hub address (login page and API).
  * HTTPS is always accepted. Plain HTTP is accepted only on this machine (localhost) or a private intranet address
  * (10/8, 172.16/12, 192.168/16), plus the explicitly configured HTTP test deployment. */
@@ -18,6 +27,14 @@ export function allowedHubUrl(url: URL): boolean {
   const [a, b] = [Number(octets[1]), Number(octets[2])]
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
 }
+
+/** Whether `url` is an explicitly allowlisted HTTPS unified SSO portal address for protocol-based sign-in. */
+export function allowedSsoPortalUrl(url: URL): boolean {
+  if (url.username || url.password) return false
+  if (url.protocol !== 'https:') return false
+  return ALLOWED_SSO_PORTAL_ORIGINS.has(url.origin)
+}
+
 /** The test and production gateways strip one leading API prefix before routing to SkillHub. */
 export function hubApiUrl(input: string): string {
   const url = new URL(input)

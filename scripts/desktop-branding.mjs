@@ -110,6 +110,46 @@ function windowsPackagingIcon(text) {
   return text.replace(original, branded)
 }
 
+/** Verify electron-builder declares the `dsh` protocol scheme (used by macOS Info.plist and Linux `.desktop`). */
+export function assertDesktopProtocolConfig(text) {
+  if (!/protocols\s*:\s*\[\s*\{[^\]]*schemes\s*:\s*\[[^\]]*['"]dsh['"]/su.test(text)) {
+    throw new Error('Missing dsh:// protocol scheme configuration in electron-builder-config.mjs')
+  }
+}
+
+/** Ensure Windows NSIS installs register `dsh://` with `"%1"` and clean it up on non-upgrade uninstall. */
+export function windowsProtocolRegistration(text) {
+  const installBlock = [
+    '  ; Register the dsh:// URL protocol at install time so portal cold-launch passes the URI via "%1".',
+    '  WriteRegStr SHELL_CONTEXT "Software\\Classes\\dsh" "" "URL:${PRODUCT_NAME}"',
+    '  WriteRegStr SHELL_CONTEXT "Software\\Classes\\dsh" "URL Protocol" ""',
+    '  WriteRegStr SHELL_CONTEXT "Software\\Classes\\dsh\\DefaultIcon" "" \'"$appExe",0\'',
+    '  WriteRegStr SHELL_CONTEXT "Software\\Classes\\dsh\\shell\\open\\command" "" \'"$appExe" "%1"\'',
+  ].join('\n')
+  const uninstallSnippet = [
+    '  ${ifNot} ${isUpdated}',
+    '    DeleteRegKey SHELL_CONTEXT "Software\\Classes\\dsh"',
+    '  ${endIf}',
+  ].join('\n')
+  let next = text
+  if (next.includes('Software\\Classes\\dsh')) {
+    if (!/Software\\Classes\\dsh\\shell\\open\\command["']?[^\r\n]*"%1"/iu.test(next)) {
+      throw new Error('Windows installer.nsh registers dsh:// without passing "%1"')
+    }
+    return next
+  }
+  if (!/!macro\s+customInstall\b/u.test(next)) {
+    throw new Error('Missing Windows NSIS customInstall macro in installer.nsh')
+  }
+  next = next.replace(/(!macro\s+customInstall\b[\s\S]*?)(\r?\n!macroend\b)/u, `$1\n${installBlock}$2`)
+  if (/!macro\s+customUnInstall\b/u.test(next)) {
+    next = next.replace(/(!macro\s+customUnInstall\b[\s\S]*?)(\r?\n!macroend\b)/u, `$1\n${uninstallSnippet}$2`)
+  } else {
+    next = next.replace(/\s*$/u, `\n\n!macro customUnInstall\n${uninstallSnippet}\n!macroend\n`)
+  }
+  return next
+}
+
 /** Product builds run this before the framework compiler and runtime inventories. */
 export async function prepareDesktopBranding({ harness = harnessRoot, product = productRoot, configFile = 'desktop-product.json', imageProcessor } = {}) {
   const config = JSON.parse(await readFile(resolve(product, configFile), 'utf8'))
@@ -128,11 +168,13 @@ export async function prepareDesktopBranding({ harness = harnessRoot, product = 
   const textFiles = [
     'apps/desktop/src/locale.ts', 'apps/desktop/src/main.ts',
     'apps/desktop/scripts/development-app.ts', 'apps/desktop/scripts/electron-builder-config.mjs',
+    'apps/desktop/scripts/installer.nsh',
     'scripts/client-build-environment.ts', 'apps/web/index.html', 'apps/web/vite.config.ts',
     'packages/client/locale/src/locales/en.ts', 'packages/client/locale/src/locales/zh.ts',
   ]
   for (const file of textFiles) {
     await transform(join(harness, file), text => {
+      if (file === 'apps/desktop/scripts/installer.nsh') return windowsProtocolRegistration(text)
       if (file === 'apps/desktop/src/main.ts') {
         const anchor = 'app.setAppLogsPath()'
         const isolateHome = "if (process.env.DSH_HOME === undefined) process.env.DSH_HOME = join(app.getPath('userData'), 'harness')"
@@ -140,7 +182,10 @@ export async function prepareDesktopBranding({ harness = harnessRoot, product = 
         text = text.replaceAll(`${isolateHome}\n`, '')
         if (config.bundles.length === 0 || config.appId === 'com.tparuyi.tpcowork.dsh.linux') text = text.replace(anchor, `${isolateHome}\n${anchor}`)
       }
-      if (file === 'apps/desktop/scripts/electron-builder-config.mjs') text = windowsPackagingIcon(text)
+      if (file === 'apps/desktop/scripts/electron-builder-config.mjs') {
+        assertDesktopProtocolConfig(text)
+        text = windowsPackagingIcon(text)
+      }
       text = text.replaceAll('TP Cowork Basic', 'DeepSeek Harness').replaceAll('TP Cowork Linux', 'DeepSeek Harness')
         .replaceAll('TP Cowork', 'DeepSeek Harness').replaceAll('TP CoWork', 'DeepSeek Harness')
       // The packaging default names the installed folder and data directory, so it keeps the product name.

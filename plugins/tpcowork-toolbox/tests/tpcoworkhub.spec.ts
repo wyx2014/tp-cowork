@@ -107,7 +107,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
   ])('uses the prefixed website authorization page for %s', async (_environment, endpoint) => {
     const { service, requests } = await hubFixture({ endpointOverride: endpoint })
     expect(await service.browserAuth()).toEqual({
-      loginUrl: endpoint + '/tp-cowork/desktop/authorize', timeoutMs: 300000,
+      loginUrl: endpoint + '/tp-cowork/desktop/authorize', timeoutMs: 300000, mode: 'loopback',
     })
     expect(requests).toHaveLength(0)
   })
@@ -772,7 +772,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
   })
   it('validates the website session, restores the shared desktop account and clears it on sign-out', async () => {
     const { ctx, endpoint, requests, service, start, attach } = await hubFixture()
-    expect(await service.browserAuth()).toEqual({ loginUrl: endpoint + '/tp-cowork/desktop/authorize', timeoutMs: 300000 })
+    expect(await service.browserAuth()).toEqual({ loginUrl: endpoint + '/tp-cowork/desktop/authorize', timeoutMs: 300000, mode: 'loopback' })
     await ctx.typertGateway.invoke({ peer: ownerPeer(ctx),  namespace: 'toolboxTpcoworkHub', method: 'acceptBrowserSession', args: { request: { token: secret } } })
     expect(requests.some(request => (request.body as { path?: string })?.path === 'users:me')).toBe(true)
     const account = await service.account()
@@ -1648,5 +1648,186 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
       conflict: 'replace-owned',
     })).state).toBe('installed')
     expect((await ctx.skills.get('self-improvement'))?.content).toContain('Admin v2')
+  })
+
+  it('returns protocol mode with allowlisted SSO portal when configured and falls back to loopback on endpointOverride or outsource', async () => {
+    const { service } = await hubFixture({ endpointOverride: '' })
+    const internal = service as unknown as {
+      defaultHubEndpoint: string
+      defaultOutsourceEndpoint: string
+      defaultSsoPortalUrl: string
+    }
+    internal.defaultHubEndpoint = 'http://isptest.tpasset.com:54905'
+    internal.defaultOutsourceEndpoint = 'http://isptest.tpasset.com:54905'
+    internal.defaultSsoPortalUrl = 'https://login.test.cntaiping.com'
+    expect(await service.browserAuth()).toEqual({
+      loginUrl: 'https://login.test.cntaiping.com',
+      timeoutMs: 300000,
+      mode: 'protocol',
+    })
+
+    internal.defaultHubEndpoint = 'https://isp.tpasset.com'
+    internal.defaultOutsourceEndpoint = 'https://api.isp.tpasset.com'
+    internal.defaultSsoPortalUrl = 'https://login.cntaiping.com'
+    expect(await service.browserAuth()).toEqual({
+      loginUrl: 'https://login.cntaiping.com',
+      timeoutMs: 300000,
+      mode: 'protocol',
+    })
+    await service.selectLoginChannel({ channel: 'outsource' })
+    expect(await service.browserAuth()).toEqual({
+      loginUrl: 'https://api.isp.tpasset.com/tp-cowork/desktop/authorize',
+      timeoutMs: 300000,
+      mode: 'loopback',
+    })
+
+    // Manual endpointOverride pointing to a local/custom Hub must use loopback rather than the SSO portal.
+    const overridden = await hubFixture({ endpointOverride: 'http://localhost:8080' })
+    const overriddenInternal = overridden.service as unknown as {
+      defaultHubEndpoint: string
+      defaultSsoPortalUrl: string
+    }
+    overriddenInternal.defaultHubEndpoint = 'https://isp.tpasset.com'
+    overriddenInternal.defaultSsoPortalUrl = 'https://login.cntaiping.com'
+    expect(await overridden.service.browserAuth()).toEqual({
+      loginUrl: 'http://localhost:8080/tp-cowork/desktop/authorize',
+      timeoutMs: 300000,
+      mode: 'loopback',
+    })
+  })
+
+  it('exchanges a one-time handoff code via desktop-handoff-exchange, loads models/MCP/skillAuth, handles account switching and redacts secrets', async () => {
+    const validCode = 'HandoffCode_0123456789abcdef0123456789ABCDE'
+    const switchCode = 'SwitchCode_9876543210fedcba9876543210ZYXWVU'
+    const expiredCode = 'ExpiredCode_0123456789abcdef0123456789ABCDE'
+    const user2Token = 'handoff-user-2-access-token-secret'
+    const diagnosticRecords: unknown[] = []
+    const { ctx, endpoint, state, received, service } = await hubFixture()
+    ctx.provide('tpcoworkDiagnostics' as never, {
+      log: (record: unknown) => { diagnosticRecords.push(record) },
+    } as never)
+
+    let flatResponse = false
+    state.override = (request, response) => {
+      if (request.url === '/tpcoworkapi/users/desktop-handoff-exchange') {
+        const last = received.at(-1)
+        const code = (last?.body as { code?: string } | undefined)?.code
+        response.setHeader('Content-Type', 'application/json')
+        if (code === validCode) {
+          response.end(JSON.stringify(flatResponse
+            ? { accessToken: secret }
+            : { code: 200, message: 'ok', data: { accessToken: secret } }))
+          return true
+        }
+        if (code === switchCode) {
+          response.end(JSON.stringify({ code: 200, message: 'ok', data: { accessToken: user2Token } }))
+          return true
+        }
+        response.statusCode = 401
+        response.end(JSON.stringify({ code: 401, message: `expired ${String(code)}` }))
+        return true
+      }
+      if (request.url === '/tpcoworkapi/convex/query' && request.headers.authorization === `Bearer ${user2Token}`) {
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({ _id: 'user-2', username: 'portal-user-2', name: 'Portal User 2' }))
+        return true
+      }
+      if (request.url === '/tpcoworkapi/client-config') {
+        const isUser2 = request.headers.authorization === `Bearer ${user2Token}`
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({
+          userId: isUser2 ? 'user-2' : 'user-1',
+          quotaStatus: 'active',
+          baseURL: endpoint + '/modelgw/v1',
+          apiKey: isUser2 ? 'sk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' : 'sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          defaultModel: isUser2 ? 'model-user-2' : 'model-user-1',
+          models: [{ id: isUser2 ? 'model-user-2' : 'model-user-1' }],
+        }))
+        return true
+      }
+      if ((request.url === '/tpcoworkapi/client/heartbeat' || request.url === '/tpcoworkapi/client/offline')
+        && request.headers.authorization === `Bearer ${user2Token}`) {
+        response.setHeader('Content-Type', 'application/json')
+        response.end(JSON.stringify({ code: 200, message: 'ok', data: request.url.endsWith('/heartbeat') ? { serverTime: Date.now(), nextIntervalSec: 60 } : null }))
+        return true
+      }
+      return false
+    }
+
+    await ctx.plugin(LlmRuntime).await()
+    await ctx.plugin(HubModel).await()
+
+    // Invalid handoff code format is rejected before hitting the Hub.
+    await expect(service.acceptHandoffCode({ code: 'too-short' })).rejects.toMatchObject({ code: 'tpcoworkhub/invalid-request' })
+    await expect(service.acceptHandoffCode({ code: `${'a'.repeat(42)}!` })).rejects.toMatchObject({ code: 'tpcoworkhub/invalid-request' })
+    expect(received.some(row => row.path === '/tpcoworkapi/users/desktop-handoff-exchange')).toBe(false)
+
+    // Standard enveloped exchange via Typert Gateway sends no Authorization header and loads models.
+    expect(await ctx.typertGateway.invoke({
+      peer: ownerPeer(ctx),
+      namespace: 'toolboxTpcoworkHub',
+      method: 'acceptHandoffCode',
+      args: { request: { code: validCode } },
+    })).toEqual({ configured: true })
+    const exchangeCall = received.find(row => row.path === '/tpcoworkapi/users/desktop-handoff-exchange')
+    expect(exchangeCall?.method).toBe('POST')
+    expect(exchangeCall?.headers.authorization).toBeUndefined()
+    expect(exchangeCall?.body).toEqual({ code: validCode })
+    expect(await service.account()).toMatchObject({ state: 'signed_in', user: { id: 'user-1', username: 'fixture-user' } })
+    await vi.waitFor(async () => expect((await ctx.llm.listModels(HubModel.providerId)).map(model => model.id)).toEqual(['model-user-1']))
+
+    // Expired/invalid handoff code fails cleanly without touching the existing signed-in session or leaking the code.
+    const expiredErr = await service.acceptHandoffCode({ code: expiredCode }).catch(error => error)
+    expect(expiredErr).toMatchObject({ code: 'tpcoworkhub/login-failed' })
+    expect(JSON.stringify(expiredErr)).not.toContain(expiredCode)
+    expect(await service.account()).toMatchObject({ state: 'signed_in', user: { id: 'user-1', username: 'fixture-user' } })
+
+    // Switching account via a new handoff code sends /offline for user-1, updates models to user-2, and sends /heartbeat for user-2.
+    expect(await service.acceptHandoffCode({ code: switchCode })).toEqual({ configured: true })
+    expect(await service.account()).toMatchObject({ state: 'signed_in', user: { id: 'user-2', username: 'portal-user-2' } })
+    await vi.waitFor(async () => expect((await ctx.llm.listModels(HubModel.providerId)).map(model => model.id)).toEqual(['model-user-2']))
+    await vi.waitFor(() => {
+      expect(received.some(row => row.path === '/tpcoworkapi/client/offline' && row.headers.authorization === `Bearer ${secret}`)).toBe(true)
+      expect(received.some(row => row.path === '/tpcoworkapi/client/heartbeat' && row.headers.authorization === `Bearer ${user2Token}`)).toBe(true)
+    })
+
+    // Flat `{ accessToken }` response shape is also supported.
+    flatResponse = true
+    expect(await service.acceptHandoffCode({ code: validCode })).toEqual({ configured: true })
+    expect(await service.account()).toMatchObject({ state: 'signed_in', user: { id: 'user-1', username: 'fixture-user' } })
+
+    // Failures during exchange or subsequent users:me verification must redact both handoff code and exchanged accessToken.
+    const leakyCode = 'LeakyCode_0123456789abcdef0123456789ABCDEFG'
+    const leakyTokenCode = 'LeakyTokCode_0123456789abcdef0123456789ABCD'
+    const leakyAccessToken = 'handoff-leaky-access-token-must-redact'
+    const originalFetch = globalThis.fetch
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input)
+      if (url.endsWith('/tpcoworkapi/users/desktop-handoff-exchange') && typeof init?.body === 'string') {
+        if (init.body.includes(leakyCode)) return Promise.reject(new Error(`connect failed for ${leakyCode}`))
+        if (init.body.includes(leakyTokenCode)) {
+          return Promise.resolve(new Response(JSON.stringify({ code: 200, message: 'ok', data: { accessToken: leakyAccessToken } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }))
+        }
+      }
+      if (url.endsWith('/tpcoworkapi/convex/query') && init?.headers && new Headers(init.headers).get('authorization') === `Bearer ${leakyAccessToken}`) {
+        return Promise.reject(new Error(`verify failed for ${leakyTokenCode} and ${leakyAccessToken}`))
+      }
+      return originalFetch(input, init)
+    })
+    onTestFinished(() => fetchSpy.mockRestore())
+    expect(await service.acceptHandoffCode({ code: leakyCode }).catch(error => error)).toMatchObject({ code: 'tpcoworkhub/network' })
+    expect(await service.acceptHandoffCode({ code: leakyTokenCode }).catch(error => error)).toMatchObject({ code: 'tpcoworkhub/network' })
+    const serializedLogs = JSON.stringify(diagnosticRecords)
+    expect(serializedLogs).not.toContain(expiredCode)
+    expect(serializedLogs).not.toContain(leakyCode)
+    expect(serializedLogs).not.toContain(leakyTokenCode)
+    expect(serializedLogs).not.toContain(leakyAccessToken)
+    expect(serializedLogs).not.toContain(validCode)
+    expect(serializedLogs).not.toContain(switchCode)
+    expect(serializedLogs).not.toContain(secret)
+    expect(serializedLogs).not.toContain(user2Token)
   })
 })

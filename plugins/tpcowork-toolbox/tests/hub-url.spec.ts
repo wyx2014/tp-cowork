@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { allowedHubUrl, hubApiUrl } from '../src/host/tpcoworkhub/hub-url.ts'
+import { allowedHubUrl, allowedSsoPortalUrl, HANDOFF_CODE_PATTERN, hubApiUrl } from '../src/host/tpcoworkhub/hub-url.ts'
 
 it('accepts HTTPS, local HTTP and the exact configured HTTP test origin', () => {
   const ok = (url: string) => allowedHubUrl(new URL(url))
@@ -9,12 +9,40 @@ it('accepts HTTPS, local HTTP and the exact configured HTTP test origin', () => 
     expect(ok(url), url).toBe(false)
 })
 
+it('restricts unified SSO portal URLs to the explicit HTTPS allowlist', () => {
+  const ok = (url: string) => allowedSsoPortalUrl(new URL(url))
+  for (const url of ['https://login.test.cntaiping.com', 'https://login.test.cntaiping.com/', 'https://login.cntaiping.com', 'https://login.cntaiping.com/'])
+    expect(ok(url), url).toBe(true)
+  for (const url of [
+    'http://login.test.cntaiping.com',
+    'http://login.cntaiping.com',
+    'https://login.test.cntaiping.com:8443',
+    'https://sub.login.cntaiping.com',
+    'https://login.cntaiping.com.evil.example',
+    'https://user:pass@login.cntaiping.com',
+    'https://isp.tpasset.com',
+    'http://localhost:8080',
+  ]) expect(ok(url), url).toBe(false)
+})
+
+it('validates base64url handoff codes with 32 to 128 characters', () => {
+  expect(HANDOFF_CODE_PATTERN.test('A'.repeat(43))).toBe(true)
+  expect(HANDOFF_CODE_PATTERN.test('aB09_-'.repeat(6))).toBe(true)
+  expect(HANDOFF_CODE_PATTERN.test('a'.repeat(32))).toBe(true)
+  expect(HANDOFF_CODE_PATTERN.test('a'.repeat(128))).toBe(true)
+  for (const bad of ['', 'short', 'a'.repeat(31), 'a'.repeat(129), `${'a'.repeat(42)}=`, `${'a'.repeat(42)}+`, `${'a'.repeat(42)}/`, `${'a'.repeat(42)} `]) {
+    expect(HANDOFF_CODE_PATTERN.test(bad), bad).toBe(false)
+  }
+})
+
 it.each(['http://isptest.tpasset.com:54905', 'https://isp.tpasset.com', 'https://api.isp.tpasset.com'])('adds one gateway prefix to API requests for %s', (origin) => {
   const request = '/tpcoworkapi/skill-versions/files?path=foo%2Fbar'
   const prefixed = `${origin}/tpcoworkapi${request}`
+  const handoff = '/tpcoworkapi/users/desktop-handoff-exchange'
   for (const [input, expected] of [
     [origin + request, prefixed],
     [prefixed, prefixed],
+    [origin + handoff, `${origin}/tpcoworkapi${handoff}`],
     [origin + '/tp-cowork/desktop/authorize', origin + '/tp-cowork/desktop/authorize'],
     ...['http://localhost:8080', 'https://hub.example.com', 'http://isptest.tpasset.com:54906', 'https://isp.tpasset.com:8443']
       .map(host => [host + request, host + request]),

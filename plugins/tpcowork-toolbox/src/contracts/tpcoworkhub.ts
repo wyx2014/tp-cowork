@@ -8,6 +8,7 @@ export interface TpcoworkHubSkill {
 export interface TpcoworkHubFile { path: string; size: number; sha256: string; contentType: string }
 export interface TpcoworkHubUser { id: string; username: string; name?: string }
 export type TpcoworkHubLoginChannel = 'internal' | 'outsource'
+export type TpcoworkHubBrowserAuthMode = 'protocol' | 'loopback'
 export interface TpcoworkHubIssueAttachments {
   images: string[]
   logArchive?: string
@@ -31,9 +32,11 @@ export interface TpcoworkHubApi {
   /** Explicit reveal to an owner using an ephemeral P-256 public key. */
   revealModelKey(request: { grantId: string; publicKey: string }): Promise<{ publicKey: string; iv: string; ciphertext: string }>
   /** System-browser authorization page and callback timeout; contains no credentials. */
-  browserAuth(): Promise<{ loginUrl: string; timeoutMs: number }>
+  browserAuth(): Promise<{ loginUrl: string; timeoutMs: number; mode: TpcoworkHubBrowserAuthMode }>
   /** Validate the website token with TpcoworkHub before saving the shared Host session. */
   acceptBrowserSession(request: { token: string }, signal?: AbortSignal): Promise<{ configured: boolean }>
+  /** Exchange a one-time desktop handoff code for a Hub access token and save the shared Host session. */
+  acceptHandoffCode(request: { code: string }, signal?: AbortSignal): Promise<{ configured: boolean }>
   /** Host resolves the DSH credential reference. Encoding follows the deployed login protocol. */
   login(request: { username: string; passwordRef: string }, signal?: AbortSignal): Promise<{ configured: boolean }>
   logout(): Promise<void>

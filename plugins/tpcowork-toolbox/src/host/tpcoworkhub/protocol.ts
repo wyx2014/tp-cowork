@@ -100,6 +100,24 @@ export const loginResultSchema = z.union([
     .transform(value => ({ token: value.accessToken, user: value.userInfo })),
   z.object({ token: accessTokenSchema, user: websiteUserSchema }),
 ])
+/** Parse `/tpcoworkapi/users/desktop-handoff-exchange` responses (`data.accessToken` or flat `accessToken`). */
+export function parseHandoffExchangeResponse(raw: unknown): string {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new TpcoworkHubError('protocol', { field: 'response' })
+  }
+  const body = raw as { code?: unknown; data?: unknown; accessToken?: unknown }
+  if ('code' in body && body.code !== undefined && body.code !== 200) {
+    throw new TpcoworkHubError('login-failed')
+  }
+  const data = body.data && typeof body.data === 'object' && !Array.isArray(body.data)
+    ? body.data as { accessToken?: unknown }
+    : undefined
+  const parsed = accessTokenSchema.safeParse(data?.accessToken ?? body.accessToken)
+  if (!parsed.success) {
+    throw new TpcoworkHubError('protocol', { field: 'accessToken' })
+  }
+  return parsed.data
+}
 /** Tolerant file-content response schema; path and decodable content are required, while metadata fields may vary. */
 export const fileContentSchema = z.object({
   path: z.string().min(1).max(1000),

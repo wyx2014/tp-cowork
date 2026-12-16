@@ -1,8 +1,12 @@
 {
   "local": "http://localhost:8080",
-  "test": "http://isptest.tpasset.com:54905",
+  "test": {
+    "internal": "http://isptest.tpasset.com:54905",
+    "ssoPortalUrl": "https://login.test.cntaiping.com"
+  },
   "production": {
     "internal": "https://isp.tpasset.com",
-    "outsource": "https://api.isp.tpasset.com"
+    "outsource": "https://api.isp.tpasset.com",
+    "ssoPortalUrl": "https://login.cntaiping.com"
   }
 }
