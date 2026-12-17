@@ -500,7 +500,11 @@
     "dark": "rgba(70, 191, 114, 0.16)"
   },
   "--tpcowork-force-update-error-soft": {
-    "light": "rgba(220, 38, 38, 0.09)",
-    "dark": "rgba(248, 113, 113, 0.15)"
+    "light": "rgba(217, 119, 6, 0.1)",
+    "dark": "rgba(251, 191, 36, 0.14)"
+  },
+  "--tpcowork-force-update-warn": {
+    "light": "#b45309",
+    "dark": "#fbbf24"
   }
 }

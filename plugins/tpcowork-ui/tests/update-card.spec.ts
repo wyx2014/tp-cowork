@@ -363,7 +363,7 @@ it('anchors the update card and minimized pill to the bottom-right corner across
   expect(mobileMatch![1]).toContain('width: 100%;')
 })
 
-it('renders centered non-dismissible force-update lock modal with inert background, inline release notes, and zero cancel/later/minimize actions', async () => {
+it('renders centered non-dismissible update modal with friendly copy, inert background, inline release notes, and zero cancel/later/minimize actions', async () => {
   const formalRelease = { ...sampleRelease, isGray: false }
   const fixture = createFixture({
     withWorkbench: true,
@@ -382,11 +382,13 @@ it('renders centered non-dismissible force-update lock modal with inert backgrou
 
   const modal = await screen.findByTestId('force-update-modal')
   expect(modal.getAttribute('data-phase')).toBe('downloading')
-  expect(within(modal).getByText('正在强制更新')).toBeTruthy()
+  expect(within(modal).getByText('正在更新 TP Cowork')).toBeTruthy()
   expect(within(modal).getByTestId('force-update-summary').textContent).toBe(
-    '当前版本 v0.1.0-rc.80 已落后最新版本 v0.1.0-rc.85（落后 4 个版本），需更新后继续使用。',
+    '正在为你准备新版本，完成后会自动继续，请稍候。',
   )
-  expect(within(modal).getByTestId('force-update-progress-text').textContent).toBe('正在下载更新... 36%')
+  expect(within(modal).getByTestId('force-update-progress-text').textContent).toBe('正在下载... 36%')
+  // No harsh/technical wording, version diff pills, or behind counts.
+  expect(modal.textContent).not.toMatch(/强制|落后|→|校验|完整性|145\.3 MB/)
 
   // No bottom-right card, no pill, no minimize/later/cancel/close buttons.
   expect(screen.queryByTestId('update-card')).toBeNull()
@@ -400,30 +402,35 @@ it('renders centered non-dismissible force-update lock modal with inert backgrou
   expect(fixture.view.container.hasAttribute('inert')).toBe(true)
   expect(fixture.view.container.getAttribute('aria-hidden')).toBe('true')
 
-  // Clicking mask and pressing Escape do not dismiss the force-update lock screen.
+  // Clicking mask and pressing Escape do not dismiss the lock screen.
   fireEvent.keyDown(document, { key: 'Escape' })
   fireEvent.click(document.querySelector('[data-dsh-modal-part="mask"]')!)
   expect(screen.getByTestId('force-update-modal')).toBeTruthy()
 
-  // Release notes expand inline inside the lock overlay without being obscured or inerted.
+  // Release notes expand inline inside the lock overlay without clutter.
   expect(screen.queryByTestId('force-update-notes-body')).toBeNull()
+  expect(within(modal).getByTestId('force-update-notes-toggle').textContent).toBe('查看本次更新内容')
   fireEvent.click(within(modal).getByTestId('force-update-notes-toggle'))
   const notesBody = within(modal).getByTestId('force-update-notes-body')
   expect(notesBody.textContent).toContain('新增在线更新卡片与断点续传下载')
 
-  // Verifying phase shows integrity copy without cancel.
+  // Verifying phase uses gentle preparing copy without cancel.
   fixture.pushHostState({ phase: 'verifying', percent: 100 })
-  await waitFor(() => expect(screen.getByTestId('force-update-progress-text').textContent).toBe('正在校验安装包完整性…'))
+  await waitFor(() => expect(screen.getByTestId('force-update-progress-text').textContent).toBe('正在准备安装…'))
   expect(screen.queryByTestId('update-cancel')).toBeNull()
 
-  // Signing out hides the force-update overlay and restores background inertness cleanly.
+  // Empty release notes hides the disclosure completely.
+  fixture.pushHostState({ release: { ...formalRelease, releaseNotes: '   ' } })
+  await waitFor(() => expect(screen.queryByTestId('force-update-notes-toggle')).toBeNull())
+
+  // Signing out hides the overlay and restores background inertness cleanly.
   fixture.setSignedIn(false)
   expect(screen.queryByTestId('force-update-modal')).toBeNull()
   expect(fixture.view.container.hasAttribute('inert')).toBe(false)
   expect(fixture.view.container.getAttribute('aria-hidden')).toBeNull()
 })
 
-it('runs 3-second Windows auto-restart countdown in ready force-update state and supports immediate restart click', async () => {
+it('runs 3-second Windows auto-restart countdown in ready state and supports immediate restart click', async () => {
   vi.useFakeTimers()
   const formalRelease = { ...sampleRelease, isGray: false }
   const fixture = createFixture({
@@ -441,16 +448,18 @@ it('runs 3-second Windows auto-restart countdown in ready force-update state and
   })
 
   await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-  expect(screen.getByTestId('force-update-countdown').textContent).toContain('安装包已就绪，将在 3 秒后自动重启并完成更新')
-  expect(screen.getByTestId('force-update-restart').textContent).toBe('立即重启更新')
+  expect(screen.getByText('更新已就绪')).toBeTruthy()
+  expect(screen.getByTestId('force-update-summary').textContent).toBe('即将为你重启并完成更新。')
+  expect(screen.getByTestId('force-update-countdown').textContent).toBe('3 秒后自动重启')
+  expect(screen.getByTestId('force-update-restart').textContent).toBe('立即重启')
   expect(fixture.installUpdate).not.toHaveBeenCalled()
 
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
-  expect(screen.getByTestId('force-update-countdown').textContent).toContain('将在 2 秒后自动重启并完成更新')
+  expect(screen.getByTestId('force-update-countdown').textContent).toBe('2 秒后自动重启')
   expect(fixture.installUpdate).not.toHaveBeenCalled()
 
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
-  expect(screen.getByTestId('force-update-countdown').textContent).toContain('将在 1 秒后自动重启并完成更新')
+  expect(screen.getByTestId('force-update-countdown').textContent).toBe('1 秒后自动重启')
   expect(fixture.installUpdate).not.toHaveBeenCalled()
 
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
@@ -483,7 +492,7 @@ it('allows immediate Windows force-update restart click before countdown reaches
   expect(fixture.installUpdate).toHaveBeenCalledTimes(1)
 })
 
-it('auto-launches Kylin Linux installUpdate once on ready and stays locked on revealed or cancelled fallback with retry/open-folder buttons', async () => {
+it('auto-launches Kylin Linux installUpdate once on ready and stays locked on revealed fallback with calm copy and retry/open-folder buttons', async () => {
   const linuxRelease = {
     ...sampleRelease,
     platform: 'linux',
@@ -512,14 +521,18 @@ it('auto-launches Kylin Linux installUpdate once on ready and stays locked on re
   await waitFor(() => expect(fixture.installUpdate).toHaveBeenCalledExactlyOnceWith('0.1.0-rc.85'))
   const modal = await screen.findByTestId('force-update-modal')
   expect(modal.getAttribute('data-phase')).toBe('linux-fallback')
+  expect(within(modal).getByText('完成最后一步安装')).toBeTruthy()
+  expect(within(modal).getByTestId('force-update-summary').textContent).toBe(
+    '新版本已下载好并为你打开了文件夹，双击安装包完成安装后重新打开即可。',
+  )
   expect(within(modal).getByTestId('force-update-file-name').textContent).toBe('rel-85-tpcowork-linux-0.1.0-rc.85-x64.deb')
-  expect(within(modal).getByTestId('force-update-command').textContent).toContain('sudo dpkg -i "rel-85-tpcowork-linux-0.1.0-rc.85-x64.deb"')
-  expect(within(modal).getByTestId('force-update-reinstall').textContent).toBe('重新安装')
-  expect(within(modal).getByTestId('force-update-open-folder').textContent).toBe('打开安装包目录')
+  expect(modal.textContent).not.toContain('sudo dpkg')
+  expect(within(modal).getByTestId('force-update-reinstall').textContent).toBe('重试安装')
+  expect(within(modal).getByTestId('force-update-open-folder').textContent).toBe('打开文件夹')
   expect(screen.queryByTestId('update-close')).toBeNull()
   expect(screen.queryByTestId('update-later')).toBeNull()
 
-  // Clicking "重新安装" or "打开安装包目录" re-invokes installUpdate without unlocking.
+  // Clicking "重试安装" or "打开文件夹" re-invokes installUpdate without unlocking.
   await act(async () => { fireEvent.click(within(modal).getByTestId('force-update-reinstall')) })
   expect(fixture.installUpdate).toHaveBeenCalledTimes(2)
   await act(async () => { fireEvent.click(within(modal).getByTestId('force-update-open-folder')) })
@@ -552,13 +565,14 @@ it('keeps Kylin Linux locked with fallback controls when elevated install fails 
   await waitFor(() => expect(fixture.installUpdate).toHaveBeenCalledExactlyOnceWith('0.1.0-rc.85'))
   const modal = await screen.findByTestId('force-update-modal')
   expect(modal.getAttribute('data-phase')).toBe('linux-fallback')
-  expect(within(modal).getByTestId('force-update-linux-guide').textContent).toContain('管理员密码授权')
+  expect(within(modal).getByText('完成最后一步安装')).toBeTruthy()
   expect(within(modal).getByTestId('force-update-file-name').textContent).toBe('tpcowork-linux-0.1.0-rc.85-x64.deb')
+  expect(modal.textContent).not.toContain('sudo dpkg')
   expect(within(modal).getByTestId('force-update-reinstall')).toBeTruthy()
   expect(within(modal).getByTestId('force-update-open-folder')).toBeTruthy()
 })
 
-it('stays locked on force-update download error with resumable retry button and no skip/close button', async () => {
+it('stays locked on download error with calm copy, light progress hint, retry button, and no skip/close button', async () => {
   const formalRelease = { ...sampleRelease, isGray: false }
   const fixture = createFixture({
     initialState: {
@@ -577,10 +591,13 @@ it('stays locked on force-update download error with resumable retry button and 
 
   const modal = await screen.findByTestId('force-update-modal')
   expect(modal.getAttribute('data-phase')).toBe('error')
-  expect(within(modal).getByText('更新下载中断')).toBeTruthy()
-  expect(within(modal).getByTestId('force-update-error').textContent).toContain('网络连接异常，请检查网络后重试')
-  expect(within(modal).getByTestId('force-update-error').textContent).toContain('已保留 36% 下载进度')
-  expect(within(modal).getByTestId('force-update-retry').textContent).toBe('重试下载')
+  expect(within(modal).getByText('更新暂时中断')).toBeTruthy()
+  expect(within(modal).getByTestId('force-update-summary').textContent).toBe(
+    '网络不太稳定，已为你保留当前进度，点击重试即可继续。',
+  )
+  expect(within(modal).getByTestId('force-update-saved-progress').textContent).toBe('已下载 36%')
+  expect(within(modal).getByTestId('force-update-retry').textContent).toBe('重试')
+  expect(modal.textContent).not.toMatch(/强制|落后|→/)
   expect(screen.queryByTestId('update-close')).toBeNull()
   expect(screen.queryByTestId('update-later')).toBeNull()
 
@@ -654,7 +671,7 @@ it('bypasses 15m focus cooldown when window wakes on a new local calendar day', 
   await waitFor(() => expect(fixture.rpc.checkForUpdates).toHaveBeenCalledWith({ manual: false }))
 })
 
-it('renders English force-update lock modal copy cleanly', async () => {
+it('renders natural English copy across update modal states', async () => {
   const formalRelease = { ...sampleRelease, isGray: false }
   createFixture({
     locale: en,
@@ -672,7 +689,10 @@ it('renders English force-update lock modal copy cleanly', async () => {
   })
   const modal = await screen.findByTestId('force-update-modal')
   expect(within(modal).getByText('Updating TP Cowork')).toBeTruthy()
-  expect(within(modal).getByTestId('force-update-summary').textContent).toContain('4 versions behind')
-  expect(within(modal).getByTestId('force-update-progress-text').textContent).toBe('Downloading update... 36%')
-  expect(within(modal).getByTestId('force-update-notes-toggle').textContent).toContain('View release notes')
+  expect(within(modal).getByTestId('force-update-summary').textContent).toBe(
+    'Getting the latest version ready for you. This will only take a moment.',
+  )
+  expect(within(modal).getByTestId('force-update-progress-text').textContent).toBe('Downloading... 36%')
+  expect(within(modal).getByTestId('force-update-notes-toggle').textContent).toBe("What's new")
+  expect(modal.textContent).not.toMatch(/behind|force|required|→/i)
 })
