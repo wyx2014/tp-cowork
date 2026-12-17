@@ -52,6 +52,9 @@ it('names a task from the request after composer references and preserves manual
   const withMcp = Session.create(SessionId('mcp-title'))
   nameTeamSession(withMcp, team, '@资产投研团队 · 个股研究 #MCP[juyuan "聚源"]\n\n深度研究腾讯控股')
   expect(withMcp.snapshotEvents().findLast(event => event.type === 'session/title')!.data).toMatchObject({ title: '个股研究 · 深度研究腾讯控股' })
+  const custom = Session.create(SessionId('custom-team-title'))
+  nameTeamSession(custom, { ...team, id: 'custom-team', name: '自定义团队' }, '@自定义团队\n\n分析行业趋势')
+  expect(custom.snapshotEvents().findLast(event => event.type === 'session/title')!.data).toMatchObject({ title: '自定义团队 · 分析行业趋势' })
 })
 
 it('shows admitted team input in Chat immediately and hides the placeholder once native user/message appends', () => {

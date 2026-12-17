@@ -77,16 +77,20 @@ it('invalid native attachments never fix a team selection', async () => {
   await expect(h.submit('asset-research-team', { content: [{ type: 'file', receiptId: 'missing' as never }] })).rejects.toMatchObject({ code: 'session/attachment-invalid' })
   expect(await h.ctx.toolboxTasks.context({ sessionId: h.agent.id, taskId: h.agent.id })).toBeNull()
   expect(h.adapter.requests).toHaveLength(0)
-  await h.submit('supply-chain-bottleneck-team')
+  await h.submit('asset-research-team')
   expect((await h.wait()).status).toBe('completed')
-  expect((await h.ctx.toolboxTasks.context({ sessionId: h.agent.id, taskId: h.agent.id }))!.team!.id).toBe('supply-chain-bottleneck-team')
+  expect((await h.ctx.toolboxTasks.context({ sessionId: h.agent.id, taskId: h.agent.id }))!.team!.id).toBe('asset-research-team')
 })
 
 it('later drafts cannot replace the pinned team and task identity must match', async () => {
   const h = await fixture()
   const initial = await h.submit('asset-research-team')
   await h.wait()
-  const later = await h.submit('supply-chain-bottleneck-team', { requestId: 'followup-2' as never })
+  const inventory = await h.ctx.toolboxTasks.selection({ sessionId: h.agent.id })
+  const later = await h.ctx.toolboxTasks.submit({
+    message: { sessionId: h.agent.id, requestId: 'followup-2' as never, mode: 'queue', content: [{ type: 'text', text: '继续补充分析。' }], clientTimeZone: 'Asia/Shanghai' },
+    selection: { expectedRevision: inventory.revision, team: { id: 'other-team', version: '1.0.0', workflowId: 'other-workflow' }, skillIds: [], mcpIds: [] },
+  }, signal())
   expect(later.context).toEqual(initial.context)
   await h.wait()
   await expect(h.ctx.toolboxTasks.context({ sessionId: h.agent.id, taskId: 'other' })).rejects.toThrow('task-identity-mismatch')

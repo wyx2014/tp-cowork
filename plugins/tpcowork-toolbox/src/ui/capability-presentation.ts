@@ -8,7 +8,6 @@ const connectorIcons = new Map([
 ])
 const teamIcons = new Map([
   ['asset-research-team', capabilityIcon('chart', 'teal')],
-  ['supply-chain-bottleneck-team', capabilityIcon('network', 'violet')],
 ])
 const defaultConnectorIcon = capabilityIcon('plug', 'teal')
 const defaultTeamIcon = capabilityIcon('team', 'blue')

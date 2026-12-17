@@ -1,8 +1,6 @@
 export const teamStyles = `
 .tp-team-detail { --tp-team-accent:#347f6b; --tp-team-wash:#e9f3ee; }
-.tp-team-supply { --tp-team-accent:#77609f; --tp-team-wash:#eeebf5; }
 [data-ds-dark-theme] .tp-team-detail { --tp-team-accent:#9ad6bd; --tp-team-wash:rgba(109,185,155,.12); }
-[data-ds-dark-theme] .tp-team-supply { --tp-team-accent:#c7b4e9; --tp-team-wash:rgba(161,135,205,.12); }
 .tp-toolbox-editor-heading-visual { display:flex; align-items:flex-start; gap:24px; }
 .tp-toolbox-editor-heading-text { min-width:0; }
 .tp-team-emblem { display:block; width:88px; height:88px; flex-shrink:0; }

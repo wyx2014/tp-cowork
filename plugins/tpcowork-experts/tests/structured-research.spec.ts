@@ -11,10 +11,10 @@ import { fixture } from './fixture.ts'
 const execFileAsync = promisify(execFile)
 
 describe('structured investment research team v3', () => {
-  it('loads modular prompts, scripts directory, and keeps supply-chain team on legacy mode', async () => {
+  it('loads modular prompts and scripts directory for bundled asset-research-team', async () => {
     const teams = await loadTeams()
+    expect(teams.map(team => team.id)).toEqual(['asset-research-team'])
     const stock = teams.find(team => team.id === 'asset-research-team')!
-    const supply = teams.find(team => team.id === 'supply-chain-bottleneck-team')!
 
     expect(stock).toBeDefined()
     expect(stock.version).toBe('3.0.0')
@@ -75,10 +75,6 @@ describe('structured investment research team v3', () => {
 
     await expect(access(join(stock.scriptsDir, 'financial_rigor.py'))).resolves.toBeUndefined()
     await expect(access(join(stock.scriptsDir, 'report_audit.py'))).resolves.toBeUndefined()
-
-    expect(supply).toBeDefined()
-    expect(supply.mode).toBe('legacy')
-    expect(supply.htmlRenderer).toBe('llm')
   })
 
   it('sanitizes dynamic company stems against path traversal and placeholder strings', () => {

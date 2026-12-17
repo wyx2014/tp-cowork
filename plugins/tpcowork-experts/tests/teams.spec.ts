@@ -20,7 +20,7 @@ describe('native team submission and delivery', () => {
     const expectedPhases = [...(definition.mode === 'structured-research' && definition.preflight ? ['preflight'] : []), ...definition.phases, 'synthesis', 'review']
     expect(phases).toEqual(expectedPhases)
     expect({ phases, settlement: settled.run!.settlement, roles: settled.run!.events.filter(event => event.type === 'member_finished').map(({ memberId, status }) => ({ memberId, status })).sort((a, b) => a.memberId!.localeCompare(b.memberId!)), outputs: settled.run!.artifacts.map(item => item.kind).sort() }).toMatchSnapshot()
-    expect(peak).toBe(teamId === 'asset-research-team' ? 4 : 3)
+    expect(peak).toBe(definition.concurrency)
     expect(settled.run!.artifacts.filter(item => item.kind === 'member')).toHaveLength(definition.members.length)
     expect(settled.run!.artifacts.filter(item => item.sessionEventId)).toHaveLength(2)
     for (const artifact of settled.run!.artifacts) expect(await readFile(artifact.path, 'utf8')).toContain('缺少实时')
@@ -73,7 +73,7 @@ describe('native team submission and delivery', () => {
     await missingDelivery.submit('asset-research-team')
     expect((await missingDelivery.wait()).status).toBe('awaiting_delivery')
     const missingPlan = await fixture({ noPlan: true })
-    await missingPlan.submit('supply-chain-bottleneck-team')
+    await missingPlan.submit('asset-research-team')
     expect((await missingPlan.wait()).status).toBe('awaiting_plan')
   })
   it.each(bundledTeamIds)('cancel %s propagates to workflow and every live child', async teamId => {
@@ -125,7 +125,7 @@ describe('failure evidence and delivery cancellation', () => {
   })
   it('native cancellation during lead delivery also settles cancelled', async () => {
     const h = await fixture({ hangLead: true })
-    await h.submit('supply-chain-bottleneck-team')
+    await h.submit('asset-research-team')
     await vi.waitFor(async () => expect((await h.ctx.experts.snapshot({ sessionId: h.agent.id })).status).toBe('awaiting_delivery'), { timeout: 30000 })
     await h.ctx.sessionController.cancel({ sessionId: h.agent.id })
     expect((await h.wait()).status).toBe('cancelled')
