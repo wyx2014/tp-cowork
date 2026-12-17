@@ -9,7 +9,7 @@ import { loadEmailDeployment } from './src/host/email/deployment.ts'
 import { resolveHubEnvironment } from './src/host/tpcoworkhub/hub-environment.ts'
 import { readProductVersion } from '../../scripts/product-version.mjs'
 const root = dirname(fileURLToPath(import.meta.url))
-const harness = resolve(root, '../../../deepseek-harness')
+const harness = process.env.TPCOWORK_HARNESS_DIR ? resolve(process.env.TPCOWORK_HARNESS_DIR) : resolve(root, '../../../deepseek-harness')
 const requireHarness = createRequire(resolve(harness, 'package.json'))
 const ts = requireHarness('typescript')
 const { build } = createRequire(requireHarness.resolve('tsx/package.json'))('esbuild')
@@ -48,7 +48,7 @@ for (const face of ['host', 'client']) {
   const config = ts.readConfigFile(resolve(root, `tsconfig.${face}.json`), ts.sys.readFile)
   if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, '\n'))
   // Team admission shares types with experts/workbench; retain their relative tree in declarations.
-  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root, { paths, rootDir: resolve(root, '..'), noEmit: checking })
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root, { paths, typeRoots: [resolve(harness, 'node_modules/@types')], rootDir: resolve(root, '..'), noEmit: checking })
   const program = ts.createProgram([...parsed.fileNames, ...(face === 'host' ? Object.values(optionalEntries) : [])], parsed.options)
   const diagnostics = [...parsed.errors, ...ts.getPreEmitDiagnostics(program)]
   if (diagnostics.length) {

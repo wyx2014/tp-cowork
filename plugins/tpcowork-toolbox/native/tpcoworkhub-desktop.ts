@@ -3,11 +3,15 @@
  * Built to a standalone ESM payload and installed into the desktop shell's lib/tpcoworkhub/desktop.js;
  * the shell only ever imports this file dynamically through a thin, generic loader (see
  * deepseek-harness/apps/desktop/src/tpcoworkhub-plugin.ts) and never contains TP Cowork Hub logic itself. */
+import { spawn, type SpawnOptions } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { accessSync, constants, existsSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
+import { delimiter, dirname, join } from 'node:path'
 import * as electron from 'electron'
 import type { BrowserWindow } from 'electron'
 import { allowedHubUrl, allowedSsoPortalUrl, HANDOFF_CODE_PATTERN } from '../src/host/tpcoworkhub/hub-url.ts'
+import { resolvePendingUpdatesDir, verifyPreparedInstaller } from '../src/host/tpcoworkhub/update-paths.ts'
 import { JsonlLogSink } from '../../tpcowork-diagnostics/src/log-files.ts'
 import { serializeDiagnosticError } from '../../tpcowork-diagnostics/src/runtime-info.ts'
 import { LOG_LIMITS } from '../../tpcowork-diagnostics/src/paths.ts'
@@ -19,6 +23,14 @@ export interface TpcoworkHubAccountState {
   readonly phase: 'idle' | 'waiting' | 'committing'
   readonly user?: { readonly id: string; readonly username: string; readonly name?: string }
   readonly error?: 'failed' | 'timeout'
+}
+
+/** Result returned to the renderer after requesting native installation of a verified update package. */
+export interface TpcoworkHubInstallUpdateResult {
+  readonly ok: boolean
+  readonly mode?: 'launched' | 'revealed'
+  readonly error?: string
+  readonly installerPath?: string
 }
 
 export interface DesktopAuthLogEntry {
@@ -64,6 +76,162 @@ export interface DesktopTpcoworkHubOptions {
   readonly platform?: NodeJS.Platform
   readonly focusApp?: () => void
   readonly powerMonitor?: DesktopPowerMonitor | null
+  readonly quitAndLaunchUpdater?: (launch: () => void) => Promise<void>
+  readonly revealInstaller?: (filePath: string) => void
+  readonly pendingUpdatesDir?: string
+  readonly spawnUpdater?: (command: string, args: readonly string[], options: SpawnOptions) => { unref?(): void; on?(event: string, listener: (...args: unknown[]) => void): unknown }
+  readonly findCommand?: (command: string) => string | undefined
+  readonly windowsPowerShellPath?: string | null
+  readonly execPath?: string
+}
+
+const UPDATE_VERSION_PATTERN = /^[0-9A-Za-z._+-]{1,64}$/u
+const WINDOWS_UPDATE_POWERSHELL_COMMAND = 'Start-Sleep -Milliseconds 1200; Start-Process -FilePath $env:TPCOWORK_UPDATE_EXE -ArgumentList @("/S", "--updated", "--force-run")'
+const LINUX_UPDATER_SCRIPT = [
+  'sleep 1',
+  'deb="$1"',
+  'pkexec_bin="$2"',
+  'tool_kind="$3"',
+  'tool_bin="$4"',
+  'app_bin="$5"',
+  'if [ "$tool_kind" = "dpkg" ]; then',
+  '  "$pkexec_bin" "$tool_bin" -i "$deb"',
+  'else',
+  '  "$pkexec_bin" "$tool_bin" install -y "$deb"',
+  'fi',
+  'status=$?',
+  'if [ "$status" -eq 0 ] && [ -n "$app_bin" ] && [ -x "$app_bin" ]; then',
+  '  nohup "$app_bin" --updated >/dev/null 2>&1 &',
+  'fi',
+].join('\n')
+
+const TRUSTED_LINUX_BIN_DIRS = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'] as const
+const KNOWN_LINUX_EXECUTABLES = [
+  '/opt/TP Cowork Linux/tpcowork-linux',
+  '/opt/TP Cowork/tpcowork',
+  '/usr/bin/tpcowork-linux',
+  '/usr/bin/tpcowork',
+] as const
+
+export interface UpdaterSpawnSpec {
+  readonly command: string
+  readonly args: readonly string[]
+  readonly options: SpawnOptions
+}
+
+function isExecutableFile(filePath: string): boolean {
+  try {
+    accessSync(filePath, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function defaultFindCommand(command: string): string | undefined {
+  for (const dir of TRUSTED_LINUX_BIN_DIRS) {
+    const candidate = join(dir, command)
+    if (isExecutableFile(candidate)) return candidate
+  }
+  const pathEnv = process.env.PATH ?? ''
+  for (const segment of pathEnv.split(delimiter)) {
+    const dir = segment.trim()
+    if (!dir || !dir.startsWith('/')) continue
+    const candidate = join(dir, command)
+    if (isExecutableFile(candidate)) return candidate
+  }
+  return undefined
+}
+
+function defaultWindowsPowerShellPath(): string | undefined {
+  if (process.platform !== 'win32') return undefined
+  const systemRoot = process.env.SystemRoot?.trim() || 'C:\\Windows'
+  const candidate = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  return existsSync(candidate) ? candidate : undefined
+}
+
+function defaultRevealInstaller(filePath: string): void {
+  if (typeof electron.shell?.showItemInFolder === 'function') {
+    electron.shell.showItemInFolder(filePath)
+  }
+}
+
+/** Resolve the installed TP Cowork Linux binary to relaunch after elevated `.deb` upgrade. */
+export function resolveLinuxRelaunchExecutable(execPath: string, exists: (path: string) => boolean = isExecutableFile): string {
+  if ((execPath.startsWith('/opt/') || execPath.startsWith('/usr/'))
+    && !execPath.endsWith('/node')
+    && !execPath.endsWith('/electron')
+    && exists(execPath)) {
+    return execPath
+  }
+  for (const candidate of KNOWN_LINUX_EXECUTABLES) {
+    if (exists(candidate)) return candidate
+  }
+  return ''
+}
+
+/** Build a shell-injection-free Windows NSIS silent upgrade spawn spec (waits ~1.2s for parent locks to release). */
+export function buildWindowsUpdaterSpawnSpec(installerPath: string, powerShellPath?: string | null): UpdaterSpawnSpec {
+  if (powerShellPath) {
+    return {
+      command: powerShellPath,
+      args: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle', 'Hidden',
+        '-Command',
+        WINDOWS_UPDATE_POWERSHELL_COMMAND,
+      ],
+      options: {
+        cwd: dirname(installerPath),
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        shell: false,
+        env: { ...process.env, TPCOWORK_UPDATE_EXE: installerPath },
+      },
+    }
+  }
+  return {
+    command: installerPath,
+    args: ['/S', '--updated', '--force-run'],
+    options: {
+      cwd: dirname(installerPath),
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      shell: false,
+    },
+  }
+}
+
+/** Build a shell-injection-free Linux elevated `.deb` upgrade spawn spec (elevates only install, relaunches as desktop user). */
+export function buildLinuxUpdaterSpawnSpec(params: {
+  readonly installerPath: string
+  readonly pkexecPath: string
+  readonly toolKind: 'dpkg' | 'apt-get'
+  readonly toolPath: string
+  readonly relaunchPath: string
+}): UpdaterSpawnSpec {
+  return {
+    command: '/bin/sh',
+    args: [
+      '-c',
+      LINUX_UPDATER_SCRIPT,
+      'tpcowork-updater',
+      params.installerPath,
+      params.pkexecPath,
+      params.toolKind,
+      params.toolPath,
+      params.relaunchPath,
+    ],
+    options: {
+      cwd: dirname(params.installerPath),
+      detached: true,
+      stdio: 'ignore',
+      shell: false,
+    },
+  }
 }
 
 function defaultFocusApp(): void {
@@ -176,23 +344,43 @@ export class DesktopTpcoworkHub {
   private attempt: AuthenticationAttempt | undefined
   private activeProtocolCode: string | undefined
   private signingOut: Promise<TpcoworkHubAccountState> | undefined
+  private installingUpdate: Promise<TpcoworkHubInstallUpdateResult> | undefined
   private generation = 0
   private disposed = false
   private readonly closeOwnedLogger: (() => void) | undefined
   private readonly authLog: DesktopAuthLogger
   private readonly platform: NodeJS.Platform
   private readonly focusApp: () => void
+  private readonly quitAndLaunchUpdater: ((launch: () => void) => Promise<void>) | undefined
+  private readonly revealInstaller: (filePath: string) => void
+  private readonly pendingUpdatesDir: string | undefined
+  private readonly spawnUpdater: NonNullable<DesktopTpcoworkHubOptions['spawnUpdater']>
+  private readonly findCommand: (command: string) => string | undefined
+  private readonly windowsPowerShellPath: string | null | undefined
+  private readonly execPath: string
   private detachPowerMonitor: (() => void) | undefined
 
   /** @param owner - primary application window. @param invoke - private Host caller.
    * @param changed - safe state publisher. @param openBrowser - system website opener.
-   * @param log - optional structured auth logger. @param runtime - optional platform/app-focus/powerMonitor hooks.
+   * @param log - optional structured auth logger. @param runtime - optional platform/app-focus/powerMonitor/updater hooks.
    */
   constructor(private readonly owner: () => DesktopOwnerWindow | undefined, private readonly invoke: Invoke,
     private readonly changed: (state: TpcoworkHubAccountState) => void,
     private readonly openBrowser: (url: string) => Promise<void> = url => electron.shell.openExternal(url),
     log?: DesktopAuthLogger,
-    runtime?: Pick<DesktopTpcoworkHubOptions, 'platform' | 'focusApp' | 'powerMonitor'>) {
+    runtime?: Pick<
+      DesktopTpcoworkHubOptions,
+      | 'platform'
+      | 'focusApp'
+      | 'powerMonitor'
+      | 'quitAndLaunchUpdater'
+      | 'revealInstaller'
+      | 'pendingUpdatesDir'
+      | 'spawnUpdater'
+      | 'findCommand'
+      | 'windowsPowerShellPath'
+      | 'execPath'
+    >) {
     if (log) {
       this.authLog = log
     } else {
@@ -202,6 +390,13 @@ export class DesktopTpcoworkHub {
     }
     this.platform = runtime?.platform ?? process.platform
     this.focusApp = runtime?.focusApp ?? defaultFocusApp
+    this.quitAndLaunchUpdater = runtime?.quitAndLaunchUpdater
+    this.revealInstaller = runtime?.revealInstaller ?? defaultRevealInstaller
+    this.pendingUpdatesDir = runtime?.pendingUpdatesDir
+    this.spawnUpdater = runtime?.spawnUpdater ?? ((command, args, options) => spawn(command, [...args], options))
+    this.findCommand = runtime?.findCommand ?? defaultFindCommand
+    this.windowsPowerShellPath = runtime?.windowsPowerShellPath
+    this.execPath = runtime?.execPath ?? process.execPath
     let monitor: DesktopPowerMonitor | null | undefined
     if (runtime && 'powerMonitor' in runtime) {
       monitor = runtime.powerMonitor
@@ -670,6 +865,147 @@ export class DesktopTpcoworkHub {
     return this.signingOut
   }
 
+  /**
+   * Independently re-verify a Host-prepared installer inside `pending-updates` and launch the platform updater.
+   * Renderer passes only the target version string; installer path and SHA-256 come strictly from Host RPC.
+   */
+  installUpdate(version: string): Promise<TpcoworkHubInstallUpdateResult> {
+    if (this.disposed) return Promise.resolve({ ok: false, error: 'disposed' })
+    const normalizedVersion = typeof version === 'string' ? version.trim() : ''
+    if (!UPDATE_VERSION_PATTERN.test(normalizedVersion)) {
+      return Promise.resolve({ ok: false, error: 'invalid-version' })
+    }
+    if (this.installingUpdate !== undefined) return this.installingUpdate
+    const run = this.performInstallUpdate(normalizedVersion).finally(() => {
+      if (this.installingUpdate === run) this.installingUpdate = undefined
+    })
+    this.installingUpdate = run
+    return run
+  }
+
+  private async performInstallUpdate(version: string): Promise<TpcoworkHubInstallUpdateResult> {
+    let prepared: unknown
+    try {
+      prepared = await this.invoke('preparedUpdate', { request: { version } })
+    } catch (error) {
+      this.emitLog('warn', 'update.install.prepare_failed', 'Failed to query Host for prepared update package.', {
+        data: { version }, error,
+      })
+      return { ok: false, error: 'prepare-failed' }
+    }
+    if (!record(prepared)
+      || prepared.version !== version
+      || typeof prepared.installerPath !== 'string'
+      || typeof prepared.sha256 !== 'string'
+      || typeof prepared.fileName !== 'string') {
+      this.emitLog('warn', 'update.install.invalid_metadata', 'Host returned invalid prepared update metadata.', {
+        data: { version },
+      })
+      return { ok: false, error: 'invalid-metadata' }
+    }
+
+    const pendingDir = this.pendingUpdatesDir ?? resolvePendingUpdatesDir()
+    const verification = await verifyPreparedInstaller({
+      installerPath: prepared.installerPath,
+      expectedSha256: prepared.sha256,
+      pendingDir,
+      platform: this.platform,
+    })
+    if (!verification.ok) {
+      this.emitLog('error', 'update.install.verification_failed', `Main process rejected prepared installer (${verification.code}).`, {
+        data: { version, platform: this.platform, code: verification.code },
+      })
+      return { ok: false, error: verification.code }
+    }
+
+    const realPath = verification.realPath
+    const revealFallback = (reason: string): TpcoworkHubInstallUpdateResult => {
+      try {
+        this.revealInstaller(realPath)
+      } catch (error) {
+        this.emitLog('error', 'update.install.reveal_failed', 'Failed to reveal installer in file manager.', {
+          data: { version, platform: this.platform, reason }, error,
+        })
+        return { ok: false, error: 'reveal-failed' }
+      }
+      this.emitLog('info', 'update.install.revealed', `Revealed verified installer in file manager (${reason}).`, {
+        data: { version, platform: this.platform, reason },
+      })
+      return { ok: true, mode: 'revealed', installerPath: realPath }
+    }
+
+    if (this.platform === 'win32') {
+      if (typeof this.quitAndLaunchUpdater !== 'function') {
+        return revealFallback('missing-quit-hook')
+      }
+      const powerShellPath = this.windowsPowerShellPath !== undefined
+        ? this.windowsPowerShellPath
+        : defaultWindowsPowerShellPath()
+      const spec = buildWindowsUpdaterSpawnSpec(realPath, powerShellPath)
+      try {
+        await this.quitAndLaunchUpdater(() => {
+          const child = this.spawnUpdater(spec.command, spec.args, spec.options)
+          child.on?.('error', error => {
+            this.emitLog('error', 'update.install.spawn_error', 'Windows updater process emitted an error.', {
+              data: { version, platform: 'win32' }, error,
+            })
+          })
+          child.unref?.()
+        })
+        this.emitLog('info', 'update.install.launched', `Scheduled Windows silent update for v${version}.`, {
+          data: { version, platform: 'win32', viaPowerShell: Boolean(powerShellPath) },
+        })
+        return { ok: true, mode: 'launched', installerPath: realPath }
+      } catch (error) {
+        this.emitLog('error', 'update.install.launch_failed', 'Failed to quit and launch Windows installer.', {
+          data: { version, platform: 'win32' }, error,
+        })
+        return { ok: false, error: 'launch-failed' }
+      }
+    }
+
+    if (this.platform === 'linux') {
+      const pkexecPath = this.findCommand('pkexec')
+      const dpkgPath = this.findCommand('dpkg')
+      const aptPath = this.findCommand('apt-get')
+      const toolKind: 'dpkg' | 'apt-get' | null = dpkgPath ? 'dpkg' : aptPath ? 'apt-get' : null
+      const toolPath = dpkgPath ?? aptPath
+      if (!pkexecPath || !toolKind || !toolPath || typeof this.quitAndLaunchUpdater !== 'function') {
+        return revealFallback(!pkexecPath ? 'no-pkexec' : !toolPath ? 'no-pkg-tool' : 'missing-quit-hook')
+      }
+      const relaunchPath = resolveLinuxRelaunchExecutable(this.execPath)
+      const spec = buildLinuxUpdaterSpawnSpec({
+        installerPath: realPath,
+        pkexecPath,
+        toolKind,
+        toolPath,
+        relaunchPath,
+      })
+      try {
+        await this.quitAndLaunchUpdater(() => {
+          const child = this.spawnUpdater(spec.command, spec.args, spec.options)
+          child.on?.('error', error => {
+            this.emitLog('error', 'update.install.spawn_error', 'Linux updater helper process emitted an error.', {
+              data: { version, platform: 'linux', tool: toolKind }, error,
+            })
+          })
+          child.unref?.()
+        })
+        this.emitLog('info', 'update.install.launched', `Scheduled elevated Linux package upgrade for v${version}.`, {
+          data: { version, platform: 'linux', tool: toolKind, hasRelaunch: Boolean(relaunchPath) },
+        })
+        return { ok: true, mode: 'launched', installerPath: realPath }
+      } catch (error) {
+        this.emitLog('warn', 'update.install.launch_failed_fallback', 'Elevated Linux upgrade failed to launch; falling back to file manager.', {
+          data: { version, platform: 'linux', tool: toolKind }, error,
+        })
+        return revealFallback('launch-failed')
+      }
+    }
+
+    return revealFallback('platform-manual')
+  }
+
   /** Stop publishing, detach wake listeners, cancel pending authentication and await callback listener cleanup. */
   async dispose(): Promise<void> {
     this.disposed = true
@@ -693,6 +1029,13 @@ export function createDesktopTpcoworkHub(options: DesktopTpcoworkHubOptions): De
       ...(options.platform === undefined ? {} : { platform: options.platform }),
       ...(options.focusApp === undefined ? {} : { focusApp: options.focusApp }),
       ...(options.powerMonitor === undefined ? {} : { powerMonitor: options.powerMonitor }),
+      ...(options.quitAndLaunchUpdater === undefined ? {} : { quitAndLaunchUpdater: options.quitAndLaunchUpdater }),
+      ...(options.revealInstaller === undefined ? {} : { revealInstaller: options.revealInstaller }),
+      ...(options.pendingUpdatesDir === undefined ? {} : { pendingUpdatesDir: options.pendingUpdatesDir }),
+      ...(options.spawnUpdater === undefined ? {} : { spawnUpdater: options.spawnUpdater }),
+      ...(options.findCommand === undefined ? {} : { findCommand: options.findCommand }),
+      ...(options.windowsPowerShellPath === undefined ? {} : { windowsPowerShellPath: options.windowsPowerShellPath }),
+      ...(options.execPath === undefined ? {} : { execPath: options.execPath }),
     },
   )
 }

@@ -1,0 +1,1026 @@
+/** Host-side TP Cowork client update state machine, resumable downloader, and SHA-256 verifier. */
+import { lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { z } from 'zod'
+import type { ClientReleaseInfo, ClientUpdateState, PreparedClientUpdate } from '../../contracts/tpcoworkhub.ts'
+import { buildClientHeaders, type ClientMetadata } from './client-metadata.ts'
+import { TpcoworkHubError } from './errors.ts'
+import { hubApiUrl } from './hub-url.ts'
+import { remoteCount } from './protocol.ts'
+import { isNewerVersion } from './semver.ts'
+import {
+  buildInstallerFileName,
+  expectedExtensionForPlatform,
+  SHA256_HEX_PATTERN,
+  sha256Equal,
+  streamSha256File,
+  toNodePlatform,
+  verifyPreparedInstaller,
+} from './update-paths.ts'
+
+export const INITIAL_UPDATE_CHECK_DELAY_MS = 10_000
+export const PERIODIC_UPDATE_CHECK_INTERVAL_MS = 30 * 60_000
+export const WAKE_UPDATE_CHECK_MIN_INTERVAL_MS = 15 * 60_000
+export const PROGRESS_THROTTLE_MS = 200
+export const CHECK_TIMEOUT_MS = 15_000
+export const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000
+export const MAX_INSTALLER_BYTES = 2 * 1024 * 1024 * 1024
+
+export interface UpdateSession {
+  readonly endpoint: string
+  readonly token: string
+  readonly userId?: string
+}
+
+export interface UpdateLogger {
+  (level: 'debug' | 'info' | 'warn' | 'error', event: string, msg: string, data?: Record<string, unknown>, error?: unknown): void
+}
+
+export interface ClientUpdateManagerOptions {
+  readonly getSession: () => Promise<UpdateSession | undefined>
+  readonly onUnauthorized: (token: string, endpoint: string) => Promise<void>
+  readonly clientMetadata: ClientMetadata
+  readonly pendingDir: () => string
+  readonly fetchImpl?: typeof fetch
+  readonly now?: () => number
+  readonly log?: UpdateLogger
+  readonly initialDelayMs?: number
+  readonly periodicIntervalMs?: number
+  readonly wakeMinIntervalMs?: number
+  readonly progressThrottleMs?: number
+  readonly checkTimeoutMs?: number
+  readonly downloadIdleTimeoutMs?: number
+}
+
+const releaseIdSchema = z.union([
+  z.string().trim().min(1).max(200),
+  z.number().int().nonnegative().safe().transform(String),
+])
+
+const remoteReleaseSchema = z.object({
+  id: releaseIdSchema,
+  version: z.string().trim().min(1).max(64),
+  platform: z.enum(['windows', 'linux', 'macos']),
+  arch: z.string().trim().min(1).max(32),
+  fileName: z.string().trim().min(1).max(255),
+  fileSize: remoteCount.refine(size => size > 0 && size <= MAX_INSTALLER_BYTES, 'Invalid release fileSize'),
+  sha256: z.string().trim().transform(value => value.toLowerCase()).refine(value => SHA256_HEX_PATTERN.test(value), 'Invalid release sha256'),
+  releaseNotes: z.string().nullish().transform(value => value ?? ''),
+  publishedAt: z.union([z.number(), z.string()]).nullish().transform(value => value ?? null),
+  isGray: z.boolean().nullish().transform(value => Boolean(value)),
+})
+
+const checkResponseSchema = z.object({
+  hasUpdate: z.boolean(),
+  release: remoteReleaseSchema.nullable().optional(),
+})
+
+function computePercent(downloaded: number, total: number, maxBeforeDone = 99): number {
+  if (total <= 0) return 0
+  const raw = Math.floor((downloaded / total) * 100)
+  return Math.max(0, Math.min(maxBeforeDone, raw))
+}
+
+function parseContentRangeStart(header: string | null): number | null {
+  if (!header) return null
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/iu.exec(header.trim())
+  if (!match) return null
+  const start = Number(match[1])
+  const end = Number(match[2])
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return null
+  return start
+}
+
+function mapHttpErrorCode(status: number): string {
+  if (status === 404 || status === 405) return 'unsupported'
+  if (status === 408) return 'timeout'
+  if (status >= 500) return 'server-error'
+  return 'remote-rejected'
+}
+
+function cloneState(state: ClientUpdateState): ClientUpdateState {
+  return {
+    ...state,
+    release: state.release ? { ...state.release } : null,
+  }
+}
+
+/** Own background checks, resumable Range downloads, SHA-256 verification, and session cleanup. */
+export class ClientUpdateManager {
+  private state: ClientUpdateState
+  private readonly listeners = new Set<(state: ClientUpdateState) => void>()
+  private readonly fetchImpl: typeof fetch
+  private readonly now: () => number
+  private readonly initialDelayMs: number
+  private readonly periodicIntervalMs: number
+  private readonly wakeMinIntervalMs: number
+  private readonly progressThrottleMs: number
+  private readonly checkTimeoutMs: number
+  private readonly downloadIdleTimeoutMs: number
+
+  private activeSessionKey: string | undefined
+  private disposed = false
+  private initialTimer: ReturnType<typeof setTimeout> | undefined
+  private periodicTimer: ReturnType<typeof setInterval> | undefined
+
+  private checkInFlight: { promise: Promise<ClientUpdateState>; manual: boolean } | undefined
+  private checkAbort: AbortController | undefined
+
+  private downloadGeneration = 0
+  private downloadAbort: AbortController | undefined
+  private downloadTask: Promise<void> | undefined
+  private lastProgressPublishAt = 0
+
+  constructor(private readonly options: ClientUpdateManagerOptions) {
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch
+    this.now = options.now ?? (() => Date.now())
+    this.initialDelayMs = options.initialDelayMs ?? INITIAL_UPDATE_CHECK_DELAY_MS
+    this.periodicIntervalMs = options.periodicIntervalMs ?? PERIODIC_UPDATE_CHECK_INTERVAL_MS
+    this.wakeMinIntervalMs = options.wakeMinIntervalMs ?? WAKE_UPDATE_CHECK_MIN_INTERVAL_MS
+    this.progressThrottleMs = options.progressThrottleMs ?? PROGRESS_THROTTLE_MS
+    this.checkTimeoutMs = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS
+    this.downloadIdleTimeoutMs = options.downloadIdleTimeoutMs ?? DOWNLOAD_IDLE_TIMEOUT_MS
+    this.state = this.createIdleState()
+  }
+
+  private createIdleState(): ClientUpdateState {
+    return {
+      phase: 'idle',
+      currentVersion: this.options.clientMetadata.appVersion ?? '',
+      platform: this.options.clientMetadata.platform,
+      arch: this.options.clientMetadata.arch,
+      release: null,
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      error: null,
+      dismissedVersion: null,
+      checkedAt: null,
+      upToDateNotice: false,
+    }
+  }
+
+  getState(): ClientUpdateState {
+    return cloneState(this.state)
+  }
+
+  subscribe(listener: (state: ClientUpdateState) => void): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  /** Stream the current update state immediately and every subsequent update until aborted or disposed. */
+  async *watch(signal: AbortSignal): AsyncIterable<ClientUpdateState> {
+    if (this.disposed || signal.aborted) return
+    let pending: ClientUpdateState | undefined
+    let wake: (() => void) | undefined
+    const unsubscribe = this.subscribe(next => {
+      pending = next
+      wake?.()
+    })
+    const onAbort = () => { wake?.() }
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      yield this.getState()
+      while (!this.disposed && !signal.aborted) {
+        if (pending !== undefined) {
+          const next = pending
+          pending = undefined
+          yield next
+          continue
+        }
+        await new Promise<void>(resolve => { wake = resolve })
+        wake = undefined
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      unsubscribe()
+    }
+  }
+
+  private publish(patch: Partial<ClientUpdateState>, force = true): ClientUpdateState {
+    this.state = { ...this.state, ...patch }
+    const snapshot = cloneState(this.state)
+    if (force) {
+      this.lastProgressPublishAt = this.now()
+      for (const listener of this.listeners) {
+        try { listener(snapshot) } catch { /* Listener isolation. */ }
+      }
+    }
+    return snapshot
+  }
+
+  private publishProgress(downloadedBytes: number, totalBytes: number): void {
+    const percent = computePercent(downloadedBytes, totalBytes, 99)
+    const now = this.now()
+    const elapsed = now - this.lastProgressPublishAt
+    const shouldEmit = elapsed >= this.progressThrottleMs
+      || (percent !== this.state.percent && elapsed >= Math.min(50, this.progressThrottleMs))
+    this.state = {
+      ...this.state,
+      downloadedBytes,
+      totalBytes,
+      percent,
+    }
+    if (shouldEmit) {
+      this.lastProgressPublishAt = now
+      const snapshot = cloneState(this.state)
+      for (const listener of this.listeners) {
+        try { listener(snapshot) } catch { /* Listener isolation. */ }
+      }
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.initialTimer !== undefined) {
+      clearTimeout(this.initialTimer)
+      this.initialTimer = undefined
+    }
+    if (this.periodicTimer !== undefined) {
+      clearInterval(this.periodicTimer)
+      this.periodicTimer = undefined
+    }
+  }
+
+  private scheduleTimers(): void {
+    this.clearTimers()
+    if (!this.activeSessionKey || this.disposed) return
+    this.initialTimer = setTimeout(() => {
+      this.initialTimer = undefined
+      if (!this.activeSessionKey || this.disposed) return
+      void this.checkForUpdates({ manual: false }).catch(() => undefined)
+    }, this.initialDelayMs)
+    this.initialTimer.unref?.()
+
+    this.periodicTimer = setInterval(() => {
+      if (!this.activeSessionKey || this.disposed) return
+      void this.checkForUpdates({ manual: false }).catch(() => undefined)
+    }, this.periodicIntervalMs)
+    this.periodicTimer.unref?.()
+  }
+
+  /** Synchronize the active account session; logout, 401, or account switch aborts downloads and resets state. */
+  syncSession(sessionKey: string | undefined): void {
+    if (this.disposed) return
+    if (!sessionKey) {
+      if (this.activeSessionKey === undefined && this.state.phase === 'idle' && !this.state.release) return
+      this.activeSessionKey = undefined
+      this.clearTimers()
+      this.abortActiveOperations()
+      this.publish(this.createIdleState(), true)
+      return
+    }
+    if (this.activeSessionKey === sessionKey) return
+    const hadPrevious = this.activeSessionKey !== undefined
+    this.activeSessionKey = sessionKey
+    this.clearTimers()
+    this.abortActiveOperations()
+    if (hadPrevious || this.state.phase !== 'idle' || this.state.release !== null) {
+      this.publish(this.createIdleState(), true)
+    }
+    this.scheduleTimers()
+  }
+
+  /** Convenience wrapper for boolean signed-in transitions. */
+  syncSignedIn(signedIn: boolean): void {
+    this.syncSession(signedIn ? (this.activeSessionKey ?? 'signed-in') : undefined)
+  }
+
+  /** Trigger a quiet background check on system wake/unlock if the wake cooldown has elapsed. */
+  onWakeOrAccountVerified(sessionKey?: string): void {
+    if (this.disposed) return
+    const key = sessionKey ?? this.activeSessionKey ?? 'signed-in'
+    if (this.activeSessionKey !== key) {
+      this.syncSession(key)
+      return
+    }
+    if (this.state.checkedAt !== null && this.now() - this.state.checkedAt >= this.wakeMinIntervalMs) {
+      void this.checkForUpdates({ manual: false, minIntervalMs: this.wakeMinIntervalMs }).catch(() => undefined)
+    }
+  }
+
+  private abortActiveOperations(): void {
+    this.downloadGeneration++
+    this.checkAbort?.abort()
+    this.checkAbort = undefined
+    this.downloadAbort?.abort()
+    this.downloadAbort = undefined
+  }
+
+  /** Check SkillHub for a newer client release; silent checks never surface transient error cards. */
+  async checkForUpdates(
+    request: { readonly manual?: boolean | undefined; readonly minIntervalMs?: number | undefined } = {},
+    signal?: AbortSignal,
+  ): Promise<ClientUpdateState> {
+    if (this.disposed) return this.getState()
+    const manual = Boolean(request.manual)
+
+    if (!manual && request.minIntervalMs !== undefined && this.state.checkedAt !== null) {
+      if (this.now() - this.state.checkedAt < request.minIntervalMs) {
+        return this.getState()
+      }
+    }
+
+    if (this.state.phase === 'downloading' || this.state.phase === 'verifying' || this.state.phase === 'installing') {
+      return this.getState()
+    }
+    if (!manual && this.state.phase === 'ready') {
+      return this.getState()
+    }
+
+    if (this.checkInFlight) {
+      if (manual) this.checkInFlight.manual = true
+      return await this.checkInFlight.promise
+    }
+
+    const holder = { manual, promise: Promise.resolve(this.getState()) }
+    const run = (async (): Promise<ClientUpdateState> => {
+      const previous = this.getState()
+      const session = await this.options.getSession()
+      if (!session?.token || !session.endpoint) {
+        if (!holder.manual) return this.getState()
+        return this.publish({
+          phase: 'error',
+          error: 'login-required',
+          checkedAt: this.now(),
+          upToDateNotice: false,
+        })
+      }
+
+      const currentVersion = this.options.clientMetadata.appVersion?.trim() ?? ''
+      const platform = this.options.clientMetadata.platform
+      const arch = this.options.clientMetadata.arch
+      if (platform === 'unknown' || !currentVersion) {
+        if (!holder.manual) return this.getState()
+        return this.publish({
+          phase: 'idle',
+          release: null,
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          error: null,
+          checkedAt: this.now(),
+          upToDateNotice: true,
+        })
+      }
+
+      if (holder.manual) {
+        this.publish({ phase: 'checking', error: null, upToDateNotice: false })
+      }
+
+      const controller = new AbortController()
+      this.checkAbort = controller
+      const timeout = AbortSignal.timeout(this.checkTimeoutMs)
+      const active = AbortSignal.any([controller.signal, timeout, ...(signal ? [signal] : [])])
+
+      try {
+        const query = new URLSearchParams({ platform, arch, currentVersion })
+        const url = hubApiUrl(`${session.endpoint}/tpcoworkapi/client-releases/check?${query.toString()}`)
+        const response = await this.fetchImpl(url, {
+          method: 'GET',
+          redirect: 'error',
+          signal: active,
+          headers: {
+            Accept: 'application/json',
+            ...buildClientHeaders(this.options.clientMetadata),
+            Authorization: `Bearer ${session.token}`,
+          },
+        })
+        if (response.status === 401) {
+          await response.body?.cancel()
+          await this.options.onUnauthorized(session.token, session.endpoint)
+          this.syncSignedIn(false)
+          return this.getState()
+        }
+        if (!response.ok) {
+          await response.body?.cancel()
+          const errorCode = mapHttpErrorCode(response.status)
+          const silent404 = response.status === 404 || response.status === 405
+          this.options.log?.(
+            !holder.manual && silent404 ? 'debug' : 'warn',
+            'update.check.http_failed',
+            `Client release check failed with HTTP ${String(response.status)}`,
+            { httpStatus: response.status, manual: holder.manual, errorCode },
+          )
+          if (!holder.manual) {
+            return this.getState()
+          }
+          if (previous.phase === 'ready' && previous.release) {
+            return this.publish(previous)
+          }
+          return this.publish({
+            phase: 'error',
+            error: errorCode,
+            checkedAt: this.now(),
+            upToDateNotice: false,
+          })
+        }
+
+        const raw: unknown = await response.json()
+        if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'code' in raw) {
+          const envelope = raw as { code?: unknown; data?: unknown }
+          if (envelope.code === 401) {
+            await this.options.onUnauthorized(session.token, session.endpoint)
+            this.syncSignedIn(false)
+            return this.getState()
+          }
+          if (envelope.code !== undefined && envelope.code !== 200) {
+            throw new TpcoworkHubError('remote-rejected')
+          }
+        }
+        const unwrapped = raw && typeof raw === 'object' && !Array.isArray(raw) && 'data' in raw && (raw as { data?: unknown }).data !== undefined
+          ? (raw as { data: unknown }).data
+          : raw
+        const parsed = checkResponseSchema.safeParse(unwrapped)
+        if (!parsed.success) {
+          this.options.log?.('warn', 'update.check.invalid_payload', 'Client release check returned invalid payload', {
+            manual: holder.manual,
+            issue: parsed.error.issues[0]?.path.join('.') ?? 'root',
+          })
+          if (!holder.manual) return this.getState()
+          return this.publish({
+            phase: 'error',
+            error: 'protocol',
+            checkedAt: this.now(),
+            upToDateNotice: false,
+          })
+        }
+
+        const checkedAt = this.now()
+        const candidate = parsed.data.hasUpdate ? parsed.data.release ?? null : null
+        if (!candidate || candidate.platform !== platform || !isNewerVersion(candidate.version, currentVersion)) {
+          return this.publish({
+            phase: 'idle',
+            currentVersion,
+            platform,
+            arch,
+            release: null,
+            percent: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            error: null,
+            checkedAt,
+            upToDateNotice: holder.manual,
+          })
+        }
+
+        const release: ClientReleaseInfo = {
+          id: candidate.id,
+          version: candidate.version,
+          platform: candidate.platform,
+          arch: candidate.arch,
+          fileName: candidate.fileName,
+          fileSize: candidate.fileSize,
+          sha256: candidate.sha256,
+          releaseNotes: candidate.releaseNotes,
+          publishedAt: candidate.publishedAt,
+          isGray: candidate.isGray,
+        }
+
+        const dismissedVersion = holder.manual && this.state.dismissedVersion === release.version
+          ? null
+          : this.state.dismissedVersion
+
+        // Reuse an already-downloaded installer if it exists in pending-updates and passes SHA-256.
+        const nodePlatform = toNodePlatform(release.platform)
+        if (nodePlatform !== null) {
+          const finalPath = join(this.options.pendingDir(), buildInstallerFileName(release.id, release.fileName))
+          const existing = await verifyPreparedInstaller({
+            installerPath: finalPath,
+            expectedSha256: release.sha256,
+            pendingDir: this.options.pendingDir(),
+            platform: nodePlatform,
+            signal: active,
+          })
+          if (existing.ok) {
+            return this.publish({
+              phase: 'ready',
+              currentVersion,
+              platform,
+              arch,
+              release,
+              percent: 100,
+              downloadedBytes: existing.size,
+              totalBytes: release.fileSize,
+              error: null,
+              dismissedVersion,
+              checkedAt,
+              upToDateNotice: false,
+            })
+          }
+        }
+
+        return this.publish({
+          phase: 'available',
+          currentVersion,
+          platform,
+          arch,
+          release,
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: release.fileSize,
+          error: null,
+          dismissedVersion,
+          checkedAt,
+          upToDateNotice: false,
+        })
+      } catch (error) {
+        if (this.disposed || controller.signal.aborted) {
+          return this.getState()
+        }
+        const errorCode = timeout.aborted
+          ? 'timeout'
+          : error instanceof TpcoworkHubError
+            ? error.code.replace(/^tpcoworkhub\//u, '')
+            : 'network'
+        this.options.log?.(
+          holder.manual ? 'warn' : 'debug',
+          'update.check.failed',
+          `Client release check failed (${errorCode})`,
+          { manual: holder.manual, errorCode },
+          error,
+        )
+        if (!holder.manual) {
+          return this.getState()
+        }
+        if (previous.phase === 'ready' && previous.release) {
+          return this.publish(previous)
+        }
+        return this.publish({
+          phase: 'error',
+          error: errorCode,
+          checkedAt: this.now(),
+          upToDateNotice: false,
+        })
+      } finally {
+        if (this.checkAbort === controller) this.checkAbort = undefined
+        if (this.checkInFlight === holder) this.checkInFlight = undefined
+      }
+    })()
+
+    holder.promise = run
+    this.checkInFlight = holder
+    return await run
+  }
+
+  /** Begin or resume downloading the available release in the background; returns immediately. */
+  async startUpdateDownload(): Promise<ClientUpdateState> {
+    if (this.disposed) return this.getState()
+    if (this.state.phase === 'downloading' || this.state.phase === 'verifying' || this.state.phase === 'installing') {
+      return this.getState()
+    }
+    const release = this.state.release
+    if (!release) {
+      throw new TpcoworkHubError('invalid-request', { field: 'release' })
+    }
+    const session = await this.options.getSession()
+    if (!session?.token || !session.endpoint) {
+      throw new TpcoworkHubError('login-required')
+    }
+    const nodePlatform = toNodePlatform(release.platform)
+    const expectedExt = nodePlatform ? expectedExtensionForPlatform(nodePlatform) : null
+    if (!nodePlatform || !expectedExt) {
+      throw new TpcoworkHubError('invalid-request', { field: 'platform' })
+    }
+
+    const dir = this.options.pendingDir()
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    const dirStat = await lstat(dir)
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new TpcoworkHubError('operation-failed')
+    }
+
+    const finalName = buildInstallerFileName(release.id, release.fileName)
+    if (!finalName.toLowerCase().endsWith(expectedExt)) {
+      return this.publish({
+        phase: 'error',
+        error: 'invalid-extension',
+        upToDateNotice: false,
+      })
+    }
+    const finalPath = join(dir, finalName)
+    const partPath = `${finalPath}.part`
+
+    // Fast path: already verified installer present on disk.
+    const verified = await verifyPreparedInstaller({
+      installerPath: finalPath,
+      expectedSha256: release.sha256,
+      pendingDir: dir,
+      platform: nodePlatform,
+    })
+    if (verified.ok) {
+      return this.publish({
+        phase: 'ready',
+        percent: 100,
+        downloadedBytes: verified.size,
+        totalBytes: release.fileSize,
+        error: null,
+        dismissedVersion: this.state.dismissedVersion === release.version ? null : this.state.dismissedVersion,
+        upToDateNotice: false,
+      })
+    }
+
+    // Determine resumable offset from any existing `.part` file.
+    let initialOffset = 0
+    try {
+      const partStat = await lstat(partPath)
+      if (partStat.isSymbolicLink() || !partStat.isFile()) {
+        await rm(partPath, { force: true })
+      } else if (partStat.size > release.fileSize) {
+        await rm(partPath, { force: true })
+      } else if (partStat.size === release.fileSize) {
+        // Completed `.part` left behind right before atomic rename: verify directly.
+        const digest = await streamSha256File(partPath)
+        if (sha256Equal(digest.sha256, release.sha256)) {
+          await rename(partPath, finalPath)
+          await this.cleanupOldInstallers(dir, finalName)
+          return this.publish({
+            phase: 'ready',
+            percent: 100,
+            downloadedBytes: digest.size,
+            totalBytes: release.fileSize,
+            error: null,
+            dismissedVersion: this.state.dismissedVersion === release.version ? null : this.state.dismissedVersion,
+            upToDateNotice: false,
+          })
+        }
+        await rm(partPath, { force: true })
+      } else if (partStat.size > 0) {
+        initialOffset = partStat.size
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+        await rm(partPath, { force: true }).catch(() => undefined)
+      }
+    }
+
+    const gen = ++this.downloadGeneration
+    const controller = new AbortController()
+    this.downloadAbort = controller
+
+    const startedState = this.publish({
+      phase: 'downloading',
+      percent: computePercent(initialOffset, release.fileSize, 99),
+      downloadedBytes: initialOffset,
+      totalBytes: release.fileSize,
+      error: null,
+      dismissedVersion: this.state.dismissedVersion === release.version ? null : this.state.dismissedVersion,
+      upToDateNotice: false,
+    })
+
+    const task = this.runDownload({
+      release,
+      session,
+      dir,
+      finalName,
+      finalPath,
+      partPath,
+      initialOffset,
+      generation: gen,
+      signal: controller.signal,
+    }).finally(() => {
+      if (this.downloadAbort === controller) this.downloadAbort = undefined
+      if (this.downloadTask === task) this.downloadTask = undefined
+    })
+    this.downloadTask = task
+    return startedState
+  }
+
+  private async runDownload(params: {
+    readonly release: ClientReleaseInfo
+    readonly session: UpdateSession
+    readonly dir: string
+    readonly finalName: string
+    readonly finalPath: string
+    readonly partPath: string
+    readonly initialOffset: number
+    readonly generation: number
+    readonly signal: AbortSignal
+  }): Promise<void> {
+    const { release, session, dir, finalName, finalPath, partPath, generation, signal } = params
+    let offset = params.initialOffset
+    const downloadUrl = hubApiUrl(`${session.endpoint}/tpcoworkapi/client-releases/${encodeURIComponent(release.id)}/download`)
+
+    const isStale = () => this.disposed || generation !== this.downloadGeneration || signal.aborted
+
+    try {
+      let downloaded = offset
+      let finishedTransfer = false
+
+      for (let attempt = 0; attempt < 2 && !finishedTransfer; attempt++) {
+        if (isStale()) return
+
+        const requestController = new AbortController()
+        let timedOut = false
+        let idleTimer: ReturnType<typeof setTimeout> | undefined
+        const resetIdleTimer = () => {
+          if (idleTimer !== undefined) clearTimeout(idleTimer)
+          idleTimer = setTimeout(() => {
+            timedOut = true
+            requestController.abort(new Error('timeout'))
+          }, this.downloadIdleTimeoutMs)
+          idleTimer.unref?.()
+        }
+        const clearIdleTimer = () => {
+          if (idleTimer !== undefined) {
+            clearTimeout(idleTimer)
+            idleTimer = undefined
+          }
+        }
+        const onOuterAbort = () => { requestController.abort(signal.reason) }
+        signal.addEventListener('abort', onOuterAbort, { once: true })
+
+        let fileHandle: Awaited<ReturnType<typeof open>> | undefined
+        let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+        try {
+          resetIdleTimer()
+          const headers: Record<string, string> = {
+            ...buildClientHeaders(this.options.clientMetadata),
+            Authorization: `Bearer ${session.token}`,
+            ...(offset > 0 ? { Range: `bytes=${String(offset)}-` } : {}),
+          }
+          const response = await this.fetchImpl(downloadUrl, {
+            method: 'GET',
+            redirect: 'error',
+            signal: requestController.signal,
+            headers,
+          })
+          resetIdleTimer()
+
+          if (response.status === 401) {
+            await response.body?.cancel()
+            await this.options.onUnauthorized(session.token, session.endpoint)
+            this.syncSignedIn(false)
+            return
+          }
+
+          if (response.status === 416) {
+            await response.body?.cancel()
+            await rm(partPath, { force: true }).catch(() => undefined)
+            offset = 0
+            downloaded = 0
+            this.publish({ percent: 0, downloadedBytes: 0 })
+            if (attempt === 0) continue
+            throw new Error('range-not-satisfiable')
+          }
+
+          let openFlags: 'w' | 'a' = 'w'
+          if (response.status === 206) {
+            const rangeStart = parseContentRangeStart(response.headers.get('content-range'))
+            if (offset <= 0 || rangeStart !== offset) {
+              await response.body?.cancel()
+              await rm(partPath, { force: true }).catch(() => undefined)
+              offset = 0
+              downloaded = 0
+              this.publish({ percent: 0, downloadedBytes: 0 })
+              if (attempt === 0) continue
+              throw new Error('protocol')
+            }
+            openFlags = 'a'
+            downloaded = offset
+          } else if (response.status === 200) {
+            const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
+            if (contentType.includes('application/json')) {
+              const text = await response.text()
+              try {
+                const parsed = JSON.parse(text) as { code?: unknown }
+                if (parsed && typeof parsed === 'object' && parsed.code === 401) {
+                  await this.options.onUnauthorized(session.token, session.endpoint)
+                  this.syncSignedIn(false)
+                  return
+                }
+              } catch { /* Non-JSON or unrelated payload. */ }
+              throw new Error('protocol')
+            }
+            offset = 0
+            downloaded = 0
+            openFlags = 'w'
+            this.publishProgress(0, release.fileSize)
+          } else {
+            await response.body?.cancel()
+            throw new Error(mapHttpErrorCode(response.status))
+          }
+
+          reader = response.body?.getReader()
+          if (!reader) throw new Error('protocol')
+
+          fileHandle = await open(partPath, openFlags, 0o600)
+          for (;;) {
+            if (isStale()) return
+            const { done, value } = await reader.read()
+            if (done) break
+            if (!value || value.byteLength === 0) continue
+            resetIdleTimer()
+            downloaded += value.byteLength
+            if (downloaded > release.fileSize || downloaded > MAX_INSTALLER_BYTES) {
+              await reader.cancel().catch(() => undefined)
+              await fileHandle.close().catch(() => undefined)
+              fileHandle = undefined
+              await rm(partPath, { force: true }).catch(() => undefined)
+              throw new Error('checksum-mismatch')
+            }
+            await fileHandle.write(value, 0, value.byteLength)
+            this.publishProgress(downloaded, release.fileSize)
+          }
+
+          await fileHandle.sync().catch(() => undefined)
+          await fileHandle.close()
+          fileHandle = undefined
+          finishedTransfer = true
+        } catch (innerError) {
+          if (timedOut) throw new Error('timeout')
+          throw innerError
+        } finally {
+          clearIdleTimer()
+          signal.removeEventListener('abort', onOuterAbort)
+          if (reader) {
+            await reader.cancel().catch(() => undefined)
+            try { reader.releaseLock() } catch { /* ignore */ }
+          }
+          if (fileHandle) {
+            await fileHandle.close().catch(() => undefined)
+          }
+        }
+      }
+
+      if (isStale() || !finishedTransfer) return
+
+      this.publish({
+        phase: 'verifying',
+        percent: 100,
+        downloadedBytes: downloaded,
+        totalBytes: release.fileSize,
+        error: null,
+      })
+
+      const digest = await streamSha256File(partPath, signal)
+      if (isStale()) return
+
+      if (digest.size !== release.fileSize || !sha256Equal(digest.sha256, release.sha256)) {
+        await rm(partPath, { force: true }).catch(() => undefined)
+        this.options.log?.('error', 'update.verify.failed', 'Downloaded installer failed SHA-256 verification', {
+          releaseId: release.id,
+          version: release.version,
+          expectedSize: release.fileSize,
+          actualSize: digest.size,
+        })
+        this.publish({
+          phase: 'error',
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: release.fileSize,
+          error: 'checksum-mismatch',
+        })
+        return
+      }
+
+      await rename(partPath, finalPath)
+      await this.cleanupOldInstallers(dir, finalName)
+      if (isStale()) return
+
+      this.options.log?.('info', 'update.download.ready', `Verified client update ${release.version}`, {
+        releaseId: release.id,
+        version: release.version,
+        fileSize: digest.size,
+      })
+      this.publish({
+        phase: 'ready',
+        percent: 100,
+        downloadedBytes: digest.size,
+        totalBytes: release.fileSize,
+        error: null,
+      })
+    } catch (error) {
+      if (isStale()) return
+      const code = error instanceof Error && ['timeout', 'checksum-mismatch', 'server-error', 'unsupported', 'remote-rejected', 'protocol'].includes(error.message)
+        ? error.message
+        : 'network'
+      let retainedBytes = 0
+      try {
+        const partStat = await lstat(partPath)
+        if (!partStat.isSymbolicLink() && partStat.isFile()) retainedBytes = partStat.size
+      } catch { /* No retained partial file. */ }
+      this.options.log?.('warn', 'update.download.failed', `Client update download failed (${code})`, {
+        releaseId: release.id,
+        version: release.version,
+        errorCode: code,
+        retainedBytes,
+      }, error)
+      this.publish({
+        phase: 'error',
+        percent: computePercent(retainedBytes, release.fileSize, 99),
+        downloadedBytes: retainedBytes,
+        totalBytes: release.fileSize,
+        error: code,
+      })
+    }
+  }
+
+  private async cleanupOldInstallers(dir: string, keepFileName: string): Promise<void> {
+    try {
+      const entries = await readdir(dir, { withFileTypes: true })
+      for (const entry of entries) {
+        if (entry.name === keepFileName) continue
+        if (entry.isFile() || entry.isSymbolicLink()) {
+          await rm(join(dir, entry.name), { force: true }).catch(() => undefined)
+        }
+      }
+    } catch { /* Best-effort cleanup of older installers. */ }
+  }
+
+  /** Abort an active download, optionally discarding the `.part` file, and return to `available` (or `idle`). */
+  async cancelUpdateDownload(request: { readonly discard?: boolean | undefined } = {}): Promise<ClientUpdateState> {
+    this.downloadGeneration++
+    const abort = this.downloadAbort
+    const task = this.downloadTask
+    this.downloadAbort = undefined
+    abort?.abort()
+    if (task) {
+      await Promise.race([task.catch(() => undefined), new Promise<void>(resolve => { setTimeout(resolve, 1500).unref?.() })])
+    }
+    const release = this.state.release
+    if (request.discard && release) {
+      try {
+        const partPath = `${join(this.options.pendingDir(), buildInstallerFileName(release.id, release.fileName))}.part`
+        await rm(partPath, { force: true })
+      } catch { /* Ignore cleanup failure. */ }
+    }
+    if (!release) {
+      return this.publish({
+        phase: 'idle',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        error: null,
+      })
+    }
+    return this.publish({
+      phase: 'available',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: release.fileSize,
+      error: null,
+    })
+  }
+
+  /** Record the version the user deferred ("稍后再说") for this session. */
+  dismissUpdate(version: string): ClientUpdateState {
+    const trimmed = version.trim()
+    return this.publish({ dismissedVersion: trimmed || null })
+  }
+
+  /** Resolve and re-verify the prepared installer metadata for the main-process native bridge. */
+  async preparedUpdate(version: string): Promise<PreparedClientUpdate> {
+    const release = this.state.release
+    if (!release || release.version !== version || (this.state.phase !== 'ready' && this.state.phase !== 'installing')) {
+      throw new TpcoworkHubError('invalid-request', { field: 'version' })
+    }
+    const nodePlatform = toNodePlatform(release.platform)
+    if (!nodePlatform) {
+      throw new TpcoworkHubError('invalid-request', { field: 'platform' })
+    }
+    const dir = this.options.pendingDir()
+    const fileName = buildInstallerFileName(release.id, release.fileName)
+    const installerPath = join(dir, fileName)
+    const verified = await verifyPreparedInstaller({
+      installerPath,
+      expectedSha256: release.sha256,
+      pendingDir: dir,
+      platform: nodePlatform,
+    })
+    if (!verified.ok) {
+      this.publish({
+        phase: 'error',
+        percent: 0,
+        downloadedBytes: 0,
+        error: verified.code === 'checksum-mismatch' ? 'checksum-mismatch' : 'not-found',
+      })
+      throw new TpcoworkHubError('invalid-package')
+    }
+    return {
+      version: release.version,
+      fileName,
+      installerPath: verified.realPath,
+      sha256: release.sha256,
+      platform: release.platform,
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    this.activeSessionKey = undefined
+    this.clearTimers()
+    this.abortActiveOperations()
+    const finalSnapshot = this.getState()
+    for (const listener of [...this.listeners]) {
+      try { listener(finalSnapshot) } catch { /* Ignore teardown listener errors. */ }
+    }
+    this.listeners.clear()
+    if (this.downloadTask) {
+      await Promise.race([
+        this.downloadTask.catch(() => undefined),
+        new Promise<void>(resolve => { setTimeout(resolve, 1500).unref?.() }),
+      ])
+    }
+  }
+}

@@ -61,6 +61,53 @@ export const fileSchema = z.object({ path: z.string().min(1).max(1000), size: z.
 const installResult = z.object({ operationId: z.string(), state: z.enum(['installed', 'unchanged', 'failed', 'cancelled']), skillId: z.string().optional(), fingerprint: z.string().optional(), error: z.object({ code: z.string(), message: z.string() }).optional() }).strict()
 // The service's publication fingerprint is opaque; install fingerprints use T2's documented algorithm.
 export const publishResultSchema = z.object({ skillId: id, versionId: id, fingerprint: z.string().min(1).max(256), fileCount: z.number().int().positive() }).strict()
+export const updatePhaseSchema = z.enum(['idle', 'checking', 'available', 'downloading', 'verifying', 'ready', 'installing', 'error'])
+export const clientReleaseSchema = z.object({
+  id,
+  version: z.string().min(1).max(64),
+  platform: z.enum(['windows', 'linux', 'macos']),
+  arch: z.string().min(1).max(32),
+  fileName: z.string().min(1).max(255),
+  fileSize: z.number().int().positive(),
+  sha256: hash,
+  releaseNotes: z.string().max(65_536),
+  publishedAt: z.union([z.number(), z.string()]).nullable(),
+  isGray: z.boolean(),
+}).strict()
+export const clientUpdateStateSchema = z.object({
+  phase: updatePhaseSchema,
+  currentVersion: z.string().max(64),
+  platform: z.enum(['windows', 'linux', 'macos', 'unknown']),
+  arch: z.string().max(32),
+  release: clientReleaseSchema.nullable(),
+  percent: z.number().int().min(0).max(100),
+  downloadedBytes: z.number().int().nonnegative(),
+  totalBytes: z.number().int().nonnegative(),
+  error: z.string().max(200).nullable(),
+  dismissedVersion: z.string().max(64).nullable(),
+  checkedAt: z.number().int().nonnegative().nullable(),
+  upToDateNotice: z.boolean(),
+}).strict()
+export const checkForUpdatesSchema = z.object({
+  manual: z.boolean().optional(),
+  minIntervalMs: z.number().int().nonnegative().max(86_400_000).optional(),
+}).strict()
+export const cancelUpdateDownloadSchema = z.object({
+  discard: z.boolean().optional(),
+}).strict()
+export const dismissUpdateSchema = z.object({
+  version: z.string().min(1).max(64),
+}).strict()
+export const preparedUpdateRequestSchema = z.object({
+  version: z.string().min(1).max(64),
+}).strict()
+export const preparedUpdateResultSchema = z.object({
+  version: z.string().min(1).max(64),
+  fileName: z.string().min(1).max(255),
+  installerPath: z.string().min(1).max(2048),
+  sha256: hash,
+  platform: z.enum(['windows', 'linux', 'macos']),
+}).strict()
 const packageName = '@tpcowork/dsh-toolbox-tpcoworkhub'
 function descriptor(method: string, input: z.ZodType | undefined, output: z.ZodType, cancel = false): InvocationDescriptor {
   return { id: `${packageName}#toolboxTpcoworkHub/${method}`, service: 'toolboxTpcoworkHub', namespace: 'toolboxTpcoworkHub', method, invocation: { kind: 'direct' },
@@ -83,6 +130,23 @@ export const descriptors: InvocationDescriptor[] = [
   descriptor('list', listSchema, z.object({ items: z.array(hubSkillSchema), cursor: z.string().optional() }).strict(), true),
   descriptor('detail', detailSchema, z.object({ skill: hubSkillSchema, fingerprint: hash, files: z.array(fileSchema), content: z.string().optional() }).strict(), true),
   descriptor('install', hubInstallSchema, installResult, true), descriptor('publish', publishSchema, publishResultSchema, true),
+  descriptor('updateState', undefined, clientUpdateStateSchema),
+  descriptor('checkForUpdates', checkForUpdatesSchema, clientUpdateStateSchema, true),
+  descriptor('startUpdateDownload', undefined, clientUpdateStateSchema),
+  descriptor('cancelUpdateDownload', cancelUpdateDownloadSchema, clientUpdateStateSchema),
+  descriptor('dismissUpdate', dismissUpdateSchema, clientUpdateStateSchema),
+  descriptor('preparedUpdate', preparedUpdateRequestSchema, preparedUpdateResultSchema),
+  {
+    id: `${packageName}#toolboxTpcoworkHub/watchUpdateState`,
+    service: 'toolboxTpcoworkHub',
+    namespace: 'toolboxTpcoworkHub',
+    method: 'watchUpdateState',
+    invocation: { kind: 'direct' },
+    mode: 'stream',
+    parameters: [],
+    cancellation: { parameter: 'signal' },
+    result: { mode: 'strict', typeSymbol: `${packageName}#watchUpdateState-frame`, create: () => clientUpdateStateSchema },
+  },
 ]
 export const remoteContribution: TypertRemoteContribution = { package: packageName, descriptors }
 export const hostContribution: TypertContribution = { package: packageName, face: 'host', invocations: descriptors, schemas: [], model: { services: [], objects: [], events: [] } }

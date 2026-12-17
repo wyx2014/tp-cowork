@@ -30,7 +30,9 @@ import { resolveBrowserAuthTarget } from './hub-environment.ts'
 import { buildClientHeaders, buildHeartbeatPayload, buildOfflinePayload, deviceIdFilePath, loadOrCreateDeviceId, normalizeArch, normalizePlatform, resolveAppVersion, type ClientMetadata } from './client-metadata.ts'
 import { HEARTBEAT_PATH, HEARTBEAT_TIMEOUT_MS, OFFLINE_PATH, OFFLINE_TIMEOUT_MS, PresenceController } from './presence.ts'
 import { decode, detail, fileContentSchema, loginResultSchema, page, parseHandoffExchangeResponse, remoteCount, websiteUserSchema } from './protocol.ts'
-import { browserSessionSchema, detailSchema, feedbackIssueAttachments, feedbackIssuePage, feedbackIssueQuery, feedbackReceiptSchema, feedbackSchema, handoffCodeSchema, hostContribution, hubInstallSchema, listSchema, loginChannelSchema, loginSchema, modelKeyRevealSchema, publishResultSchema, publishSchema, userSchema } from './remote.ts'
+import { browserSessionSchema, cancelUpdateDownloadSchema, checkForUpdatesSchema, detailSchema, dismissUpdateSchema, feedbackIssueAttachments, feedbackIssuePage, feedbackIssueQuery, feedbackReceiptSchema, feedbackSchema, handoffCodeSchema, hostContribution, hubInstallSchema, listSchema, loginChannelSchema, loginSchema, modelKeyRevealSchema, preparedUpdateRequestSchema, publishResultSchema, publishSchema, userSchema } from './remote.ts'
+import { PENDING_UPDATES_DIRNAME } from './update-paths.ts'
+import { ClientUpdateManager } from './updater.ts'
 import { uploadFiles } from './upload.ts'
 import { apiBase, HUB_API, RelayAuthError, RelayForwardError, startRelay } from './relay.ts'
 import type {} from '@deepseek-ai/dsh-shell-env'
@@ -140,6 +142,7 @@ function classifyHubRoute(
   if (route === '/tpcoworkapi/client-config' || route.startsWith('/tpcoworkapi/model-fallback/')) {
     return { module: 'model-config', tag: 'model-config' }
   }
+  if (route.startsWith('/tpcoworkapi/client-releases/')) return { module: 'update', tag: 'update' }
   if (route.startsWith('/tpcoworkapi/client/')) return { module: 'skillhub', tag: 'presence' }
   if (route.includes('/mcp/')) return { module: 'mcp', tag: 'mcp' }
   return { module: 'skillhub', tag: 'skillhub' }
@@ -280,6 +283,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private triggerGatewayRefresh: (() => void) | undefined
   private readonly clientMetadata: ClientMetadata
   private readonly presence: PresenceController
+  private readonly updater: ClientUpdateManager
   private presenceSyncSeq = 0
   private readonly pendingConflicts = new Map<string, string>()
   private readonly skillAuthPolicy = new SkillAuthPolicyStore()
@@ -327,6 +331,36 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         else ctx.logger.debug(message)
       },
     })
+    this.updater = new ClientUpdateManager({
+      getSession: async () => {
+        try {
+          const allowed = this.allowedEndpoints()
+          const record = await this.stored()
+          if (!record?.token || record.expired || !allowed.has(record.endpoint)) return undefined
+          if (this.rejected.has(sha256(record.endpoint + '\0' + record.token))) return undefined
+          return {
+            endpoint: record.endpoint,
+            token: record.token,
+            ...(record.user?.id !== undefined ? { userId: record.user.id } : {}),
+          }
+        } catch {
+          return undefined
+        }
+      },
+      onUnauthorized: (token, endpoint) => this.expire(token, endpoint),
+      clientMetadata: this.clientMetadata,
+      pendingDir: () => join(this.resolveDshHome(), PENDING_UPDATES_DIRNAME),
+      log: (level, event, msg, data, error) => {
+        emitDiagnosticLog(this.ctx, {
+          level,
+          module: 'update',
+          event,
+          msg,
+          ...(data !== undefined ? { data } : {}),
+          ...(error !== undefined ? { error } : {}),
+        })
+      },
+    })
     ctx.on('credentials/record-updated', key => {
       if (key !== sessionKey) return
       this.stopVerifyRetry()
@@ -357,6 +391,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       return async () => {
         process.off('beforeExit', onBeforeExit)
         this.stopVerifyRetry()
+        await this.updater.dispose()
         await this.presence.dispose()
         this.clearSkillAuthState()
         this.lifetime.abort()
@@ -1309,6 +1344,11 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       const expired = matched && (record.expired || (record.token && this.rejected.has(sha256(record.endpoint + '\0' + record.token))))
       const configured = matched && !!record.token && !expired
       this.lastLoggedIn = configured
+      if (configured && record) {
+        this.updater.onWakeOrAccountVerified(`${record.endpoint}\0${record.user?.id ?? ''}`)
+      } else {
+        this.updater.syncSession(undefined)
+      }
       return { configured, writable, state: configured ? 'signed_in' : expired ? 'expired' : 'signed_out', ...(configured && record?.user ? { user: record.user } : {}) }
     } catch (error) {
       if (!(error instanceof TpcoworkHubError)) {
@@ -1839,6 +1879,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       if (seq !== this.presenceSyncSeq || this.lifetime.signal.aborted) return
       if (!record || !allowed.has(record.endpoint) || !record.token || record.expired) {
         this.presence.sync(undefined)
+        this.updater.syncSession(undefined)
         return
       }
       this.presence.sync({
@@ -1846,12 +1887,14 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         token: record.token,
         ...(record.user?.id !== undefined ? { userId: record.user.id } : {}),
       })
+      this.updater.syncSession(`${record.endpoint}\0${record.user?.id ?? ''}`)
     } catch {
       // Presence sync must never interrupt Hub startup or authentication flows.
     }
   }
   async logout(): Promise<void> {
     // Abort current downloads immediately; serialize deletion after any login already committing.
+    this.updater.syncSession(undefined)
     this.authLifetime.abort(); this.authLifetime = new AbortController()
     return this.run(undefined, active => {
       const work = this.authTail.then(async () => {
@@ -1899,6 +1942,34 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       this.authTail = work.catch(() => undefined)
       return work
     }, false)
+  }
+  async updateState(): ReturnType<TpcoworkHubApi['updateState']> {
+    return this.updater.getState()
+  }
+  checkForUpdates(request: Parameters<TpcoworkHubApi['checkForUpdates']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['checkForUpdates']> {
+    const input = parse(checkForUpdatesSchema, request ?? {})
+    return this.updater.checkForUpdates(input, signal)
+  }
+  startUpdateDownload(): ReturnType<TpcoworkHubApi['startUpdateDownload']> {
+    return this.updater.startUpdateDownload()
+  }
+  cancelUpdateDownload(request: Parameters<TpcoworkHubApi['cancelUpdateDownload']>[0]): ReturnType<TpcoworkHubApi['cancelUpdateDownload']> {
+    const input = parse(cancelUpdateDownloadSchema, request ?? {})
+    return this.updater.cancelUpdateDownload(input)
+  }
+  async dismissUpdate(request: Parameters<TpcoworkHubApi['dismissUpdate']>[0]): ReturnType<TpcoworkHubApi['dismissUpdate']> {
+    const input = parse(dismissUpdateSchema, request)
+    return this.updater.dismissUpdate(input.version)
+  }
+  async preparedUpdate(request: Parameters<TpcoworkHubApi['preparedUpdate']>[0]): ReturnType<TpcoworkHubApi['preparedUpdate']> {
+    if (this.ctx.invocation && this.ctx.invocation.peer.principal.kind !== 'owner') {
+      throw new TpcoworkHubError('invalid-request')
+    }
+    const input = parse(preparedUpdateRequestSchema, request)
+    return this.updater.preparedUpdate(input.version)
+  }
+  watchUpdateState(signal: AbortSignal) {
+    return this.updater.watch(AbortSignal.any([this.lifetime.signal, signal]))
   }
   list(request: Parameters<TpcoworkHubApi['list']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['list']> {
     return this.run(signal, async active => {
@@ -2404,6 +2475,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         }
       }
       if (transitioned) {
+        this.updater.syncSession(undefined)
         this.stopVerifyRetry()
         this.lastLoggedIn = false
         this.clearSkillAuthState()

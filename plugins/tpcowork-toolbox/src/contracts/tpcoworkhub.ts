@@ -23,6 +23,40 @@ export interface TpcoworkHubIssuePage {
   items: { id: string; content: string; status: 'new' | 'in_progress' | 'closed'; createdAt: number }[]
   total: number
 }
+export type ClientUpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error'
+export interface ClientReleaseInfo {
+  id: string
+  version: string
+  platform: 'windows' | 'linux' | 'macos'
+  arch: string
+  fileName: string
+  fileSize: number
+  sha256: string
+  releaseNotes: string
+  publishedAt: string | number | null
+  isGray: boolean
+}
+export interface ClientUpdateState {
+  phase: ClientUpdatePhase
+  currentVersion: string
+  platform: 'windows' | 'linux' | 'macos' | 'unknown'
+  arch: string
+  release: ClientReleaseInfo | null
+  percent: number
+  downloadedBytes: number
+  totalBytes: number
+  error: string | null
+  dismissedVersion: string | null
+  checkedAt: number | null
+  upToDateNotice: boolean
+}
+export interface PreparedClientUpdate {
+  version: string
+  fileName: string
+  installerPath: string
+  sha256: string
+  platform: 'windows' | 'linux' | 'macos'
+}
 export interface TpcoworkHubApi {
   account(): Promise<{ configured: boolean; writable: boolean; state?: 'unconfigured' | 'signed_out' | 'signed_in' | 'expired'; user?: TpcoworkHubUser }>
   /** Select whether desktop browser login uses the internal (内勤) or outsource (外包) Hub address. */
@@ -49,4 +83,16 @@ export interface TpcoworkHubApi {
   install(request: InstallRequest & { source: { kind: 'tpcoworkhub'; skillId: string; versionId?: string; fingerprint?: string } }, signal?: AbortSignal): Promise<InstallResult>
   /** T5 must require an explicit user action; source resources come from the DSH skill inventory. */
   publish(request: { requestId: string; sourceSkillId: string; slug: string; displayName: string; version: string }, signal?: AbortSignal): Promise<{ skillId: string; versionId: string; fingerprint: string; fileCount: number }>
+  /** Read the current client update snapshot without triggering a network request. */
+  updateState(): Promise<ClientUpdateState>
+  /** Check SkillHub for a newer desktop release (`manual: true` surfaces up-to-date/error notices). */
+  checkForUpdates(request: { manual?: boolean; minIntervalMs?: number }, signal?: AbortSignal): Promise<ClientUpdateState>
+  /** Begin or resume downloading the available release in the background with Range + SHA-256 verification. */
+  startUpdateDownload(): Promise<ClientUpdateState>
+  /** Abort an active download, optionally removing the `.part` file. */
+  cancelUpdateDownload(request: { discard?: boolean }): Promise<ClientUpdateState>
+  /** Defer update prompts for `version` during the current session. */
+  dismissUpdate(request: { version: string }): Promise<ClientUpdateState>
+  /** Owner-only metadata lookup consumed by the native main-process updater bridge before installation. */
+  preparedUpdate(request: { version: string }): Promise<PreparedClientUpdate>
 }

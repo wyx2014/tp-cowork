@@ -150,6 +150,24 @@ export function windowsProtocolRegistration(text) {
   return next
 }
 
+/** Ensure Windows NSIS silent `/S --updated` upgrades relaunch the updated app (without duplicating `--force-run`). */
+export function windowsSilentUpdateRelaunch(text) {
+  const relaunchBlock = [
+    '  ; Relaunch TP Cowork after a silent `/S --updated` upgrade without duplicating `--force-run`.',
+    '  ${if} ${Silent}',
+    '  ${andIf} ${isUpdated}',
+    '  ${andIfNot} ${isForceRun}',
+    '    HideWindow',
+    '    ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "--updated"',
+    '  ${endIf}',
+  ].join('\n')
+  if (text.includes('${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "--updated"')) return text
+  if (!/!macro\s+customInstall\b/u.test(text)) {
+    throw new Error('Missing Windows NSIS customInstall macro in installer.nsh')
+  }
+  return text.replace(/(!macro\s+customInstall\b[\s\S]*?)(\r?\n!macroend\b)/u, `$1\n${relaunchBlock}$2`)
+}
+
 /** Product builds run this before the framework compiler and runtime inventories. */
 export async function prepareDesktopBranding({ harness = harnessRoot, product = productRoot, configFile = 'desktop-product.json', imageProcessor } = {}) {
   const config = JSON.parse(await readFile(resolve(product, configFile), 'utf8'))
@@ -174,7 +192,7 @@ export async function prepareDesktopBranding({ harness = harnessRoot, product = 
   ]
   for (const file of textFiles) {
     await transform(join(harness, file), text => {
-      if (file === 'apps/desktop/scripts/installer.nsh') return windowsProtocolRegistration(text)
+      if (file === 'apps/desktop/scripts/installer.nsh') return windowsSilentUpdateRelaunch(windowsProtocolRegistration(text))
       if (file === 'apps/desktop/src/main.ts') {
         const anchor = 'app.setAppLogsPath()'
         const isolateHome = "if (process.env.DSH_HOME === undefined) process.env.DSH_HOME = join(app.getPath('userData'), 'harness')"
