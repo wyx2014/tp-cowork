@@ -372,13 +372,14 @@ describe('ClientUpdateManager', () => {
     expect(after401.release).toBeNull()
   })
 
-  it('schedules 10s initial check, 30m periodic checks, and enforces 15m wake cooldown', async () => {
+  it('schedules 2s initial check, 30m periodic checks, and enforces 15m wake cooldown', async () => {
     vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 17, 9, 0, 0))
     const dir = await makeTempDir()
     let checkCalls = 0
     const mockFetch = vi.fn(async () => {
       checkCalls++
-      return new Response(JSON.stringify({ hasUpdate: false, release: null }), {
+      return new Response(JSON.stringify({ hasUpdate: false, forceUpdate: false, versionsBehind: 0, release: null }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       })
@@ -396,12 +397,12 @@ describe('ClientUpdateManager', () => {
     manager.syncSession('https://hub.example.com\0u1')
     expect(checkCalls).toBe(0)
 
-    await vi.advanceTimersByTimeAsync(9_999)
+    await vi.advanceTimersByTimeAsync(1_999)
     expect(checkCalls).toBe(0)
     await vi.advanceTimersByTimeAsync(1)
     expect(checkCalls).toBe(1)
 
-    // Wake within 15m does NOT re-check.
+    // Wake within 15m on the same calendar day does NOT re-check.
     await vi.advanceTimersByTimeAsync(10 * 60_000)
     manager.onWakeOrAccountVerified('https://hub.example.com\0u1')
     await vi.advanceTimersByTimeAsync(0)
@@ -416,6 +417,305 @@ describe('ClientUpdateManager', () => {
     // Periodic 30m check fires on schedule.
     await vi.advanceTimersByTimeAsync(15 * 60_000)
     expect(checkCalls).toBeGreaterThanOrEqual(3)
+  })
+
+  it('activates forceUpdate on 2s cold startup check, auto-downloads, and refuses dismiss/cancel', async () => {
+    const dir = await makeTempDir()
+    const payload = Buffer.alloc(32 * 1024, 0x5a)
+    const release = {
+      id: 'rel-force-1',
+      version: '0.1.0-rc.88',
+      platform: 'windows' as const,
+      arch: 'x64',
+      fileName: 'tpcowork-0.1.0-rc.88-win-x64.exe',
+      fileSize: payload.byteLength,
+      sha256: sha256Hex(payload),
+      releaseNotes: '关键安全更新与稳定性修复',
+      publishedAt: '2026-12-17T08:00:00Z',
+      isGray: false,
+    }
+    let downloadEntered!: () => void
+    const enteredPromise = new Promise<void>(resolve => { downloadEntered = resolve })
+    let releaseDownload!: () => void
+    const holdPromise = new Promise<void>(resolve => { releaseDownload = resolve })
+
+    const endpoint = await startMockUpdateServer(async (req, res) => {
+      if (req.url?.startsWith('/tpcoworkapi/client-releases/check')) {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({
+          code: 200,
+          data: { hasUpdate: true, forceUpdate: true, versionsBehind: 4, release },
+        }))
+        return
+      }
+      if (req.url === `/tpcoworkapi/client-releases/${release.id}/download`) {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(payload.byteLength) })
+        res.write(payload.subarray(0, 8192))
+        downloadEntered()
+        await holdPromise
+        if (!res.destroyed) res.end(payload.subarray(8192))
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const manager = new ClientUpdateManager({
+      getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
+      pendingDir: () => dir,
+      initialDelayMs: 30,
+      progressThrottleMs: 0,
+    })
+    managers.push(manager)
+
+    manager.syncSession(`${endpoint}\0u1`)
+    await enteredPromise
+    await vi.waitFor(() => expect(manager.getState().phase).toBe('downloading'))
+    expect(manager.getState().forceUpdate).toBe(true)
+    expect(manager.getState().versionsBehind).toBe(4)
+    expect(manager.getState().pendingForceOnNextOpen).toBe(false)
+    expect(manager.getState().dismissedVersion).toBeNull()
+
+    // Under forceUpdate, dismissUpdate and cancelUpdateDownload(discard: true) are refused.
+    const afterDismiss = manager.dismissUpdate(release.version)
+    expect(afterDismiss.dismissedVersion).toBeNull()
+    expect(afterDismiss.forceUpdate).toBe(true)
+
+    const afterCancel = await manager.cancelUpdateDownload({ discard: true })
+    expect(afterCancel.phase).toBe('downloading')
+    expect(afterCancel.forceUpdate).toBe(true)
+
+    releaseDownload()
+    await vi.waitFor(() => expect(manager.getState().phase).toBe('ready'))
+    expect(manager.getState().forceUpdate).toBe(true)
+    expect(manager.getState().versionsBehind).toBe(4)
+  })
+
+  it('defers forceUpdate on same-day regular checks and activates on cross-day wake even within 15m cooldown', async () => {
+    const dir = await makeTempDir()
+    const payload = Buffer.from('overnight-force-installer-bytes')
+    const release = {
+      id: 'rel-force-day2',
+      version: '0.1.0-rc.89',
+      platform: 'windows' as const,
+      arch: 'x64',
+      fileName: 'tpcowork-0.1.0-rc.89-win-x64.exe',
+      fileSize: payload.byteLength,
+      sha256: sha256Hex(payload),
+      releaseNotes: '跨日强更版本',
+      publishedAt: '2026-12-17T23:56:00Z',
+      isGray: false,
+    }
+    let currentTime = new Date(2026, 11, 17, 23, 50, 0).getTime()
+    let checkMode: 'none' | 'force' = 'none'
+    let downloadCalls = 0
+    const endpoint = await startMockUpdateServer((req, res) => {
+      if (req.url?.startsWith('/tpcoworkapi/client-releases/check')) {
+        res.setHeader('Content-Type', 'application/json')
+        if (checkMode === 'none') {
+          res.end(JSON.stringify({ hasUpdate: false, forceUpdate: false, versionsBehind: 0, release: null }))
+        } else {
+          res.end(JSON.stringify({ hasUpdate: true, forceUpdate: true, versionsBehind: 5, release }))
+        }
+        return
+      }
+      if (req.url === `/tpcoworkapi/client-releases/${release.id}/download`) {
+        downloadCalls++
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(payload.byteLength) })
+        res.end(payload)
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const manager = new ClientUpdateManager({
+      getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
+      pendingDir: () => dir,
+      now: () => currentTime,
+      initialDelayMs: 60_000,
+    })
+    managers.push(manager)
+    manager.syncSession(`${endpoint}\0u1`)
+
+    // 1. Cold start check on Day 1 (23:50) completes with no update.
+    const day1Startup = await manager.checkForUpdates({ manual: false })
+    expect(day1Startup.phase).toBe('idle')
+    expect(day1Startup.forceUpdate).toBe(false)
+
+    // 2. Later on the SAME calendar day (23:56), server starts returning forceUpdate: true.
+    // Daytime/same-day check keeps forceUpdate: false (normal card) without auto-downloading.
+    currentTime = new Date(2026, 11, 17, 23, 56, 0).getTime()
+    checkMode = 'force'
+    const sameDay = await manager.checkForUpdates({ manual: false })
+    expect(sameDay.phase).toBe('available')
+    expect(sameDay.forceUpdate).toBe(false)
+    expect(sameDay.versionsBehind).toBe(5)
+    expect(sameDay.pendingForceOnNextOpen).toBe(true)
+    expect(downloadCalls).toBe(0)
+
+    // User defers the normal update card on Day 1.
+    expect(manager.dismissUpdate(release.version).dismissedVersion).toBe(release.version)
+
+    // 3. Cross midnight to Day 2 (00:02 — only 6 minutes after 23:56, < 15m cooldown!).
+    // Wake immediately bypasses 15m cooldown, clears dismissedVersion, activates forceUpdate, and auto-downloads.
+    currentTime = new Date(2026, 11, 18, 0, 2, 0).getTime()
+    manager.onWakeOrAccountVerified(`${endpoint}\0u1`)
+    await vi.waitFor(() => expect(manager.getState().phase).toBe('ready'))
+    expect(manager.getState().forceUpdate).toBe(true)
+    expect(manager.getState().versionsBehind).toBe(5)
+    expect(manager.getState().pendingForceOnNextOpen).toBe(false)
+    expect(manager.getState().dismissedVersion).toBeNull()
+    expect(downloadCalls).toBe(1)
+  })
+
+  it('never activates forceUpdate for gray releases even on cold startup', async () => {
+    const dir = await makeTempDir()
+    const payload = Buffer.from('gray-release-bytes')
+    let downloadCalls = 0
+    const endpoint = await startMockUpdateServer((req, res) => {
+      if (req.url?.startsWith('/tpcoworkapi/client-releases/check')) {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({
+          hasUpdate: true,
+          forceUpdate: true,
+          versionsBehind: 6,
+          release: {
+            id: 'rel-gray-1',
+            version: '0.1.0-rc.90',
+            platform: 'windows',
+            arch: 'x64',
+            fileName: 'tpcowork-0.1.0-rc.90-win-x64.exe',
+            fileSize: payload.byteLength,
+            sha256: sha256Hex(payload),
+            releaseNotes: 'Gray canary',
+            publishedAt: null,
+            isGray: true,
+          },
+        }))
+        return
+      }
+      downloadCalls++
+      res.statusCode = 500
+      res.end()
+    })
+
+    const manager = new ClientUpdateManager({
+      getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
+      pendingDir: () => dir,
+    })
+    managers.push(manager)
+
+    const checked = await manager.checkForUpdates({ manual: false })
+    expect(checked.phase).toBe('available')
+    expect(checked.forceUpdate).toBe(false)
+    expect(checked.pendingForceOnNextOpen).toBe(false)
+    expect(checked.versionsBehind).toBe(6)
+    expect(checked.release?.isGray).toBe(true)
+    expect(downloadCalls).toBe(0)
+  })
+
+  it('keeps forceUpdate active on download failure with resumable retry, and jumps to ready when installer is cached', async () => {
+    const dir = await makeTempDir()
+    const payload = Buffer.alloc(48 * 1024, 0x33)
+    const digest = sha256Hex(payload)
+    const release = {
+      id: 'rel-force-resume',
+      version: '0.1.0-rc.91',
+      platform: 'windows' as const,
+      arch: 'x64',
+      fileName: 'tpcowork-0.1.0-rc.91-win-x64.exe',
+      fileSize: payload.byteLength,
+      sha256: digest,
+      releaseNotes: 'Resumable force update',
+      publishedAt: '2026-12-17T08:00:00Z',
+      isGray: false,
+    }
+    let attempt = 0
+    let dropConnection!: () => void
+    const waitToDrop = new Promise<void>(resolve => { dropConnection = resolve })
+    const rangeHeaders: Array<string | undefined> = []
+    const endpoint = await startMockUpdateServer(async (req, res) => {
+      if (req.url?.startsWith('/tpcoworkapi/client-releases/check')) {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ hasUpdate: true, forceUpdate: true, versionsBehind: 4, release }))
+        return
+      }
+      if (req.url === `/tpcoworkapi/client-releases/${release.id}/download`) {
+        attempt++
+        rangeHeaders.push(req.headers.range)
+        if (attempt === 1) {
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(payload.byteLength) })
+          res.write(payload.subarray(0, 16 * 1024))
+          await waitToDrop
+          // Abruptly sever connection mid-download after first chunk is written to `.part`.
+          res.socket?.destroy()
+          return
+        }
+        const match = /^bytes=(\d+)-$/u.exec(req.headers.range ?? '')
+        const start = match ? Number(match[1]) : 0
+        const tail = payload.subarray(start)
+        res.writeHead(start > 0 ? 206 : 200, {
+          'Content-Type': 'application/octet-stream',
+          ...(start > 0 ? { 'Content-Range': `bytes ${String(start)}-${String(payload.byteLength - 1)}/${String(payload.byteLength)}` } : {}),
+          'Content-Length': String(tail.byteLength),
+        })
+        res.end(tail)
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const manager = new ClientUpdateManager({
+      getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
+      pendingDir: () => dir,
+      progressThrottleMs: 0,
+    })
+    managers.push(manager)
+    const unsubDrop = manager.subscribe(state => {
+      if (state.phase === 'downloading' && state.downloadedBytes >= 16 * 1024) {
+        dropConnection()
+        unsubDrop()
+      }
+    })
+
+    // 1. Cold start auto-downloads, fails mid-stream, keeps forceUpdate: true and retained bytes.
+    await manager.checkForUpdates({ manual: false })
+    await vi.waitFor(() => expect(manager.getState().phase).toBe('error'))
+    expect(manager.getState().forceUpdate).toBe(true)
+    expect(manager.getState().versionsBehind).toBe(4)
+    expect(manager.getState().downloadedBytes).toBe(16 * 1024)
+
+    // 2. Retry resumes via Range 206 and reaches ready with forceUpdate: true.
+    await manager.startUpdateDownload()
+    await vi.waitFor(() => expect(manager.getState().phase).toBe('ready'))
+    expect(manager.getState().forceUpdate).toBe(true)
+    expect(rangeHeaders).toEqual([undefined, `bytes=${String(16 * 1024)}-`])
+
+    // 3. New startup with verified installer already cached jumps straight to ready without downloading again.
+    const cachedDownloadsBefore = attempt
+    const cachedManager = new ClientUpdateManager({
+      getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
+      pendingDir: () => dir,
+    })
+    managers.push(cachedManager)
+    const cachedReady = await cachedManager.checkForUpdates({ manual: false })
+    expect(cachedReady.phase).toBe('ready')
+    expect(cachedReady.forceUpdate).toBe(true)
+    expect(cachedReady.versionsBehind).toBe(4)
+    expect(cachedReady.percent).toBe(100)
+    expect(attempt).toBe(cachedDownloadsBefore)
   })
 
   it('rejects symlink escapes and extension mismatches in verifyPreparedInstaller', async () => {
@@ -484,7 +784,7 @@ describe('ClientUpdateManager', () => {
       if (req.url?.startsWith('/tpcoworkapi/client-releases/check')) {
         if (req.headers.authorization !== `Bearer ${secret}`) { res.statusCode = 401; res.end(); return true }
         res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ code: 200, data: { hasUpdate: true, release } }))
+        res.end(JSON.stringify({ code: 200, data: { hasUpdate: true, forceUpdate: false, versionsBehind: 2, release } }))
         return true
       }
       if (req.url === `/tpcoworkapi/client-releases/${release.id}/download`) {
@@ -510,8 +810,10 @@ describe('ClientUpdateManager', () => {
       namespace: 'toolboxTpcoworkHub',
       method: 'checkForUpdates',
       args: { request: { manual: true } },
-    }) as { phase: string; release: { version: string } | null }
+    }) as { phase: string; forceUpdate: boolean; versionsBehind: number; release: { version: string } | null }
     expect(checked.phase).toBe('available')
+    expect(checked.forceUpdate).toBe(false)
+    expect(checked.versionsBehind).toBe(2)
     expect(checked.release?.version).toBe('9.9.9')
 
     await ctx.typertGateway.invoke({

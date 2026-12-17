@@ -49,6 +49,9 @@ export interface ClientUpdateState {
   dismissedVersion: string | null
   checkedAt: number | null
   upToDateNotice: boolean
+  forceUpdate: boolean
+  versionsBehind: number
+  pendingForceOnNextOpen?: boolean
 }
 export interface PreparedClientUpdate {
   version: string

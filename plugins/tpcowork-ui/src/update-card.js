@@ -1,4 +1,4 @@
-/** Orca-style bottom-right minimizable client update card, corner pill, and release notes dialog. */
+/** Orca-style bottom-right minimizable client update card, corner pill, release notes dialog, and centered force-update lock modal. */
 function formatFileSize(bytes) {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
@@ -32,7 +32,7 @@ function resolveUpdateErrorKey(code) {
 
 export function createUpdateCard(React, createPortal, primitives, { FloatingToastStack }) {
   const h = React.createElement;
-  const { Modal, Button } = primitives;
+  const { acquireOverlayInert, Modal, Button } = primitives;
 
   const minimizeIcon = () => h('svg', {
     width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
@@ -44,20 +44,318 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
     strokeWidth: 2.2, strokeLinecap: 'round', className: 'tpcowork-update-spinner', 'aria-hidden': true,
   }, h('path', { d: 'M21 12a9 9 0 1 1-6.219-8.56' }));
 
+  const downloadIcon = () => h('svg', {
+    width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+  },
+  h('path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }),
+  h('polyline', { points: '7 10 12 15 17 10' }),
+  h('line', { x1: 12, y1: 15, x2: 12, y2: 3 }));
+
+  const checkCircleIcon = () => h('svg', {
+    width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+  },
+  h('path', { d: 'M22 11.08V12a10 10 0 1 1-5.93-9.14' }),
+  h('polyline', { points: '22 4 12 14.01 9 11.01' }));
+
+  const packageIcon = () => h('svg', {
+    width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.85, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+  },
+  h('path', { d: 'M16.5 9.4 7.55 4.24' }),
+  h('path', { d: 'M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z' }),
+  h('polyline', { points: '3.29 7 12 12 20.71 7' }),
+  h('line', { x1: 12, y1: 22, x2: 12, y2: 12 }));
+
+  const pauseIcon = () => h('svg', {
+    width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+  },
+  h('circle', { cx: 12, cy: 12, r: 10 }),
+  h('line', { x1: 10, y1: 15, x2: 10, y2: 9 }),
+  h('line', { x1: 14, y1: 15, x2: 14, y2: 9 }));
+
+  const chevronIcon = expanded => h('svg', {
+    width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
+    className: 'tpcowork-force-update-chevron',
+    'data-expanded': expanded ? 'true' : 'false',
+    'aria-hidden': true,
+  }, h('polyline', { points: '6 9 12 15 18 9' }));
+
+  function ForceUpdateLockModal({ host, ui, controller, t }) {
+    const surfaceRef = React.useRef(null);
+
+    // Lock every background workbench surface with shared ref-counted inert while keeping native titlebar controls accessible.
+    React.useLayoutEffect(() => {
+      const overlay = surfaceRef.current?.closest('[data-dsh-modal-part="overlay"]');
+      if (!overlay || typeof acquireOverlayInert !== 'function') return undefined;
+      const doc = overlay.ownerDocument;
+      const root = doc.documentElement;
+      const captionMenu = '[data-windows-menu]';
+      const blocked = new Map();
+      const lockBackground = () => {
+        for (const element of doc.body.children) {
+          if (element === overlay || element.matches('script, style, link') || blocked.has(element)) continue;
+          if (root.hasAttribute('data-windows-titlebar') && element.matches(captionMenu)) continue;
+          blocked.set(element, {
+            ariaHidden: element.getAttribute('aria-hidden'),
+            releaseInert: acquireOverlayInert(element),
+          });
+          element.setAttribute('aria-hidden', 'true');
+        }
+      };
+      lockBackground();
+      const observer = new MutationObserver(lockBackground);
+      observer.observe(doc.body, { childList: true });
+      const allowCaptionTab = event => {
+        if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey
+          || !root.hasAttribute('data-windows-titlebar') || root.hasAttribute('data-fullscreen')) return;
+        const active = doc.activeElement;
+        const menu = doc.body.querySelector(`:scope > ${captionMenu}`);
+        if (menu && (overlay.contains(active) || active === menu)) event.stopPropagation();
+      };
+      doc.body.addEventListener('keydown', allowCaptionTab);
+      return () => {
+        observer.disconnect();
+        doc.body.removeEventListener('keydown', allowCaptionTab);
+        for (const [element, { ariaHidden, releaseInert }] of blocked) {
+          releaseInert();
+          if (ariaHidden === null) element.removeAttribute('aria-hidden');
+          else element.setAttribute('aria-hidden', ariaHidden);
+        }
+      };
+    }, []);
+
+    const release = host.release;
+    if (!release) return null;
+
+    const isLinux = host.platform === 'linux';
+    const isMac = host.platform === 'macos';
+    const isWindows = host.platform === 'windows';
+    const isLinuxFallback = isLinux && host.phase === 'ready' && (Boolean(ui.revealed) || Boolean(ui.installError));
+
+    let forcePhase = host.phase;
+    if (ui.installing) forcePhase = 'installing';
+    else if (isLinuxFallback) forcePhase = 'linux-fallback';
+    else if (ui.revealed) forcePhase = 'revealed';
+    else if (ui.installError) forcePhase = 'error';
+
+    const titleKey = forcePhase === 'linux-fallback' || forcePhase === 'revealed'
+      ? 'forceUpdateTitleLinux'
+      : forcePhase === 'ready' || forcePhase === 'installing'
+        ? 'forceUpdateTitleReady'
+        : forcePhase === 'error'
+          ? 'forceUpdateTitleError'
+          : 'forceUpdateTitleDownloading';
+
+    const errorCode = ui.installError || host.error || '';
+    const hasSavedProgress = host.phase === 'error'
+      && host.downloadedBytes > 0
+      && host.totalBytes > 0
+      && errorCode !== 'checksum-mismatch';
+
+    const subtitleKey = forcePhase === 'linux-fallback' || forcePhase === 'revealed'
+      ? 'forceUpdateSubtitleLinux'
+      : forcePhase === 'ready' || forcePhase === 'installing'
+        ? 'forceUpdateSubtitleReady'
+        : forcePhase === 'error'
+          ? (errorCode === 'checksum-mismatch' ? 'forceUpdateSubtitleErrorFresh' : 'forceUpdateSubtitleError')
+          : 'forceUpdateSubtitleDownloading';
+
+    const iconTone = forcePhase === 'error'
+      ? 'paused'
+      : forcePhase === 'ready' || forcePhase === 'installing' || forcePhase === 'linux-fallback' || forcePhase === 'revealed'
+        ? 'ready'
+        : 'progress';
+
+    const statusIcon = forcePhase === 'error'
+      ? pauseIcon()
+      : forcePhase === 'linux-fallback' || forcePhase === 'revealed'
+        ? packageIcon()
+        : iconTone === 'ready'
+          ? checkCircleIcon()
+          : downloadIcon();
+
+    const releaseNotesText = typeof release.releaseNotes === 'string' ? release.releaseNotes.trim() : '';
+
+    const renderStateContent = () => {
+      if (forcePhase === 'available' || forcePhase === 'downloading' || forcePhase === 'verifying') {
+        const isPreparing = forcePhase === 'available' || forcePhase === 'verifying';
+        const fillWidth = forcePhase === 'verifying' ? 100 : forcePhase === 'available' ? 0 : Math.max(0, Math.min(100, host.percent));
+        const progressLabel = forcePhase === 'verifying'
+          ? t('forceUpdateVerifying')
+          : forcePhase === 'available'
+            ? t('forceUpdatePreparing')
+            : t('forceUpdateDownloadingPercent', { percent: String(host.percent) });
+
+        return h('div', { className: 'tpcowork-force-update-progress' },
+          h('div', {
+            className: 'tpcowork-force-update-progress-track',
+            role: 'progressbar',
+            'aria-valuemin': 0,
+            'aria-valuemax': 100,
+            'aria-valuenow': fillWidth,
+            'aria-label': progressLabel,
+          }, h('div', {
+            className: 'tpcowork-force-update-progress-fill',
+            'data-verifying': isPreparing ? 'true' : undefined,
+            style: { width: forcePhase === 'available' ? '22%' : `${fillWidth}%` },
+          })),
+          h('div', { className: 'tpcowork-force-update-progress-meta' },
+            h('span', { className: 'tpcowork-force-update-progress-label', 'data-testid': 'force-update-progress-text' }, progressLabel)));
+      }
+
+      if (forcePhase === 'installing') {
+        return h('div', { className: 'tpcowork-force-update-pill tpcowork-force-update-pill-ready' },
+          spinnerIcon(),
+          h('span', null, t(isLinux ? 'forceUpdateLinuxLaunching' : 'forceUpdateRestarting')));
+      }
+
+      if (forcePhase === 'ready') {
+        if (isLinux) {
+          return h('div', { className: 'tpcowork-force-update-pill tpcowork-force-update-pill-ready' },
+            spinnerIcon(),
+            h('span', null, t('forceUpdateLinuxLaunching')));
+        }
+        const readyMessage = isWindows && typeof ui.autoRestartSeconds === 'number'
+          ? t('forceUpdateReadyCountdown', { seconds: String(ui.autoRestartSeconds) })
+          : t('forceUpdateReadyGeneric');
+        return h('div', { className: 'tpcowork-force-update-pill tpcowork-force-update-pill-ready', 'data-testid': 'force-update-countdown' },
+          h('span', { className: 'tpcowork-update-dot', 'data-phase': 'ready', 'aria-hidden': true }),
+          h('span', null, readyMessage));
+      }
+
+      if (forcePhase === 'linux-fallback' || forcePhase === 'revealed') {
+        return null;
+      }
+
+      if (hasSavedProgress) {
+        return h('div', {
+          className: 'tpcowork-force-update-pill tpcowork-force-update-pill-muted',
+          role: 'status',
+          'data-testid': 'force-update-saved-progress',
+        }, t('forceUpdateSavedProgress', { percent: String(host.percent) }));
+      }
+
+      return null;
+    };
+
+    const renderActions = () => {
+      if (forcePhase === 'available' || forcePhase === 'downloading' || forcePhase === 'verifying') {
+        return null;
+      }
+
+      if (forcePhase === 'installing') {
+        return h('div', { className: 'tpcowork-force-update-actions' },
+          h('button', {
+            type: 'button',
+            className: 'tpcowork-force-update-btn tpcowork-force-update-btn-primary',
+            'data-testid': 'force-update-installing',
+            disabled: true,
+          }, spinnerIcon(), t('forceUpdateRestarting')));
+      }
+
+      if (forcePhase === 'ready') {
+        return h('div', { className: 'tpcowork-force-update-actions' },
+          h('button', {
+            type: 'button',
+            className: 'tpcowork-force-update-btn tpcowork-force-update-btn-primary',
+            'data-testid': isLinux ? 'force-update-reinstall' : 'force-update-restart',
+            'data-modal-autofocus': true,
+            onClick: () => controller.triggerForceInstall(),
+          }, t(isLinux ? 'forceUpdateOpenInstaller' : isMac ? 'updateOpenInstaller' : 'forceUpdateRestartNow')));
+      }
+
+      if (forcePhase === 'linux-fallback' || forcePhase === 'revealed') {
+        return h('div', { className: 'tpcowork-force-update-actions' },
+          h('button', {
+            type: 'button',
+            className: 'tpcowork-force-update-btn tpcowork-force-update-btn-primary',
+            'data-testid': 'force-update-reinstall',
+            'data-modal-autofocus': true,
+            onClick: () => controller.triggerForceInstall(),
+          }, t('forceUpdateOpenInstaller')));
+      }
+
+      return h('div', { className: 'tpcowork-force-update-actions' },
+        h('button', {
+          type: 'button',
+          className: 'tpcowork-force-update-btn tpcowork-force-update-btn-primary',
+          'data-testid': 'force-update-retry',
+          'data-modal-autofocus': true,
+          onClick: () => controller.retryInstallOrDownload(),
+        }, t('forceUpdateRetry')));
+    };
+
+    const notesSection = releaseNotesText
+      ? h('div', { className: 'tpcowork-force-update-notes', 'data-expanded': String(Boolean(ui.forceNotesExpanded)) },
+          h('button', {
+            type: 'button',
+            className: 'tpcowork-force-update-notes-toggle',
+            'data-testid': 'force-update-notes-toggle',
+            'aria-expanded': String(Boolean(ui.forceNotesExpanded)),
+            onClick: () => controller.toggleForceNotes(),
+          },
+          h('span', { className: 'tpcowork-force-update-notes-label' },
+            t(ui.forceNotesExpanded ? 'forceUpdateHideNotes' : 'forceUpdateViewNotes')),
+          chevronIcon(Boolean(ui.forceNotesExpanded))),
+          ui.forceNotesExpanded
+            ? h('div', { className: 'tpcowork-force-update-notes-body', 'data-testid': 'force-update-notes-body' }, releaseNotesText)
+            : null)
+      : null;
+
+    return h(Modal, {
+      open: true,
+      headless: true,
+      onClose: () => {},
+      title: t(titleKey),
+      className: 'tpcowork-force-update-modal',
+    },
+    h('section', {
+      ref: surfaceRef,
+      className: 'tpcowork-force-update-card',
+      'data-testid': 'force-update-modal',
+      'data-phase': forcePhase,
+      'aria-labelledby': 'tpcowork-force-update-title',
+      'aria-describedby': 'tpcowork-force-update-summary',
+    },
+    h('div', { className: 'tpcowork-force-update-hero' },
+      h('div', { className: 'tpcowork-force-update-icon', 'data-tone': iconTone, 'aria-hidden': true }, statusIcon),
+      h('h2', { id: 'tpcowork-force-update-title', className: 'tpcowork-force-update-title' }, t(titleKey)),
+      h('p', {
+        id: 'tpcowork-force-update-summary',
+        className: 'tpcowork-force-update-summary',
+        'data-testid': 'force-update-summary',
+      }, t(subtitleKey))),
+    renderStateContent(),
+    renderActions(),
+    notesSection));
+  }
+
   return function UpdateCard({ account, controller, t }) {
     const accountState = React.useSyncExternalStore(account.subscribe, account.getSnapshot, account.getSnapshot);
     const { host, ui } = React.useSyncExternalStore(controller.source.subscribe, controller.source.getSnapshot, controller.source.getSnapshot);
 
-    if (accountState.status !== 'signed_in') return null;
+    const authenticated = accountState.status === 'signed_in' && (accountState.phase === undefined || accountState.phase === 'idle');
+    if (!authenticated) return null;
 
     const release = host.release;
+    const isForceActive = Boolean(host.forceUpdate && release && host.phase !== 'idle' && host.phase !== 'checking');
+    if (isForceActive) {
+      // Wait for an active AI conversation turn to finish before engaging the blocking force-update modal.
+      if (ui.forceLockDeferred) return null;
+      return h(ForceUpdateLockModal, { host, ui, controller, t });
+    }
+
     const version = release?.version ?? '';
     const isMac = host.platform === 'macos';
     const isLinux = host.platform === 'linux';
 
     let effectivePhase = host.phase;
-    if (ui.revealed) effectivePhase = 'revealed';
-    else if (ui.installing) effectivePhase = 'installing';
+    if (ui.installing) effectivePhase = 'installing';
+    else if (ui.revealed) effectivePhase = 'revealed';
     else if (ui.installError) effectivePhase = 'error';
 
     const hasSurface = effectivePhase !== 'idle'
@@ -113,16 +411,10 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
 
     const renderBody = () => {
       if (effectivePhase === 'revealed') {
-        const fileName = ui.revealed?.fileName || release?.fileName || '';
-        const debFile = fileName.endsWith('.deb') ? fileName : '';
         return h('div', { className: 'tpcowork-update-body' },
           h('p', { className: 'tpcowork-update-description' },
             t(isLinux ? 'updateRevealedLinuxBody' : 'updateRevealedGenericBody'),
-            releaseNotesLink ? h(React.Fragment, null, ' ', releaseNotesLink) : null),
-          fileName
-            ? h('div', { className: 'tpcowork-update-command', 'data-testid': 'update-revealed-file' },
-                debFile ? `sudo dpkg -i "${debFile}"` : fileName)
-            : null);
+            releaseNotesLink ? h(React.Fragment, null, ' ', releaseNotesLink) : null));
       }
 
       if (effectivePhase === 'error') {
@@ -234,7 +526,7 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
             className: 'tpcowork-update-btn tpcowork-update-btn-secondary',
             'data-testid': 'update-reveal-again',
             onClick: () => controller.requestInstall(),
-          }, t('updateRevealAgain')));
+          }, t(isLinux ? 'updateOpenInstaller' : 'updateRevealAgain')));
       }
 
       if (effectivePhase === 'error') {

@@ -478,5 +478,33 @@
   "--tpcowork-update-code-bg": {
     "light": "#f4f4f5",
     "dark": "#161618"
+  },
+  "--tpcowork-force-update-scrim": {
+    "light": "rgba(15, 23, 42, 0.42)",
+    "dark": "rgba(0, 0, 0, 0.68)"
+  },
+  "--tpcowork-force-update-shadow": {
+    "light": "0 24px 56px -12px rgba(15, 23, 42, 0.24), 0 4px 16px -4px rgba(15, 23, 42, 0.1)",
+    "dark": "0 28px 64px -12px rgba(0, 0, 0, 0.72), 0 4px 18px -4px rgba(0, 0, 0, 0.48)"
+  },
+  "--tpcowork-force-update-panel-bg": {
+    "light": "#f7f8fa",
+    "dark": "rgba(255, 255, 255, 0.04)"
+  },
+  "--tpcowork-force-update-accent-soft": {
+    "light": "rgba(37, 99, 235, 0.1)",
+    "dark": "rgba(96, 165, 250, 0.16)"
+  },
+  "--tpcowork-force-update-success-soft": {
+    "light": "rgba(30, 138, 62, 0.1)",
+    "dark": "rgba(70, 191, 114, 0.16)"
+  },
+  "--tpcowork-force-update-error-soft": {
+    "light": "rgba(217, 119, 6, 0.1)",
+    "dark": "rgba(251, 191, 36, 0.14)"
+  },
+  "--tpcowork-force-update-warn": {
+    "light": "#b45309",
+    "dark": "#fbbf24"
   }
 }

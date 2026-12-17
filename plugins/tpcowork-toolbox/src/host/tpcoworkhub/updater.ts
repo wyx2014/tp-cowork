@@ -18,13 +18,22 @@ import {
   verifyPreparedInstaller,
 } from './update-paths.ts'
 
-export const INITIAL_UPDATE_CHECK_DELAY_MS = 10_000
+export const INITIAL_UPDATE_CHECK_DELAY_MS = 2_000
 export const PERIODIC_UPDATE_CHECK_INTERVAL_MS = 30 * 60_000
 export const WAKE_UPDATE_CHECK_MIN_INTERVAL_MS = 15 * 60_000
 export const PROGRESS_THROTTLE_MS = 200
 export const CHECK_TIMEOUT_MS = 15_000
 export const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000
 export const MAX_INSTALLER_BYTES = 2 * 1024 * 1024 * 1024
+
+/** Format a Unix timestamp in milliseconds as the host machine's local calendar day (`YYYY-MM-DD`). */
+export function formatLocalCalendarDate(timestampMs: number): string {
+  const date = new Date(timestampMs)
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${String(year)}-${month}-${day}`
+}
 
 export interface UpdateSession {
   readonly endpoint: string
@@ -43,6 +52,7 @@ export interface ClientUpdateManagerOptions {
   readonly pendingDir: () => string
   readonly fetchImpl?: typeof fetch
   readonly now?: () => number
+  readonly localDate?: (timestampMs: number) => string
   readonly log?: UpdateLogger
   readonly initialDelayMs?: number
   readonly periodicIntervalMs?: number
@@ -72,6 +82,8 @@ const remoteReleaseSchema = z.object({
 
 const checkResponseSchema = z.object({
   hasUpdate: z.boolean(),
+  forceUpdate: z.boolean().nullish().transform(value => Boolean(value)),
+  versionsBehind: remoteCount.nullish().transform(value => value ?? 0),
   release: remoteReleaseSchema.nullable().optional(),
 })
 
@@ -111,6 +123,7 @@ export class ClientUpdateManager {
   private readonly listeners = new Set<(state: ClientUpdateState) => void>()
   private readonly fetchImpl: typeof fetch
   private readonly now: () => number
+  private readonly localDate: (timestampMs: number) => string
   private readonly initialDelayMs: number
   private readonly periodicIntervalMs: number
   private readonly wakeMinIntervalMs: number
@@ -122,6 +135,8 @@ export class ClientUpdateManager {
   private disposed = false
   private initialTimer: ReturnType<typeof setTimeout> | undefined
   private periodicTimer: ReturnType<typeof setInterval> | undefined
+  private lastActiveDate: string | null = null
+  private initialCheckCompleted = false
 
   private checkInFlight: { promise: Promise<ClientUpdateState>; manual: boolean } | undefined
   private checkAbort: AbortController | undefined
@@ -134,6 +149,7 @@ export class ClientUpdateManager {
   constructor(private readonly options: ClientUpdateManagerOptions) {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
     this.now = options.now ?? (() => Date.now())
+    this.localDate = options.localDate ?? formatLocalCalendarDate
     this.initialDelayMs = options.initialDelayMs ?? INITIAL_UPDATE_CHECK_DELAY_MS
     this.periodicIntervalMs = options.periodicIntervalMs ?? PERIODIC_UPDATE_CHECK_INTERVAL_MS
     this.wakeMinIntervalMs = options.wakeMinIntervalMs ?? WAKE_UPDATE_CHECK_MIN_INTERVAL_MS
@@ -157,6 +173,21 @@ export class ClientUpdateManager {
       dismissedVersion: null,
       checkedAt: null,
       upToDateNotice: false,
+      forceUpdate: false,
+      versionsBehind: 0,
+      pendingForceOnNextOpen: false,
+    }
+  }
+
+  private isNewCalendarDay(timestampMs = this.now()): boolean {
+    return this.lastActiveDate !== null && this.localDate(timestampMs) > this.lastActiveDate
+  }
+
+  private recordCompletedCheckDay(timestampMs: number): void {
+    this.initialCheckCompleted = true
+    const day = this.localDate(timestampMs)
+    if (this.lastActiveDate === null || day > this.lastActiveDate) {
+      this.lastActiveDate = day
     }
   }
 
@@ -265,6 +296,8 @@ export class ClientUpdateManager {
     if (!sessionKey) {
       if (this.activeSessionKey === undefined && this.state.phase === 'idle' && !this.state.release) return
       this.activeSessionKey = undefined
+      this.lastActiveDate = null
+      this.initialCheckCompleted = false
       this.clearTimers()
       this.abortActiveOperations()
       this.publish(this.createIdleState(), true)
@@ -273,6 +306,8 @@ export class ClientUpdateManager {
     if (this.activeSessionKey === sessionKey) return
     const hadPrevious = this.activeSessionKey !== undefined
     this.activeSessionKey = sessionKey
+    this.lastActiveDate = null
+    this.initialCheckCompleted = false
     this.clearTimers()
     this.abortActiveOperations()
     if (hadPrevious || this.state.phase !== 'idle' || this.state.release !== null) {
@@ -286,7 +321,7 @@ export class ClientUpdateManager {
     this.syncSession(signedIn ? (this.activeSessionKey ?? 'signed-in') : undefined)
   }
 
-  /** Trigger a quiet background check on system wake/unlock if the wake cooldown has elapsed. */
+  /** Trigger a quiet background check on system wake/unlock; cross-day checks bypass the 15-minute cooldown. */
   onWakeOrAccountVerified(sessionKey?: string): void {
     if (this.disposed) return
     const key = sessionKey ?? this.activeSessionKey ?? 'signed-in'
@@ -294,8 +329,14 @@ export class ClientUpdateManager {
       this.syncSession(key)
       return
     }
-    if (this.state.checkedAt !== null && this.now() - this.state.checkedAt >= this.wakeMinIntervalMs) {
-      void this.checkForUpdates({ manual: false, minIntervalMs: this.wakeMinIntervalMs }).catch(() => undefined)
+    const crossDay = this.isNewCalendarDay()
+    const cooldownElapsed = this.state.checkedAt !== null && this.now() - this.state.checkedAt >= this.wakeMinIntervalMs
+    const startupRetryDue = !this.initialCheckCompleted && this.initialTimer === undefined
+    if (crossDay || cooldownElapsed || startupRetryDue) {
+      void this.checkForUpdates({
+        manual: false,
+        ...(crossDay ? {} : { minIntervalMs: this.wakeMinIntervalMs }),
+      }).catch(() => undefined)
     }
   }
 
@@ -314,8 +355,10 @@ export class ClientUpdateManager {
   ): Promise<ClientUpdateState> {
     if (this.disposed) return this.getState()
     const manual = Boolean(request.manual)
+    const isCrossDay = this.isNewCalendarDay()
+    const startupOrNewDay = !this.initialCheckCompleted || isCrossDay
 
-    if (!manual && request.minIntervalMs !== undefined && this.state.checkedAt !== null) {
+    if (!manual && !isCrossDay && request.minIntervalMs !== undefined && this.state.checkedAt !== null) {
       if (this.now() - this.state.checkedAt < request.minIntervalMs) {
         return this.getState()
       }
@@ -324,7 +367,7 @@ export class ClientUpdateManager {
     if (this.state.phase === 'downloading' || this.state.phase === 'verifying' || this.state.phase === 'installing') {
       return this.getState()
     }
-    if (!manual && this.state.phase === 'ready') {
+    if (!manual && !isCrossDay && this.state.phase === 'ready') {
       return this.getState()
     }
 
@@ -361,6 +404,9 @@ export class ClientUpdateManager {
           error: null,
           checkedAt: this.now(),
           upToDateNotice: true,
+          forceUpdate: false,
+          versionsBehind: 0,
+          pendingForceOnNextOpen: false,
         })
       }
 
@@ -447,6 +493,8 @@ export class ClientUpdateManager {
         }
 
         const checkedAt = this.now()
+        const effectiveStartupOrNewDay = startupOrNewDay || this.isNewCalendarDay(checkedAt)
+        this.recordCompletedCheckDay(checkedAt)
         const candidate = parsed.data.hasUpdate ? parsed.data.release ?? null : null
         if (!candidate || candidate.platform !== platform || !isNewerVersion(candidate.version, currentVersion)) {
           return this.publish({
@@ -461,6 +509,9 @@ export class ClientUpdateManager {
             error: null,
             checkedAt,
             upToDateNotice: holder.manual,
+            forceUpdate: false,
+            versionsBehind: 0,
+            pendingForceOnNextOpen: false,
           })
         }
 
@@ -477,9 +528,17 @@ export class ClientUpdateManager {
           isGray: candidate.isGray,
         }
 
-        const dismissedVersion = holder.manual && this.state.dismissedVersion === release.version
+        const versionsBehind = parsed.data.versionsBehind
+        // Gray releases must never trigger blocking force updates on the client.
+        const serverForceEligible = parsed.data.forceUpdate && !release.isGray
+        const shouldActivateForce = serverForceEligible && (effectiveStartupOrNewDay || previous.forceUpdate)
+        const pendingForceOnNextOpen = serverForceEligible && !shouldActivateForce
+
+        const dismissedVersion = shouldActivateForce
           ? null
-          : this.state.dismissedVersion
+          : holder.manual && this.state.dismissedVersion === release.version
+            ? null
+            : this.state.dismissedVersion
 
         // Reuse an already-downloaded installer if it exists in pending-updates and passes SHA-256.
         const nodePlatform = toNodePlatform(release.platform)
@@ -506,11 +565,14 @@ export class ClientUpdateManager {
               dismissedVersion,
               checkedAt,
               upToDateNotice: false,
+              forceUpdate: shouldActivateForce,
+              versionsBehind,
+              pendingForceOnNextOpen,
             })
           }
         }
 
-        return this.publish({
+        const availableState = this.publish({
           phase: 'available',
           currentVersion,
           platform,
@@ -523,7 +585,36 @@ export class ClientUpdateManager {
           dismissedVersion,
           checkedAt,
           upToDateNotice: false,
+          forceUpdate: shouldActivateForce,
+          versionsBehind,
+          pendingForceOnNextOpen,
         })
+
+        if (shouldActivateForce && !this.disposed) {
+          this.options.log?.('info', 'update.force.activated', `Force update activated for v${release.version}; starting automatic download`, {
+            version: release.version,
+            versionsBehind,
+            startupOrNewDay: effectiveStartupOrNewDay,
+          })
+          try {
+            return await this.startUpdateDownload()
+          } catch (downloadError) {
+            if (this.disposed || !this.state.forceUpdate || this.state.release?.version !== release.version) {
+              return this.getState()
+            }
+            const code = downloadError instanceof TpcoworkHubError
+              ? downloadError.code.replace(/^tpcoworkhub\//u, '')
+              : 'operation-failed'
+            return this.publish({
+              phase: 'error',
+              error: code,
+              upToDateNotice: false,
+              forceUpdate: true,
+            })
+          }
+        }
+
+        return availableState
       } catch (error) {
         if (this.disposed || controller.signal.aborted) {
           return this.getState()
@@ -609,13 +700,14 @@ export class ClientUpdateManager {
       platform: nodePlatform,
     })
     if (verified.ok) {
+      if (this.disposed || this.state.release?.id !== release.id) return this.getState()
       return this.publish({
         phase: 'ready',
         percent: 100,
         downloadedBytes: verified.size,
         totalBytes: release.fileSize,
         error: null,
-        dismissedVersion: this.state.dismissedVersion === release.version ? null : this.state.dismissedVersion,
+        dismissedVersion: this.state.forceUpdate || this.state.dismissedVersion === release.version ? null : this.state.dismissedVersion,
         upToDateNotice: false,
       })
     }
@@ -634,13 +726,14 @@ export class ClientUpdateManager {
         if (sha256Equal(digest.sha256, release.sha256)) {
           await rename(partPath, finalPath)
           await this.cleanupOldInstallers(dir, finalName)
+          if (this.disposed || this.state.release?.id !== release.id) return this.getState()
           return this.publish({
             phase: 'ready',
             percent: 100,
             downloadedBytes: digest.size,
             totalBytes: release.fileSize,
             error: null,
-            dismissedVersion: this.state.dismissedVersion === release.version ? null : this.state.dismissedVersion,
+            dismissedVersion: this.state.forceUpdate || this.state.dismissedVersion === release.version ? null : this.state.dismissedVersion,
             upToDateNotice: false,
           })
         }
@@ -654,6 +747,8 @@ export class ClientUpdateManager {
       }
     }
 
+    if (this.disposed || this.state.release?.id !== release.id) return this.getState()
+
     const gen = ++this.downloadGeneration
     const controller = new AbortController()
     this.downloadAbort = controller
@@ -664,7 +759,7 @@ export class ClientUpdateManager {
       downloadedBytes: initialOffset,
       totalBytes: release.fileSize,
       error: null,
-      dismissedVersion: this.state.dismissedVersion === release.version ? null : this.state.dismissedVersion,
+      dismissedVersion: this.state.forceUpdate || this.state.dismissedVersion === release.version ? null : this.state.dismissedVersion,
       upToDateNotice: false,
     })
 
@@ -930,6 +1025,12 @@ export class ClientUpdateManager {
 
   /** Abort an active download, optionally discarding the `.part` file, and return to `available` (or `idle`). */
   async cancelUpdateDownload(request: { readonly discard?: boolean | undefined } = {}): Promise<ClientUpdateState> {
+    if (this.state.forceUpdate) {
+      this.options.log?.('debug', 'update.force.cancel_blocked', 'Refused cancelUpdateDownload while forceUpdate is active', {
+        discard: Boolean(request.discard),
+      })
+      return this.getState()
+    }
     this.downloadGeneration++
     const abort = this.downloadAbort
     const task = this.downloadTask
@@ -965,6 +1066,12 @@ export class ClientUpdateManager {
 
   /** Record the version the user deferred ("稍后再说") for this session. */
   dismissUpdate(version: string): ClientUpdateState {
+    if (this.state.forceUpdate) {
+      this.options.log?.('debug', 'update.force.dismiss_blocked', 'Refused dismissUpdate while forceUpdate is active', {
+        version: version.trim(),
+      })
+      return this.getState()
+    }
     const trimmed = version.trim()
     return this.publish({ dismissedVersion: trimmed || null })
   }
