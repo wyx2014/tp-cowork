@@ -277,12 +277,19 @@ it('handles Linux revealed fallback, checksum errors with retry, 稍后再说 di
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('安装包校验失败，请重试下载'))
   expect(screen.getByTestId('update-retry').textContent).toBe('重试下载')
 
-  // Transition to ready and trigger Linux revealed fallback.
+  // Transition to ready and trigger Linux revealed fallback without exposing technical filenames or shell commands.
   fixture.pushHostState({ phase: 'ready', error: null, percent: 100 })
   await waitFor(() => expect(screen.getByTestId('update-restart')).toBeTruthy())
   await act(async () => { fireEvent.click(screen.getByTestId('update-restart')) })
-  await waitFor(() => expect(screen.getByTestId('update-card').getAttribute('data-phase')).toBe('revealed'))
-  expect(screen.getByTestId('update-revealed-file').textContent).toContain('sudo dpkg -i "rel-85-tpcowork-linux-0.1.0-rc.85.deb"')
+  const revealedCard = await waitFor(() => {
+    const card = screen.getByTestId('update-card')
+    expect(card.getAttribute('data-phase')).toBe('revealed')
+    return card
+  })
+  expect(screen.queryByTestId('update-revealed-file')).toBeNull()
+  expect(revealedCard.textContent).toContain('已为你打开安装程序，按提示完成安装后重新打开 TP Cowork 即可。')
+  expect(revealedCard.textContent).not.toMatch(/sudo dpkg|rel-85|\.deb/)
+  expect(within(revealedCard).getByTestId('update-reveal-again').textContent).toBe('打开安装包')
 
   // Signing out hides the entire update surface immediately.
   fixture.setSignedIn(false)
@@ -492,7 +499,7 @@ it('allows immediate Windows force-update restart click before countdown reaches
   expect(fixture.installUpdate).toHaveBeenCalledTimes(1)
 })
 
-it('auto-launches Kylin Linux installUpdate once on ready and stays locked on revealed fallback with calm copy and retry/open-folder buttons', async () => {
+it('auto-launches Kylin Linux installUpdate once on ready and stays locked on revealed fallback with one clean installer button and zero technical filenames', async () => {
   const linuxRelease = {
     ...sampleRelease,
     platform: 'linux',
@@ -523,24 +530,24 @@ it('auto-launches Kylin Linux installUpdate once on ready and stays locked on re
   expect(modal.getAttribute('data-phase')).toBe('linux-fallback')
   expect(within(modal).getByText('完成最后一步安装')).toBeTruthy()
   expect(within(modal).getByTestId('force-update-summary').textContent).toBe(
-    '新版本已下载好并为你打开了文件夹，双击安装包完成安装后重新打开即可。',
+    '新版本已准备好，点击下方按钮打开安装程序，完成安装后重新打开 TP Cowork 即可。',
   )
-  expect(within(modal).getByTestId('force-update-file-name').textContent).toBe('rel-85-tpcowork-linux-0.1.0-rc.85-x64.deb')
-  expect(modal.textContent).not.toContain('sudo dpkg')
-  expect(within(modal).getByTestId('force-update-reinstall').textContent).toBe('重试安装')
-  expect(within(modal).getByTestId('force-update-open-folder').textContent).toBe('打开文件夹')
+  // Zero technical filenames, shell commands, or duplicate folder buttons.
+  expect(screen.queryByTestId('force-update-file-name')).toBeNull()
+  expect(screen.queryByTestId('force-update-open-folder')).toBeNull()
+  expect(modal.textContent).not.toMatch(/sudo dpkg|rel-85|\.deb/)
+  expect(within(modal).getByTestId('force-update-reinstall').textContent).toBe('打开安装包')
+  expect(modal.querySelectorAll('.tpcowork-force-update-actions button')).toHaveLength(1)
   expect(screen.queryByTestId('update-close')).toBeNull()
   expect(screen.queryByTestId('update-later')).toBeNull()
 
-  // Clicking "重试安装" or "打开文件夹" re-invokes installUpdate without unlocking.
+  // Clicking "打开安装包" re-invokes installUpdate without unlocking.
   await act(async () => { fireEvent.click(within(modal).getByTestId('force-update-reinstall')) })
   expect(fixture.installUpdate).toHaveBeenCalledTimes(2)
-  await act(async () => { fireEvent.click(within(modal).getByTestId('force-update-open-folder')) })
-  expect(fixture.installUpdate).toHaveBeenCalledTimes(3)
   expect(screen.getByTestId('force-update-modal')).toBeTruthy()
 })
 
-it('keeps Kylin Linux locked with fallback controls when elevated install fails or is cancelled', async () => {
+it('keeps Kylin Linux locked with a single installer button and zero technical filenames when elevated install fails or is cancelled', async () => {
   const linuxRelease = {
     ...sampleRelease,
     platform: 'linux',
@@ -566,10 +573,11 @@ it('keeps Kylin Linux locked with fallback controls when elevated install fails 
   const modal = await screen.findByTestId('force-update-modal')
   expect(modal.getAttribute('data-phase')).toBe('linux-fallback')
   expect(within(modal).getByText('完成最后一步安装')).toBeTruthy()
-  expect(within(modal).getByTestId('force-update-file-name').textContent).toBe('tpcowork-linux-0.1.0-rc.85-x64.deb')
-  expect(modal.textContent).not.toContain('sudo dpkg')
-  expect(within(modal).getByTestId('force-update-reinstall')).toBeTruthy()
-  expect(within(modal).getByTestId('force-update-open-folder')).toBeTruthy()
+  expect(screen.queryByTestId('force-update-file-name')).toBeNull()
+  expect(screen.queryByTestId('force-update-open-folder')).toBeNull()
+  expect(modal.textContent).not.toMatch(/sudo dpkg|rel-85|\.deb/)
+  expect(within(modal).getByTestId('force-update-reinstall').textContent).toBe('打开安装包')
+  expect(modal.querySelectorAll('.tpcowork-force-update-actions button')).toHaveLength(1)
 })
 
 it('stays locked on download error with calm copy, light progress hint, retry button, and no skip/close button', async () => {

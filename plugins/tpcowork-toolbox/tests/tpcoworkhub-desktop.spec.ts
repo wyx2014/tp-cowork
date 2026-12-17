@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
+  buildLinuxPackageOpenerSpawnSpec,
   buildLinuxUpdaterSpawnSpec,
   buildWindowsUpdaterSpawnSpec,
   createDesktopTpcoworkHub,
@@ -834,7 +835,127 @@ it('installUpdate independently verifies containment, extension, and SHA-256 bef
     expect(spawned[0]!.args[5]).toBe('dpkg')
     expect(spawned[0]!.args[6]).toBe('/usr/bin/dpkg')
 
-    // 4. Kylin Linux without pkexec does NOT quit and falls back to revealInstaller.
+    // 4. Kylin Linux without pkexec prefers opening the verified `.deb` directly via xdg-open (detached, shell:false) without quitting.
+    spawned.length = 0
+    quitAndLaunchUpdater.mockClear()
+    revealInstaller.mockClear()
+    const linuxXdgOpen = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, () => {}, {
+      platform: 'linux',
+      powerMonitor: null,
+      pendingUpdatesDir: pendingDir,
+      quitAndLaunchUpdater,
+      revealInstaller,
+      spawnUpdater: spawnUpdater as never,
+      findCommand: cmd => (cmd === 'xdg-open' ? '/usr/bin/xdg-open' : cmd === 'gio' ? '/usr/bin/gio' : undefined),
+    })
+    extraAuths.push(linuxXdgOpen)
+
+    const xdgRes = await linuxXdgOpen.installUpdate('0.2.0')
+    expect(xdgRes.ok).toBe(true)
+    expect(xdgRes.mode).toBe('revealed')
+    expect(xdgRes.installerPath).toContain('rel-2-tpcowork-0.2.0.deb')
+    expect(quitAndLaunchUpdater).not.toHaveBeenCalled()
+    expect(revealInstaller).not.toHaveBeenCalled()
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.command).toBe('/usr/bin/xdg-open')
+    expect(spawned[0]!.args).toEqual([xdgRes.installerPath])
+    expect(spawned[0]!.options.shell).toBe(false)
+    expect(spawned[0]!.options.detached).toBe(true)
+    expect(spawned[0]!.options.stdio).toBe('ignore')
+
+    // 5. Kylin Linux without pkexec or xdg-open uses `gio open <realPath>` directly (detached, shell:false).
+    spawned.length = 0
+    quitAndLaunchUpdater.mockClear()
+    revealInstaller.mockClear()
+    const linuxGioOpen = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, () => {}, {
+      platform: 'linux',
+      powerMonitor: null,
+      pendingUpdatesDir: pendingDir,
+      quitAndLaunchUpdater,
+      revealInstaller,
+      spawnUpdater: spawnUpdater as never,
+      findCommand: cmd => (cmd === 'gio' ? '/usr/bin/gio' : undefined),
+    })
+    extraAuths.push(linuxGioOpen)
+
+    const gioRes = await linuxGioOpen.installUpdate('0.2.0')
+    expect(gioRes.ok).toBe(true)
+    expect(gioRes.mode).toBe('revealed')
+    expect(gioRes.installerPath).toContain('rel-2-tpcowork-0.2.0.deb')
+    expect(quitAndLaunchUpdater).not.toHaveBeenCalled()
+    expect(revealInstaller).not.toHaveBeenCalled()
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.command).toBe('/usr/bin/gio')
+    expect(spawned[0]!.args).toEqual(['open', gioRes.installerPath])
+    expect(spawned[0]!.options.shell).toBe(false)
+    expect(spawned[0]!.options.detached).toBe(true)
+
+    // 6. If xdg-open fails to launch, falls through to gio; if both fail (or async error/non-zero exit), falls back to revealInstaller.
+    spawned.length = 0
+    quitAndLaunchUpdater.mockClear()
+    revealInstaller.mockClear()
+    const failingOpenerSpawn = vi.fn((command: string, args: readonly string[], options: Record<string, unknown>) => {
+      spawned.push({ command, args, options })
+      if (command === '/usr/bin/xdg-open') throw new Error('EACCES')
+      return {
+        unref: vi.fn(),
+        on: (event: string, listener: (...args: unknown[]) => void) => {
+          if (event === 'error') listener(new Error('ENOENT'))
+        },
+      }
+    })
+    const linuxOpenerFail = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, () => {}, {
+      platform: 'linux',
+      powerMonitor: null,
+      pendingUpdatesDir: pendingDir,
+      quitAndLaunchUpdater,
+      revealInstaller,
+      spawnUpdater: failingOpenerSpawn as never,
+      findCommand: cmd => (cmd === 'xdg-open' ? '/usr/bin/xdg-open' : cmd === 'gio' ? '/usr/bin/gio' : undefined),
+    })
+    extraAuths.push(linuxOpenerFail)
+
+    const openerFailRes = await linuxOpenerFail.installUpdate('0.2.0')
+    expect(openerFailRes.ok).toBe(true)
+    expect(openerFailRes.mode).toBe('revealed')
+    expect(spawned.map(entry => entry.command)).toEqual(['/usr/bin/xdg-open', '/usr/bin/gio'])
+    expect(quitAndLaunchUpdater).not.toHaveBeenCalled()
+    expect(revealInstaller).toHaveBeenCalledOnce()
+
+    // 7. If xdg-open exits asynchronously with a non-zero code (e.g. no .deb MIME handler), falls back to revealInstaller.
+    spawned.length = 0
+    revealInstaller.mockClear()
+    const exitListeners: Array<(code: number) => void> = []
+    const asyncExitSpawn = vi.fn((command: string, args: readonly string[], options: Record<string, unknown>) => {
+      spawned.push({ command, args, options })
+      return {
+        unref: vi.fn(),
+        on: (event: string, listener: (...args: unknown[]) => void) => {
+          if (event === 'exit') exitListeners.push(listener as (code: number) => void)
+        },
+      }
+    })
+    const linuxAsyncExit = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, () => {}, {
+      platform: 'linux',
+      powerMonitor: null,
+      pendingUpdatesDir: pendingDir,
+      quitAndLaunchUpdater,
+      revealInstaller,
+      spawnUpdater: asyncExitSpawn as never,
+      findCommand: cmd => (cmd === 'xdg-open' ? '/usr/bin/xdg-open' : undefined),
+    })
+    extraAuths.push(linuxAsyncExit)
+
+    const asyncExitRes = await linuxAsyncExit.installUpdate('0.2.0')
+    expect(asyncExitRes.ok).toBe(true)
+    expect(asyncExitRes.mode).toBe('revealed')
+    expect(revealInstaller).not.toHaveBeenCalled()
+    expect(exitListeners).toHaveLength(1)
+    exitListeners[0]!(3)
+    expect(revealInstaller).toHaveBeenCalledOnce()
+
+    // 8. Kylin Linux without pkexec, xdg-open, or gio falls back directly to revealInstaller without quitting.
+    spawned.length = 0
     quitAndLaunchUpdater.mockClear()
     revealInstaller.mockClear()
     const linuxNoPkexec = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, () => {}, {
@@ -853,9 +974,10 @@ it('installUpdate independently verifies containment, extension, and SHA-256 bef
     expect(revealedRes.mode).toBe('revealed')
     expect(revealedRes.installerPath).toContain('rel-2-tpcowork-0.2.0.deb')
     expect(quitAndLaunchUpdater).not.toHaveBeenCalled()
+    expect(spawned).toHaveLength(0)
     expect(revealInstaller).toHaveBeenCalledOnce()
 
-    // Pure Linux spec helper check for apt-get fallback.
+    // Pure Linux spec helper checks for apt-get and desktop package openers.
     const aptSpec = buildLinuxUpdaterSpawnSpec({
       installerPath: debPath,
       pkexecPath: '/usr/bin/pkexec',
@@ -866,6 +988,20 @@ it('installUpdate independently verifies containment, extension, and SHA-256 bef
     expect(aptSpec.options.shell).toBe(false)
     expect(aptSpec.args[5]).toBe('apt-get')
     expect(aptSpec.args[7]).toBe('/opt/TP Cowork Linux/tpcowork-linux')
+
+    const xdgSpec = buildLinuxPackageOpenerSpawnSpec({
+      installerPath: debPath,
+      openerKind: 'xdg-open',
+      openerPath: '/usr/bin/xdg-open',
+    })
+    expect(xdgSpec).toMatchObject({ command: '/usr/bin/xdg-open', args: [debPath], options: { shell: false, detached: true, stdio: 'ignore' } })
+
+    const gioSpec = buildLinuxPackageOpenerSpawnSpec({
+      installerPath: debPath,
+      openerKind: 'gio',
+      openerPath: '/usr/bin/gio',
+    })
+    expect(gioSpec).toMatchObject({ command: '/usr/bin/gio', args: ['open', debPath], options: { shell: false, detached: true, stdio: 'ignore' } })
   } finally {
     await rm(root, { recursive: true, force: true })
   }

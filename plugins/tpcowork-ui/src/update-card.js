@@ -68,13 +68,6 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
   h('polyline', { points: '3.29 7 12 12 20.71 7' }),
   h('line', { x1: 12, y1: 22, x2: 12, y2: 12 }));
 
-  const fileChipIcon = () => h('svg', {
-    width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-    strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', className: 'tpcowork-force-update-file-icon', 'aria-hidden': true,
-  },
-  h('path', { d: 'M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z' }),
-  h('polyline', { points: '14 2 14 8 20 8' }));
-
   const pauseIcon = () => h('svg', {
     width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
     strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
@@ -235,11 +228,7 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
       }
 
       if (forcePhase === 'linux-fallback' || forcePhase === 'revealed') {
-        const fileName = ui.revealed?.fileName || release.fileName || '';
-        if (!fileName) return null;
-        return h('div', { className: 'tpcowork-force-update-file-chip' },
-          fileChipIcon(),
-          h('span', { className: 'tpcowork-force-update-file-name', 'data-testid': 'force-update-file-name', title: fileName }, fileName));
+        return null;
       }
 
       if (hasSavedProgress) {
@@ -276,24 +265,18 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
             'data-testid': isLinux ? 'force-update-reinstall' : 'force-update-restart',
             'data-modal-autofocus': true,
             onClick: () => controller.triggerForceInstall(),
-          }, t(isLinux ? 'forceUpdateReinstall' : isMac ? 'updateOpenInstaller' : 'forceUpdateRestartNow')));
+          }, t(isLinux ? 'forceUpdateOpenInstaller' : isMac ? 'updateOpenInstaller' : 'forceUpdateRestartNow')));
       }
 
       if (forcePhase === 'linux-fallback' || forcePhase === 'revealed') {
-        return h('div', { className: 'tpcowork-force-update-actions tpcowork-force-update-actions-dual' },
+        return h('div', { className: 'tpcowork-force-update-actions' },
           h('button', {
             type: 'button',
             className: 'tpcowork-force-update-btn tpcowork-force-update-btn-primary',
             'data-testid': 'force-update-reinstall',
             'data-modal-autofocus': true,
             onClick: () => controller.triggerForceInstall(),
-          }, t('forceUpdateReinstall')),
-          h('button', {
-            type: 'button',
-            className: 'tpcowork-force-update-btn tpcowork-force-update-btn-secondary',
-            'data-testid': 'force-update-open-folder',
-            onClick: () => controller.revealForceInstaller(),
-          }, t('forceUpdateOpenFolder')));
+          }, t('forceUpdateOpenInstaller')));
       }
 
       return h('div', { className: 'tpcowork-force-update-actions' },
@@ -428,16 +411,10 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
 
     const renderBody = () => {
       if (effectivePhase === 'revealed') {
-        const fileName = ui.revealed?.fileName || release?.fileName || '';
-        const debFile = fileName.endsWith('.deb') ? fileName : '';
         return h('div', { className: 'tpcowork-update-body' },
           h('p', { className: 'tpcowork-update-description' },
             t(isLinux ? 'updateRevealedLinuxBody' : 'updateRevealedGenericBody'),
-            releaseNotesLink ? h(React.Fragment, null, ' ', releaseNotesLink) : null),
-          fileName
-            ? h('div', { className: 'tpcowork-update-command', 'data-testid': 'update-revealed-file' },
-                debFile ? `sudo dpkg -i "${debFile}"` : fileName)
-            : null);
+            releaseNotesLink ? h(React.Fragment, null, ' ', releaseNotesLink) : null));
       }
 
       if (effectivePhase === 'error') {
@@ -549,7 +526,7 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
             className: 'tpcowork-update-btn tpcowork-update-btn-secondary',
             'data-testid': 'update-reveal-again',
             onClick: () => controller.requestInstall(),
-          }, t('updateRevealAgain')));
+          }, t(isLinux ? 'updateOpenInstaller' : 'updateRevealAgain')));
       }
 
       if (effectivePhase === 'error') {

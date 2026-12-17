@@ -37,13 +37,6 @@ function emptyHostState(currentVersion = '') {
   };
 }
 
-function leafFileName(filePath) {
-  if (typeof filePath !== 'string') return '';
-  const normalized = filePath.replace(/\\/gu, '/');
-  const index = normalized.lastIndexOf('/');
-  return index >= 0 ? normalized.slice(index + 1) : normalized;
-}
-
 function unwrapRemoteResult(result) {
   if (result && typeof result === 'object' && 'ok' in result) {
     if (!result.ok) {
@@ -183,7 +176,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     }
   };
 
-  const performInstall = async (preferReveal = false) => {
+  const performInstall = async () => {
     const version = hostState.release?.version;
     if (!version || ui.installing) return { ok: false, error: 'not-ready' };
     clearAutoRestartTimer();
@@ -197,9 +190,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     };
     emit();
     try {
-      const installFn = preferReveal && typeof desktop?.tpcoworkHub?.revealUpdate === 'function'
-        ? desktop.tpcoworkHub.revealUpdate
-        : desktop?.tpcoworkHub?.installUpdate;
+      const installFn = desktop?.tpcoworkHub?.installUpdate;
       if (typeof installFn !== 'function') {
         ui = { ...ui, installing: false, installError: 'unsupported' };
         emit();
@@ -219,10 +210,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
           installing: false,
           installError: null,
           minimized: false,
-          revealed: {
-            installerPath,
-            fileName: leafFileName(installerPath) || hostState.release?.fileName || '',
-          },
+          revealed: { installerPath },
         };
         emit();
         return result;
@@ -704,20 +692,15 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
       if (hostState.forceUpdate) {
         autoInstallAttemptedVersion = hostState.release.version;
       }
-      void performInstall(false);
+      void performInstall();
     },
     triggerForceInstall() {
       if (!hostState.release || ui.installing) return;
       autoInstallAttemptedVersion = hostState.release.version;
-      void performInstall(false);
-    },
-    revealForceInstaller() {
-      if (!hostState.release || ui.installing) return;
-      autoInstallAttemptedVersion = hostState.release.version;
-      void performInstall(true);
+      void performInstall();
     },
     confirmInstall() {
-      void performInstall(false);
+      void performInstall();
     },
     cancelConfirmInstall() {
       ui = { ...ui, confirmRestartOpen: false };
@@ -726,7 +709,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     retryInstallOrDownload() {
       if (ui.installError && hostState.phase === 'ready' && hostState.release) {
         if (hostState.forceUpdate) autoInstallAttemptedVersion = hostState.release.version;
-        void performInstall(false);
+        void performInstall();
         return;
       }
       if (hostState.release) {

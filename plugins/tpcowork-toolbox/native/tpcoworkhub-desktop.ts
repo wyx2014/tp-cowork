@@ -234,6 +234,24 @@ export function buildLinuxUpdaterSpawnSpec(params: {
   }
 }
 
+/** Build a shell-injection-free Linux desktop opener spawn spec for opening a `.deb` package directly. */
+export function buildLinuxPackageOpenerSpawnSpec(params: {
+  readonly installerPath: string
+  readonly openerKind: 'xdg-open' | 'gio'
+  readonly openerPath: string
+}): UpdaterSpawnSpec {
+  return {
+    command: params.openerPath,
+    args: params.openerKind === 'gio' ? ['open', params.installerPath] : [params.installerPath],
+    options: {
+      cwd: dirname(params.installerPath),
+      detached: true,
+      stdio: 'ignore',
+      shell: false,
+    },
+  }
+}
+
 function defaultFocusApp(): void {
   if (typeof electron.app?.focus === 'function') electron.app.focus({ steal: true })
 }
@@ -965,13 +983,77 @@ export class DesktopTpcoworkHub {
     }
 
     if (this.platform === 'linux') {
+      const openOrRevealLinuxFallback = (reason: string): TpcoworkHubInstallUpdateResult => {
+        const openers: Array<{ kind: 'xdg-open' | 'gio'; path: string }> = []
+        const xdgOpenPath = this.findCommand('xdg-open')
+        if (xdgOpenPath) openers.push({ kind: 'xdg-open', path: xdgOpenPath })
+        const gioPath = this.findCommand('gio')
+        if (gioPath) openers.push({ kind: 'gio', path: gioPath })
+
+        const tryOpener = (index: number): TpcoworkHubInstallUpdateResult => {
+          const opener = openers[index]
+          if (!opener) {
+            return revealFallback(index === 0 ? reason : `${reason}-opener-failed`)
+          }
+          const spec = buildLinuxPackageOpenerSpawnSpec({
+            installerPath: realPath,
+            openerKind: opener.kind,
+            openerPath: opener.path,
+          })
+          let failedSync = false
+          let handledFailure = false
+          let returned = false
+          const onOpenerFailed = (event: string, error?: unknown, exitCode?: number): void => {
+            if (handledFailure) return
+            handledFailure = true
+            this.emitLog('warn', 'update.install.linux_opener_failed', `Failed to open Linux package via ${opener.kind}.`, {
+              data: {
+                version,
+                platform: 'linux',
+                opener: opener.kind,
+                reason,
+                event,
+                ...(exitCode === undefined ? {} : { exitCode }),
+              },
+              ...(error === undefined ? {} : { error }),
+            })
+            if (returned) {
+              if (!this.disposed) void tryOpener(index + 1)
+            } else {
+              failedSync = true
+            }
+          }
+          try {
+            const child = this.spawnUpdater(spec.command, spec.args, spec.options)
+            child.on?.('error', error => { onOpenerFailed('error', error) })
+            child.on?.('exit', code => {
+              if (typeof code === 'number' && code !== 0) onOpenerFailed('exit', undefined, code)
+            })
+            if (failedSync) {
+              return tryOpener(index + 1)
+            }
+            child.unref?.()
+            returned = true
+            this.emitLog('info', 'update.install.opened', `Opened verified Linux installer via ${opener.kind} (${reason}).`, {
+              data: { version, platform: 'linux', opener: opener.kind, reason },
+            })
+            return { ok: true, mode: 'revealed', installerPath: realPath }
+          } catch (error) {
+            onOpenerFailed('throw', error)
+            return tryOpener(index + 1)
+          }
+        }
+
+        return tryOpener(0)
+      }
+
       const pkexecPath = this.findCommand('pkexec')
       const dpkgPath = this.findCommand('dpkg')
       const aptPath = this.findCommand('apt-get')
       const toolKind: 'dpkg' | 'apt-get' | null = dpkgPath ? 'dpkg' : aptPath ? 'apt-get' : null
       const toolPath = dpkgPath ?? aptPath
       if (!pkexecPath || !toolKind || !toolPath || typeof this.quitAndLaunchUpdater !== 'function') {
-        return revealFallback(!pkexecPath ? 'no-pkexec' : !toolPath ? 'no-pkg-tool' : 'missing-quit-hook')
+        return openOrRevealLinuxFallback(!pkexecPath ? 'no-pkexec' : !toolPath ? 'no-pkg-tool' : 'missing-quit-hook')
       }
       const relaunchPath = resolveLinuxRelaunchExecutable(this.execPath)
       const spec = buildLinuxUpdaterSpawnSpec({
@@ -996,10 +1078,10 @@ export class DesktopTpcoworkHub {
         })
         return { ok: true, mode: 'launched', installerPath: realPath }
       } catch (error) {
-        this.emitLog('warn', 'update.install.launch_failed_fallback', 'Elevated Linux upgrade failed to launch; falling back to file manager.', {
+        this.emitLog('warn', 'update.install.launch_failed_fallback', 'Elevated Linux upgrade failed to launch; falling back to desktop package opener.', {
           data: { version, platform: 'linux', tool: toolKind }, error,
         })
-        return revealFallback('launch-failed')
+        return openOrRevealLinuxFallback('launch-failed')
       }
     }
 
