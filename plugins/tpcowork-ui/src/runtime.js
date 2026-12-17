@@ -55,6 +55,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
   const ModelControls = createModelControls(React, ReactDOM.createPortal, primitives);
   const feedbackToast = createFloatingToast(React, ReactDOM.createPortal);
   const HelpMenu = createHelpMenu(React, ReactDOM.createPortal, primitives, brandIcon, classes.frame.frame, feedbackToast, appVersion);
+  const UpdateCard = createUpdateCard(React, ReactDOM.createPortal, primitives, feedbackToast);
   // With the archive filter hidden, a view saved as "show" or "only archived" would strand archived rows in the
   // sidebar. The filter lives in the workspace browser's view store, which its slot registration carries.
   const keepArchivedHidden = slots => {
@@ -217,6 +218,24 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
       const account = createTpcoworkHubAccount(window.dshDesktop?.tpcoworkHub,
         channel => ctx.get('remote.toolboxTpcoworkHub')?.selectLoginChannel?.({ channel }));
       ctx.effect(() => () => account.dispose(), 'tpcowork: TpcoworkHub account lifetime');
+      const hasRunningTask = () => {
+        try {
+          const statusMap = ctx.get('uiSession')?.sessionStatus?.getSnapshot?.();
+          if (statusMap && typeof statusMap.entries === 'function') {
+            for (const [sessionId, info] of statusMap.entries()) {
+              if (typeof sessionId === 'string' && sessionId.startsWith('dsh-pet-')) continue;
+              if (info?.running === true) return true;
+            }
+          }
+        } catch { /* Best-effort active task detection. */ }
+        return false;
+      };
+      const updateController = createUpdateController(ctx, account, window.dshDesktop, { appVersion, hasRunningTask });
+      ctx.effect(() => () => updateController.dispose(), 'tpcowork: client update lifetime');
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay', id: 'tpcowork-update-card', locale: 'tpcowork',
+        inject: () => ({ account: account.source, controller: updateController }),
+      }, UpdateCard));
       // The shell owns the root and its child seats. Use its supported overlay with the existing account source.
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay', id: 'tpcowork-login', locale: 'tpcowork', inject: () => ({
@@ -322,7 +341,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
           setInterfacePreference: preferences.setInterfacePreference, refreshPreferences: preferences.refreshPreferences,
           startSignIn: account.startSignIn, cancelSignIn: account.cancelSignIn,
           signOut: account.signOut, refreshAccount: account.refreshAccount, openUsage, usageAvailable, subscribeUsage,
-          runZoom: zoom.run, zoomKeys,
+          runZoom: zoom.run, zoomKeys, onCheckUpdates: updateController.checkForUpdatesManual,
         }),
       }, SettingsLauncher));
       ctx.slots.inject('settings.action', () => ctx.slots.register({
@@ -332,7 +351,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
           setInterfacePreference: preferences.setInterfacePreference, refreshPreferences: preferences.refreshPreferences,
           startSignIn: account.startSignIn, cancelSignIn: account.cancelSignIn,
           signOut: account.signOut, refreshAccount: account.refreshAccount, openUsage, usageAvailable, subscribeUsage,
-          runZoom: zoom.run, zoomKeys,
+          runZoom: zoom.run, zoomKeys, onCheckUpdates: updateController.checkForUpdatesManual,
         }),
       }, SettingsSidebarChrome));
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({

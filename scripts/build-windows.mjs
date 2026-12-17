@@ -47,6 +47,13 @@ export function assertWindowsProtocolRegistration(nsisScript) {
   }
 }
 
+/** Verify NSIS customInstall relaunches the updated application on silent `/S --updated` upgrades. */
+export function assertWindowsSilentUpdateRelaunch(nsisScript) {
+  if (!/\$\{if\}\s+\$\{Silent\}[\s\S]*?\$\{andIf\}\s+\$\{isUpdated\}[\s\S]*?\$\{StdUtils\.ExecShellAsUser\}[^\r\n]*"\$launchLink"[^\r\n]*"--updated"/u.test(nsisScript)) {
+    throw new Error('TP Cowork: Windows installer.nsh must relaunch "$launchLink" after silent /S --updated upgrades')
+  }
+}
+
 /** The TP Cowork Hub the toolbox was built for (`lib/hub.json`), when this build includes the toolbox. */
 export async function builtHub(root = productRoot) {
   try { return { hub: JSON.parse(await readFile(join(root, 'plugins/tpcowork-toolbox/lib/hub.json'), 'utf8')) } }
@@ -101,7 +108,9 @@ export async function buildWindows(argv = process.argv.slice(2)) {
     await runCommand('pnpm', ['install', '--frozen-lockfile'], { cwd: harnessRoot, env: buildEnv })
     if (!values.check) {
       await prepareDesktopBranding()
-      assertWindowsProtocolRegistration(await readFile(join(harnessRoot, 'apps/desktop/scripts/installer.nsh'), 'utf8'))
+      const installerNsh = await readFile(join(harnessRoot, 'apps/desktop/scripts/installer.nsh'), 'utf8')
+      assertWindowsProtocolRegistration(installerNsh)
+      assertWindowsSilentUpdateRelaunch(installerNsh)
     }
     const args = ['run', 'package:desktop:win:x64:unsigned', '--product', productConfig,
       ...(standalone ? ['--standalone'] : []),

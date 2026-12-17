@@ -1,5 +1,11 @@
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
+  buildLinuxUpdaterSpawnSpec,
+  buildWindowsUpdaterSpawnSpec,
   createDesktopTpcoworkHub,
   createTpcoworkHubClient,
   DesktopTpcoworkHub,
@@ -715,4 +721,152 @@ it('recovers waiting/signed-out state with retryable error on exchange failure a
   await vi.waitFor(() => { expect(native.open).toHaveBeenCalledOnce() })
   await retryAuth.cancel()
   expect(await retryStart).toEqual({ status: 'signed_out', phase: 'idle' })
+})
+
+it('installUpdate independently verifies containment, extension, and SHA-256 before launching Windows or Linux updaters', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'tpcowork-native-update-'))
+  const pendingDir = join(root, 'pending-updates')
+  const outsideDir = join(root, 'outside')
+  await mkdir(pendingDir, { recursive: true })
+  await mkdir(outsideDir, { recursive: true })
+
+  try {
+    const exeBytes = Buffer.from('verified-windows-nsis-installer')
+    const exeHash = createHash('sha256').update(exeBytes).digest('hex')
+    const exePath = join(pendingDir, 'rel-1-tpcowork-0.2.0.exe')
+    await writeFile(exePath, exeBytes)
+
+    const debBytes = Buffer.from('verified-kylin-linux-deb-package')
+    const debHash = createHash('sha256').update(debBytes).digest('hex')
+    const debPath = join(pendingDir, 'rel-2-tpcowork-0.2.0.deb')
+    await writeFile(debPath, debBytes)
+
+    const outsideExe = join(outsideDir, 'evil.exe')
+    await writeFile(outsideExe, exeBytes)
+    const symlinkExe = join(pendingDir, 'rel-sym.exe')
+    await symlink(outsideExe, symlinkExe)
+
+    // 1. Reject symlink escape, path traversal, wrong extension, and post-write tampering.
+    let preparedPayload: Record<string, unknown> = {
+      version: '0.2.0', fileName: 'rel-sym.exe', installerPath: symlinkExe, sha256: exeHash, platform: 'windows',
+    }
+    const updateInvoke = vi.fn(async (method: string) => {
+      if (method === 'preparedUpdate') return preparedPayload
+      throw new Error(`unexpected ${method}`)
+    })
+    const quitAndLaunchUpdater = vi.fn(async (launch: () => void) => { launch() })
+    const revealInstaller = vi.fn()
+    const spawned: Array<{ command: string; args: readonly string[]; options: Record<string, unknown> }> = []
+    const spawnUpdater = vi.fn((command: string, args: readonly string[], options: Record<string, unknown>) => {
+      spawned.push({ command, args, options })
+      return { unref: vi.fn(), on: vi.fn() }
+    })
+
+    const winUpdater = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, () => {}, {
+      platform: 'win32',
+      powerMonitor: null,
+      pendingUpdatesDir: pendingDir,
+      quitAndLaunchUpdater,
+      revealInstaller,
+      spawnUpdater: spawnUpdater as never,
+      windowsPowerShellPath: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    })
+    extraAuths.push(winUpdater)
+
+    expect(await winUpdater.installUpdate('0.2.0')).toEqual({ ok: false, error: 'invalid-path' })
+    preparedPayload = { version: '0.2.0', fileName: 'evil.exe', installerPath: join(pendingDir, '..', 'outside', 'evil.exe'), sha256: exeHash, platform: 'windows' }
+    expect(await winUpdater.installUpdate('0.2.0')).toEqual({ ok: false, error: 'invalid-path' })
+    preparedPayload = { version: '0.2.0', fileName: 'rel-2.deb', installerPath: debPath, sha256: debHash, platform: 'windows' }
+    expect(await winUpdater.installUpdate('0.2.0')).toEqual({ ok: false, error: 'invalid-extension' })
+    preparedPayload = { version: '0.2.0', fileName: 'rel-1.exe', installerPath: exePath, sha256: '0'.repeat(64), platform: 'windows' }
+    expect(await winUpdater.installUpdate('0.2.0')).toEqual({ ok: false, error: 'checksum-mismatch' })
+    expect(quitAndLaunchUpdater).not.toHaveBeenCalled()
+    expect(spawnUpdater).not.toHaveBeenCalled()
+
+    // 2. Valid Windows installer launches via quitAndLaunchUpdater with shell:false and env-passed path (zero interpolation).
+    preparedPayload = { version: '0.2.0', fileName: 'rel-1-tpcowork-0.2.0.exe', installerPath: exePath, sha256: exeHash, platform: 'windows' }
+    const winRes = await winUpdater.installUpdate('0.2.0')
+    expect(winRes.ok).toBe(true)
+    expect(winRes.mode).toBe('launched')
+    expect(quitAndLaunchUpdater).toHaveBeenCalledOnce()
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.command).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+    expect(spawned[0]!.options.shell).toBe(false)
+    expect(spawned[0]!.options.detached).toBe(true)
+    expect(spawned[0]!.options.windowsHide).toBe(true)
+    expect((spawned[0]!.options.env as Record<string, string>).TPCOWORK_UPDATE_EXE).toContain('rel-1-tpcowork-0.2.0.exe')
+    expect(spawned[0]!.args.join(' ')).not.toContain(exePath)
+
+    // Direct Windows fallback spec when PowerShell is unavailable passes /S --updated --force-run directly.
+    const directWinSpec = buildWindowsUpdaterSpawnSpec(exePath, null)
+    expect(directWinSpec.command).toBe(exePath)
+    expect(directWinSpec.args).toEqual(['/S', '--updated', '--force-run'])
+    expect(directWinSpec.options.shell).toBe(false)
+
+    // 3. Kylin Linux with pkexec + dpkg uses quitAndLaunchUpdater with positional argv (zero shell interpolation).
+    spawned.length = 0
+    quitAndLaunchUpdater.mockClear()
+    revealInstaller.mockClear()
+    preparedPayload = { version: '0.2.0', fileName: 'rel-2-tpcowork-0.2.0.deb', installerPath: debPath, sha256: debHash, platform: 'linux' }
+    const linuxUpdater = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, () => {}, {
+      platform: 'linux',
+      powerMonitor: null,
+      pendingUpdatesDir: pendingDir,
+      quitAndLaunchUpdater,
+      revealInstaller,
+      spawnUpdater: spawnUpdater as never,
+      findCommand: cmd => (cmd === 'pkexec' ? '/usr/bin/pkexec' : cmd === 'dpkg' ? '/usr/bin/dpkg' : undefined),
+    })
+    extraAuths.push(linuxUpdater)
+
+    const linuxRes = await linuxUpdater.installUpdate('0.2.0')
+    expect(linuxRes.ok).toBe(true)
+    expect(linuxRes.mode).toBe('launched')
+    expect(quitAndLaunchUpdater).toHaveBeenCalledOnce()
+    expect(revealInstaller).not.toHaveBeenCalled()
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.command).toBe('/bin/sh')
+    expect(spawned[0]!.options.shell).toBe(false)
+    expect(spawned[0]!.args[0]).toBe('-c')
+    expect(spawned[0]!.args[1]).not.toContain(debPath)
+    expect(spawned[0]!.args[3]).toContain('rel-2-tpcowork-0.2.0.deb')
+    expect(spawned[0]!.args[4]).toBe('/usr/bin/pkexec')
+    expect(spawned[0]!.args[5]).toBe('dpkg')
+    expect(spawned[0]!.args[6]).toBe('/usr/bin/dpkg')
+
+    // 4. Kylin Linux without pkexec does NOT quit and falls back to revealInstaller.
+    quitAndLaunchUpdater.mockClear()
+    revealInstaller.mockClear()
+    const linuxNoPkexec = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, () => {}, {
+      platform: 'linux',
+      powerMonitor: null,
+      pendingUpdatesDir: pendingDir,
+      quitAndLaunchUpdater,
+      revealInstaller,
+      spawnUpdater: spawnUpdater as never,
+      findCommand: () => undefined,
+    })
+    extraAuths.push(linuxNoPkexec)
+
+    const revealedRes = await linuxNoPkexec.installUpdate('0.2.0')
+    expect(revealedRes.ok).toBe(true)
+    expect(revealedRes.mode).toBe('revealed')
+    expect(revealedRes.installerPath).toContain('rel-2-tpcowork-0.2.0.deb')
+    expect(quitAndLaunchUpdater).not.toHaveBeenCalled()
+    expect(revealInstaller).toHaveBeenCalledOnce()
+
+    // Pure Linux spec helper check for apt-get fallback.
+    const aptSpec = buildLinuxUpdaterSpawnSpec({
+      installerPath: debPath,
+      pkexecPath: '/usr/bin/pkexec',
+      toolKind: 'apt-get',
+      toolPath: '/usr/bin/apt-get',
+      relaunchPath: '/opt/TP Cowork Linux/tpcowork-linux',
+    })
+    expect(aptSpec.options.shell).toBe(false)
+    expect(aptSpec.args[5]).toBe('apt-get')
+    expect(aptSpec.args[7]).toBe('/opt/TP Cowork Linux/tpcowork-linux')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { assertWindowsProtocolRegistration, buildWindows, collectWindowsInstallers, standaloneBuildVersion } from '../build-windows.mjs'
-import { windowsProtocolRegistration } from '../desktop-branding.mjs'
+import { assertWindowsProtocolRegistration, assertWindowsSilentUpdateRelaunch, buildWindows, collectWindowsInstallers, standaloneBuildVersion } from '../build-windows.mjs'
+import { windowsProtocolRegistration, windowsSilentUpdateRelaunch } from '../desktop-branding.mjs'
 import { runCommand } from '../package-command.mjs'
 import { stageCoreBundle } from '../stage-core-bundle.mjs'
 import { withStagedWindowsApplication } from '../stage-windows-smoke.mjs'
@@ -180,4 +180,22 @@ test('Windows NSIS protocol registration writes Software\\Classes\\dsh passing "
   const missingArg = branded.replaceAll('"%1"', '')
   assert.throws(() => assertWindowsProtocolRegistration(missingArg), /"%1"/u)
   assert.throws(() => windowsProtocolRegistration(missingArg), /without passing "%1"/u)
+})
+
+test('Windows NSIS silent upgrade relaunch runs ExecShellAsUser on /S --updated without duplicating --force-run', () => {
+  const baseNsis = [
+    '!macro customInstall',
+    '  WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" InstallLocation "$INSTDIR"',
+    '!macroend',
+    '',
+  ].join('\n')
+  const branded = windowsSilentUpdateRelaunch(windowsProtocolRegistration(baseNsis))
+  assert.doesNotThrow(() => assertWindowsProtocolRegistration(branded))
+  assert.doesNotThrow(() => assertWindowsSilentUpdateRelaunch(branded))
+  assert.match(branded, /\$\{if\}\s+\$\{Silent\}\n\s+\$\{andIf\}\s+\$\{isUpdated\}\n\s+\$\{andIfNot\}\s+\$\{isForceRun\}/u)
+  assert.match(branded, /\$\{StdUtils\.ExecShellAsUser\} \$0 "\$launchLink" "open" "--updated"/u)
+  assert.doesNotMatch(branded, /!insertmacro\s+StartApp/u, 'must not re-expand StartApp macro and duplicate Var /GLOBAL startAppArgs')
+  assert.equal(windowsSilentUpdateRelaunch(branded), branded, 'silent update relaunch transform must be idempotent')
+  assert.throws(() => assertWindowsSilentUpdateRelaunch(baseNsis), /relaunch "\$launchLink"/u)
+  assert.throws(() => windowsSilentUpdateRelaunch('; empty'), /Missing Windows NSIS customInstall macro/u)
 })

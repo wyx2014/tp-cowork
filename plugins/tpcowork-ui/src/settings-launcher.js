@@ -19,7 +19,7 @@ export function createSettingsLauncher(React, primitives) {
   const noZoom = selector => selector({ available: false, level: 0, min: -3, max: 5 });
   return function SettingsLauncher({ wide, settingsShortcut, openSettings, useTpcoworkHub, useInterfacePreferences,
     setInterfacePreference, refreshPreferences, startSignIn, cancelSignIn, signOut, refreshAccount, openUsage, usageAvailable = () => false, subscribeUsage,
-    useWindowZoom = noZoom, runZoom, zoomKeys, t }) {
+    useWindowZoom = noZoom, runZoom, zoomKeys, onCheckUpdates, t }) {
     const [open, setOpen] = React.useState(false);
     const [usageError, setUsageError] = React.useState(false);
     const [preferenceError, setPreferenceError] = React.useState(false);
@@ -50,6 +50,7 @@ export function createSettingsLauncher(React, primitives) {
       setPreferenceError(false); setUsageError(false);
       if (id.startsWith('zoom:')) void runZoom?.(id.slice(5));
       else if (id === 'usage') { if (openUsage?.() === false) { setUsageError(true); setOpen(true); } }
+      else if (id === 'check-updates') void onCheckUpdates?.();
       else if (id === 'signin') void startSignIn().then(state => { if (state.error) setOpen(true); });
       else if (id === 'cancel') void cancelSignIn();
       else if (id === 'signout') void signOut().then(state => { if (state.error) setOpen(true); });
@@ -92,8 +93,9 @@ export function createSettingsLauncher(React, primitives) {
                 const keys = zoomKeys?.(action);
                 return { id: `zoom:${action}`, label: t(label), disabled, icon: zoomIcons[action](), ...(keys ? { shortcut: { keys } } : {}) };
               }) }] : []),
-          ...(hasUsage ? [{ type: 'separator', id: 'usage-separator' },
-            { id: 'usage', label: t('usageStats'), icon: referenceIcon('chart-column', ['M3 3v16a2 2 0 0 0 2 2h16', 'M18 17V9', 'M13 17V5', 'M8 17v-3']) }] : []),
+          ...((hasUsage || (signedIn && typeof onCheckUpdates === 'function')) ? [{ type: 'separator', id: 'usage-separator' }] : []),
+          ...(hasUsage ? [{ id: 'usage', label: t('usageStats'), icon: referenceIcon('chart-column', ['M3 3v16a2 2 0 0 0 2 2h16', 'M18 17V9', 'M13 17V5', 'M8 17v-3']) }] : []),
+          ...(signedIn && typeof onCheckUpdates === 'function' ? [{ id: 'check-updates', label: t('checkForUpdates'), icon: referenceIcon('refresh-cw', ['M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8', 'M21 3v5h-5', 'M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16', 'M8 16H3v5']) }] : []),
           { type: 'separator', id: 'signin-separator' },
           ...(account.phase === 'waiting'
             ? [{ id: 'cancel', label: t('cancelSignIn'), icon: h(IconUserOutlineMedium, { size: 16 }) }]

@@ -41,6 +41,14 @@ Host 使用验证通过的 token 请求 `users:me`，验证用户资料后才写
 
 multipart 字段沿用参考：slug/displayName/version/changelog/visibility/category/tags，以及保留相对路径的 files。slug 必须与 SKILL.md canonical name 一致，避免上传后名称不匹配。服务返回的 publish fingerprint 视为不透明值，不错误套用 T2 安装指纹算法；确认 fileCount/IDs 后只报告上传受理，不能据此声称已审核或公开。显式失败、拒绝、非 JSON、断网和超时分别处理。发送后的取消/不明结果提示先检查商店，不自动重发。上传 requestId 在本 Host 生命周期内重放同一结果/错误，输入不同拒绝；不承诺重启后或服务端幂等，`Idempotency-Key` 仅为附加请求提示。
 
+## 客户端在线更新
+
+Host 侧更新状态机位于 `src/host/tpcoworkhub/updater.ts`（配合 `semver.ts` 与 `update-paths.ts`），复用已登录用户的 `hubApiUrl` 与 `Authorization: Bearer <token>` 请求 SkillHub 发布接口：
+
+- **检查更新**：`GET /tpcoworkapi/client-releases/check?platform=<windows|linux|macos>&arch=<x64|arm64>&currentVersion=<appVersion>`（兼容 `body.data ?? body`），客户端本地再次按标准 SemVer（含 `-rc.N`）核对 `release.version > currentVersion`。登录态确认为 `signed_in` 后延迟 10 秒自动静默检查一次，随后每 30 分钟定期检查，休眠唤醒或窗口切回距上次检查满 15 分钟时补查；支持用户手动检查（已是最新版时返回 `upToDateNotice: true`）。登出、切号或收到 `401` 时立即中止进行中的下载并重置状态。
+- **断点续传与校验**：安装包落盘在用户受控目录 `pending-updates/`，文件名为安全清洗后的 `<release.id>-<fileName>`，下载期间写入 `.part` 临时文件并自动携带 `Range: bytes=<offset>-` 续传 `206 Partial Content`（对 `200`/`416` 自动清空重下），约每 200ms 经专用 `toolboxTpcoworkHub/watchUpdateState` 流推送进度（不触发 `toolbox/changed` 账号刷新）。下载完成后流式计算 SHA-256 并与 `release.sha256` 逐字节比对：通过后原子重命名去掉 `.part` 并清理同目录旧安装包进入 `ready`；不匹配则立即删除损坏文件并进入 `error`。若本地已存在目标版本且 SHA-256 校验通过的正式安装包，检查时直接进入 `ready` 免重复下载。
+- **原生安全安装拉起**：渲染进程仅传入版本号调用 `window.dshDesktop.tpcoworkHub.installUpdate(version)`，绝不传递本地路径。桌面主进程桥接 `native/tpcoworkhub-desktop.ts` 调用 Host 的 owner-only RPC `preparedUpdate({ version })` 取回安装包路径后，再次独立校验 `realpath` 位于 `pending-updates/` 内、拒绝符号链接逃逸与跨平台扩展名（`win32` 仅 `.exe`、`linux` 仅 `.deb`），并再次流式复核 SHA-256。随后按平台以 `shell: false` 传参数组执行安装：Windows 经 `options.quitAndLaunchUpdater` 退出后延迟等待文件锁释放再执行静默升级 `/S --updated --force-run`（`scripts/desktop-branding.mjs` 同时为 NSIS `customInstall` 补齐 `/S --updated` 自启逻辑）；麒麟 Linux 优先通过 `pkexec` + `dpkg`/`apt-get` 图形提权覆盖安装并以非 root 用户拉起新版，若无 `pkexec` 或拉起失败则不退出客户端，改调 `options.revealInstaller(installerPath)` 打开文件管理器定位 `.deb` 包。
+
 ## 验证
 
 在本任务隔离 worktree 安装依赖（独立 store、copy），运行原生构建与 Host 构建后：

@@ -1,7 +1,7 @@
 /** Browser-only endpoint contributions; API signatures remain owned by contracts. */
 import { z } from 'zod'
-import type { InvocationDescriptor, RemoteResult, TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
-import type { McpApi, TpcoworkHubApi, SkillsApi, TaskSubmissionApi, TeamsApi, SkillItem } from '../contracts/index.ts'
+import type { InvocationDescriptor, RemoteResult, RemoteStreamHandle, TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
+import type { ClientUpdateState, McpApi, TpcoworkHubApi, SkillsApi, TaskSubmissionApi, TeamsApi, SkillItem } from '../contracts/index.ts'
 import { remoteContribution as skillsContribution } from '../host/skills/remote.ts'
 import type { InstallerModuleApi } from '../host/skills/remote.ts'
 // Pure public schema: Host permits incomplete stored definitions for editing.
@@ -17,7 +17,9 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertClientRemote {
     toolboxMcp: RemoteApi<McpApi>
     toolboxTeams: RemoteApi<TeamsApi>
-    toolboxTpcoworkHub: RemoteApi<TpcoworkHubApi>
+    toolboxTpcoworkHub: RemoteApi<TpcoworkHubApi> & {
+      watchUpdateState(signal: AbortSignal): RemoteStreamHandle<ClientUpdateState, never>
+    }
     toolboxTasks: RemoteApi<TaskSubmissionApi>
   }
 }
