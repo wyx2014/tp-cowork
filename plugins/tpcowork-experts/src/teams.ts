@@ -82,7 +82,7 @@ export interface TeamRuntimeFacts {
   scriptsDir: string
 }
 
-export const bundledTeamIds = ['asset-research-team', 'supply-chain-bottleneck-team'] as const
+export const bundledTeamIds = ['asset-research-team'] as const
 export const defaultResources = fileURLToPath(new URL('../resources/expert-teams/', import.meta.url))
 
 /** Resolve shipped helper scripts outside Electron ASAR so subprocess Python can execute them. */

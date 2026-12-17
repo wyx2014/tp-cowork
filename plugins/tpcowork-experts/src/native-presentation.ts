@@ -52,7 +52,7 @@ export function nameTeamSession(session: Session, team: TeamDefinition, prompt: 
   if (prose.startsWith(`@${team.name}`)) prose = prose.slice(team.name.length + 1).trimStart()
   prose = prose.replace(/^(?:(?:@|#MCP\[)[^\n]*\r?\n\s*)+/, '')
   const topic = Array.from(prose.replace(/\s+/g, ' ')).slice(0, 48).join('')
-  const name = team.id === 'asset-research-team' ? '个股研究' : '供应链研究'
+  const name = team.id === 'asset-research-team' ? '个股研究' : team.name
   // DSH permits titles without model-visible message seqs only as explicit application renames.
   session.append('session/title', { title: topic ? `${name} · ${topic}` : team.name, messageSeqs: [], source: { kind: 'user' } })
 }

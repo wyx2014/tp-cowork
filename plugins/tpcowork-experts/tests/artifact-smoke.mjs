@@ -91,7 +91,7 @@ try {
   const admission = await ctx.plugin(teams)
   const peer = new Peer(ctx, { principal: { kind: 'owner' } })
   const catalog = await ctx.typertGateway.invoke({ peer, namespace: 'toolboxTeams', method: 'inventory', args: {} })
-  assert.deepEqual(catalog.items.map(row => row.id), ['asset-research-team', 'supply-chain-bottleneck-team'])
+  assert.deepEqual(catalog.items.map(row => row.id), ['asset-research-team'])
   assert.ok(catalog.items.every(row => row.readiness.state === 'blocked'))
   const snapshot = await ctx.typertGateway.invoke({ peer, namespace: 'experts', method: 'snapshot', args: { request: { sessionId: 'cold-empty' } } })
   assert.deepEqual(snapshot, { run: null, status: null })

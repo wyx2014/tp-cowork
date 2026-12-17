@@ -391,19 +391,12 @@ describe('toolbox user paths', () => {
     expect(api.prepareTeam).toHaveBeenLastCalledWith(team, `${t('teamStockFinancialTask')}\n\n${t('teamResearchDelivery')}`)
     expect(screen.queryByRole('dialog')).toBeNull()
   })
-  it('uses supply-chain examples for the supply team and keeps unknown teams usable without borrowed cases', () => {
+  it('keeps unknown teams usable without borrowed stock-research cases', () => {
     const api = actions(), current = catalog()
-    const team = { ...current.teams.items[0]!, id: 'supply-chain-bottleneck-team', name: 'Supply chain team' }
-    const props = { load: { value: { ...current.teams, items: [team] }, failed: false, loading: false }, available: true, query: '', t, actions: api }
-    const view = render(React.createElement(Teams, props))
+    const custom = { ...current.teams.items[0]!, id: 'custom-team', name: 'Custom team' }
+    render(React.createElement(Teams, { load: { value: { ...current.teams, items: [custom] }, failed: false, loading: false }, available: true, query: '', t, actions: api }))
     fireEvent.click(screen.getByRole('button', { name: 'Details' }))
     expect(screen.queryByRole('button', { name: t('teamStockCaseOne') })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: t('teamSupplyExampleTwo') }))
-    expect(api.prepareTeam).toHaveBeenLastCalledWith(team, `${t('teamSupplyAiTask')}\n\n${t('teamResearchDelivery')}`)
-    fireEvent.click(screen.getByRole('button', { name: 'Back to list' }))
-    const custom = { ...team, id: 'custom-team', name: 'Custom team' }
-    view.rerender(React.createElement(Teams, { ...props, load: { ...props.load, value: { ...current.teams, items: [custom] } } }))
-    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
     expect(screen.queryByRole('heading', { name: t('teamCases') })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Use team' }))
     expect(api.prepareTeam).toHaveBeenLastCalledWith(custom, t('teamPrompt'))

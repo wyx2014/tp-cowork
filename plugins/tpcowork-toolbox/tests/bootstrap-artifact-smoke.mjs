@@ -69,7 +69,7 @@ try {
   assert.deepEqual((await ctx.toolbox.describe()).modules, { skills: true, installer: true, mcp: true, teams: true, tpcoworkhub: true })
   assert.deepEqual(await ctx.toolboxTpcoworkHub.account(), { configured: false, writable: true, state: 'signed_out' })
   const teams = await ctx.typertGateway.invoke({ peer, namespace: 'toolboxTeams', method: 'inventory', args: {} })
-  assert.deepEqual(teams.items.map(item => item.id), ['asset-research-team', 'supply-chain-bottleneck-team'])
+  assert.deepEqual(teams.items.map(item => item.id), ['asset-research-team'])
   assert.ok(teams.items.every(item => item.readiness.state === 'blocked'))
   const items = (await ctx.toolboxSkills.inventory({})).items
   const bundledNames = (await readdir(resolve(root, 'resources/skills'), { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
@@ -95,7 +95,7 @@ try {
   const description = await partial.toolbox.describe()
   assert.ok(Object.values(description.modules).every(Boolean))
   assert.deepEqual(description.initialization.issues, [{ kind: 'skill', resourceId: 'summarize', code: 'skills/invalid-frontmatter' }])
-  assert.equal((await partial.toolboxTeams.inventory()).items.length, 2)
+  assert.equal((await partial.toolboxTeams.inventory()).items.length, 1)
   assert.deepEqual((await partial.toolboxMcp.inventory()).items, [])
   const session = partial.sessions.create()
   const choices = await partial.toolboxTasks.selection({ sessionId: session.id })
@@ -105,7 +105,7 @@ try {
   const partialPeer = new Peer(partial, { principal: { kind: 'owner' } })
   const repaired = await partial.typertGateway.invoke({ peer: partialPeer, namespace: 'toolbox', method: 'retryInitialization', args: {} })
   assert.deepEqual(repaired.initialization, { state: 'ready', issues: [] })
-  console.log(`Compiled toolbox + experts: TpcoworkHub, two teams, ${bundledNames.length} complete skills, empty signed-out MCP list, unchanged restart, partial upgrade and retry passed.`)
+  console.log(`Compiled toolbox + experts: TpcoworkHub, one team, ${bundledNames.length} complete skills, empty signed-out MCP list, unchanged restart, partial upgrade and retry passed.`)
 } finally {
   for (const ctx of contexts) await ctx.fiber.dispose()
   await rm(home, { recursive: true, force: true }); hook.deregister()
