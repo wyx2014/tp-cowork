@@ -187,7 +187,7 @@ it('renders available -> downloading -> verifying -> ready states, minimize pill
   expect(screen.getByTestId('update-card').getAttribute('data-phase')).toBe('downloading')
   expect(screen.getByTestId('update-progress-text').textContent).toBe('下载中... 8%')
 
-  // Minimize via "—" button -> turns into bottom-left pill showing "更新 8%".
+  // Minimize via "—" button -> turns into bottom-right pill showing "更新 8%".
   fireEvent.click(screen.getByTestId('update-minimize'))
   expect(screen.queryByTestId('update-card')).toBeNull()
   const pill = screen.getByTestId('update-pill')
@@ -316,4 +316,24 @@ it('renders English locale cleanly', async () => {
   expect(within(card).getByText('Update available')).toBeTruthy()
   expect(within(card).getByText('Update now')).toBeTruthy()
   expect(within(card).getByText('Release notes')).toBeTruthy()
+})
+
+it('anchors the update card and minimized pill to the bottom-right corner across desktop and narrow viewports', () => {
+  const styles = readFileSync(resolve(import.meta.dirname, '../styles.css'), 'utf8')
+  const anchorMatch = styles.match(/body\[data-tpcowork-ui\] \.tpcowork-update-anchor \{([\s\S]*?)\}/u)
+  expect(anchorMatch).toBeTruthy()
+  const anchorRule = anchorMatch![1]
+  expect(anchorRule).toContain('left: auto;')
+  expect(anchorRule).toContain('right: 20px;')
+  expect(anchorRule).toContain('bottom: 20px;')
+  expect(anchorRule).toContain('display: flex;')
+  expect(anchorRule).toContain('flex-direction: column;')
+  expect(anchorRule).toContain('align-items: flex-end;')
+
+  const mobileMatch = styles.match(/@media \(max-width: 520px\) \{\s*body\[data-tpcowork-ui\] \.tpcowork-update-anchor \{([\s\S]*?)\n\}/u)
+  expect(mobileMatch).toBeTruthy()
+  expect(mobileMatch![1]).toContain('right: 12px;')
+  expect(mobileMatch![1]).toContain('bottom: 16px;')
+  expect(mobileMatch![1]).toContain('align-items: flex-end;')
+  expect(mobileMatch![1]).toContain('width: 100%;')
 })

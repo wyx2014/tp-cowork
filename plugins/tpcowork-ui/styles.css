@@ -1965,13 +1965,17 @@ body[data-tpcowork-ui] [style*="--dsh-workspace-indent"]:has(> * [data-row-key="
   display: none !important;
 }
 
-/* Orca-style bottom-left minimizable client update card, corner pill, and release notes modal. */
+/* Orca-style bottom-right minimizable client update card, corner pill, and release notes modal. */
 body[data-tpcowork-ui] .tpcowork-update-anchor {
   position: fixed;
-  left: 14px;
-  bottom: 62px;
+  left: auto;
+  right: 20px;
+  bottom: 20px;
   z-index: 40;
-  max-width: calc(100vw - 28px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: calc(100vw - 40px);
   pointer-events: none;
   -webkit-app-region: no-drag;
 }
@@ -2358,8 +2362,9 @@ body[data-tpcowork-ui] .tpcowork-update-modal-footer {
   body[data-tpcowork-ui] .tpcowork-update-anchor {
     left: 12px;
     right: 12px;
-    bottom: 62px;
+    bottom: 16px;
     max-width: none;
+    align-items: flex-end;
   }
   body[data-tpcowork-ui] .tpcowork-update-card {
     width: 100%;

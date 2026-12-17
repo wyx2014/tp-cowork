@@ -1,4 +1,4 @@
-/** Orca-style bottom-left minimizable client update card, corner pill, and release notes dialog. */
+/** Orca-style bottom-right minimizable client update card, corner pill, and release notes dialog. */
 function formatFileSize(bytes) {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
