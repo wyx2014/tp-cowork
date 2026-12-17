@@ -5,6 +5,17 @@ const RECONNECT_FIRST_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 const FALLBACK_POLL_MS = 300;
 const TOAST_DURATION_MS = 3_500;
+const FORCE_AUTO_RESTART_SECONDS = 3;
+const FORCE_AUTO_RESTART_TICK_MS = 1_000;
+const DEFERRED_TASK_POLL_MS = 500;
+
+function formatLocalCalendarDate(timestampMs) {
+  const date = new Date(timestampMs);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 function emptyHostState(currentVersion = '') {
   return {
@@ -20,6 +31,9 @@ function emptyHostState(currentVersion = '') {
     dismissedVersion: null,
     checkedAt: null,
     upToDateNotice: false,
+    forceUpdate: false,
+    versionsBehind: 0,
+    pendingForceOnNextOpen: false,
   };
 }
 
@@ -45,7 +59,15 @@ function unwrapRemoteResult(result) {
 export function createUpdateController(ctx, account, desktop, options = {}) {
   const defaultVersion = typeof options.appVersion === 'string' ? options.appVersion : '';
   const hasRunningTask = typeof options.hasRunningTask === 'function' ? options.hasRunningTask : () => false;
+  const subscribeRunningTask = typeof options.subscribeRunningTask === 'function' ? options.subscribeRunningTask : null;
   const now = typeof options.now === 'function' ? options.now : () => Date.now();
+  const localDate = typeof options.localDate === 'function' ? options.localDate : formatLocalCalendarDate;
+  const autoRestartInitialSeconds = typeof options.autoRestartSeconds === 'number' && options.autoRestartSeconds > 0
+    ? Math.floor(options.autoRestartSeconds)
+    : FORCE_AUTO_RESTART_SECONDS;
+  const autoRestartTickMs = typeof options.autoRestartTickMs === 'number' && options.autoRestartTickMs > 0
+    ? options.autoRestartTickMs
+    : FORCE_AUTO_RESTART_TICK_MS;
   const targetWindow = options.win ?? (typeof window !== 'undefined' ? window : undefined);
   const targetDocument = options.doc ?? (typeof document !== 'undefined' ? document : undefined);
 
@@ -54,7 +76,13 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
   let toastSeq = 0;
   let toastTimer = null;
   let pollTimer = null;
+  let autoRestartTimer = null;
+  let autoRestartVersion = null;
+  let autoInstallAttemptedVersion = null;
+  let deferredTaskPollTimer = null;
+  let forceLockEngaged = false;
   let lastWakeNudgeAt = 0;
+  let lastWakeNudgeDate = null;
   let disposed = false;
   let activeRpc = null;
   let streamCleanup = null;
@@ -62,6 +90,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
   let ui = {
     minimized: false,
     releaseNotesOpen: false,
+    forceNotesExpanded: false,
     confirmRestartOpen: false,
     installing: false,
     revealed: null,
@@ -69,6 +98,8 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     errorDismissed: false,
     upToDateToast: null,
     checkingManual: false,
+    forceLockDeferred: false,
+    autoRestartSeconds: null,
   };
 
   let snapshot = { host: hostState, ui };
@@ -81,10 +112,40 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     }
   };
 
+  const isAuthenticated = () => {
+    const snap = account?.source?.getSnapshot?.();
+    return snap?.status === 'signed_in' && (snap?.phase === undefined || snap?.phase === 'idle');
+  };
+
+  const isForceLockVisible = () => Boolean(
+    !disposed
+    && isAuthenticated()
+    && hostState.forceUpdate
+    && hostState.release
+    && hostState.phase !== 'idle'
+    && hostState.phase !== 'checking'
+    && !ui.forceLockDeferred,
+  );
+
   const clearToastTimer = () => {
     if (toastTimer !== null) {
       clearTimeout(toastTimer);
       toastTimer = null;
+    }
+  };
+
+  const clearAutoRestartTimer = () => {
+    if (autoRestartTimer !== null) {
+      clearInterval(autoRestartTimer);
+      autoRestartTimer = null;
+    }
+    autoRestartVersion = null;
+  };
+
+  const stopDeferredTaskPoll = () => {
+    if (deferredTaskPollTimer !== null) {
+      clearInterval(deferredTaskPollTimer);
+      deferredTaskPollTimer = null;
     }
   };
 
@@ -122,42 +183,255 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     }
   };
 
-  const applyHostState = next => {
-    if (disposed || !next || typeof next !== 'object') return;
+  const performInstall = async (preferReveal = false) => {
+    const version = hostState.release?.version;
+    if (!version || ui.installing) return { ok: false, error: 'not-ready' };
+    clearAutoRestartTimer();
+    ui = {
+      ...ui,
+      confirmRestartOpen: false,
+      installing: true,
+      installError: null,
+      errorDismissed: false,
+      autoRestartSeconds: null,
+    };
+    emit();
+    try {
+      const installFn = preferReveal && typeof desktop?.tpcoworkHub?.revealUpdate === 'function'
+        ? desktop.tpcoworkHub.revealUpdate
+        : desktop?.tpcoworkHub?.installUpdate;
+      if (typeof installFn !== 'function') {
+        ui = { ...ui, installing: false, installError: 'unsupported' };
+        emit();
+        return { ok: false, error: 'unsupported' };
+      }
+      const result = await installFn(version);
+      if (disposed) return result;
+      if (result?.ok && result.mode === 'launched') {
+        ui = { ...ui, installing: true, installError: null, revealed: null };
+        emit();
+        return result;
+      }
+      if (result?.ok && result.mode === 'revealed') {
+        const installerPath = typeof result.installerPath === 'string' ? result.installerPath : '';
+        ui = {
+          ...ui,
+          installing: false,
+          installError: null,
+          minimized: false,
+          revealed: {
+            installerPath,
+            fileName: leafFileName(installerPath) || hostState.release?.fileName || '',
+          },
+        };
+        emit();
+        return result;
+      }
+      ui = { ...ui, installing: false, installError: result?.error || 'install-failed' };
+      emit();
+      return result ?? { ok: false, error: 'install-failed' };
+    } catch {
+      if (!disposed) {
+        ui = { ...ui, installing: false, installError: 'install-failed' };
+        emit();
+      }
+      return { ok: false, error: 'install-failed' };
+    }
+  };
+
+  const syncForceReadyAutomation = () => {
+    const version = hostState.release?.version ?? null;
+    const readyForAutomation = isForceLockVisible()
+      && hostState.phase === 'ready'
+      && Boolean(version)
+      && !ui.installing
+      && !ui.revealed
+      && !ui.installError;
+
+    if (!readyForAutomation) {
+      if (autoRestartTimer !== null || ui.autoRestartSeconds !== null) {
+        clearAutoRestartTimer();
+        if (ui.autoRestartSeconds !== null) {
+          ui = { ...ui, autoRestartSeconds: null };
+          emit();
+        }
+      }
+      return;
+    }
+
+    if (hostState.platform === 'windows') {
+      if (autoInstallAttemptedVersion === version) return;
+      if (autoRestartTimer !== null && autoRestartVersion === version) return;
+      clearAutoRestartTimer();
+      autoRestartVersion = version;
+      let remaining = autoRestartInitialSeconds;
+      ui = { ...ui, autoRestartSeconds: remaining };
+      emit();
+      autoRestartTimer = setInterval(() => {
+        if (disposed
+          || !isForceLockVisible()
+          || hostState.phase !== 'ready'
+          || hostState.release?.version !== version
+          || ui.installing
+          || ui.revealed
+          || ui.installError) {
+          clearAutoRestartTimer();
+          if (!disposed && ui.autoRestartSeconds !== null) {
+            ui = { ...ui, autoRestartSeconds: null };
+            emit();
+          }
+          return;
+        }
+        remaining -= 1;
+        if (remaining > 0) {
+          ui = { ...ui, autoRestartSeconds: remaining };
+          emit();
+          return;
+        }
+        clearAutoRestartTimer();
+        autoInstallAttemptedVersion = version;
+        ui = { ...ui, autoRestartSeconds: null };
+        emit();
+        void performInstall();
+      }, autoRestartTickMs);
+      return;
+    }
+
+    if (hostState.platform === 'linux') {
+      clearAutoRestartTimer();
+      if (autoInstallAttemptedVersion === version) return;
+      autoInstallAttemptedVersion = version;
+      void performInstall();
+    }
+  };
+
+  const checkDeferredTaskCompletion = () => {
+    if (disposed || !hostState.forceUpdate || !ui.forceLockDeferred || !isAuthenticated()) {
+      stopDeferredTaskPoll();
+      return;
+    }
+    if (!hasRunningTask()) {
+      forceLockEngaged = true;
+      stopDeferredTaskPoll();
+      ui = {
+        ...ui,
+        forceLockDeferred: false,
+        minimized: false,
+        errorDismissed: false,
+        confirmRestartOpen: false,
+        releaseNotesOpen: false,
+      };
+      emit();
+      syncForceReadyAutomation();
+    }
+  };
+
+  const ensureDeferredTaskWatch = () => {
+    if (ui.forceLockDeferred && !subscribeRunningTask && deferredTaskPollTimer === null) {
+      deferredTaskPollTimer = setInterval(checkDeferredTaskCompletion, DEFERRED_TASK_POLL_MS);
+    } else if (!ui.forceLockDeferred && deferredTaskPollTimer !== null) {
+      stopDeferredTaskPoll();
+    }
+  };
+
+  const disposeRunningTaskSub = subscribeRunningTask?.(() => {
+    checkDeferredTaskCompletion();
+  });
+
+  const applyHostState = rawNext => {
+    if (disposed || !rawNext || typeof rawNext !== 'object') return;
+    const prevPhase = hostState.phase;
+    const prevVersion = hostState.release?.version ?? null;
+    const next = {
+      ...rawNext,
+      forceUpdate: Boolean(rawNext.forceUpdate),
+      versionsBehind: typeof rawNext.versionsBehind === 'number' && Number.isFinite(rawNext.versionsBehind) && rawNext.versionsBehind > 0
+        ? Math.floor(rawNext.versionsBehind)
+        : 0,
+      pendingForceOnNextOpen: Boolean(rawNext.pendingForceOnNextOpen),
+    };
     hostState = next;
     const nextVersion = next.release?.version ?? null;
     const nextUi = { ...ui };
 
     if (next.phase === 'idle') {
       lastReleaseVersion = null;
+      forceLockEngaged = false;
+      autoInstallAttemptedVersion = null;
+      clearAutoRestartTimer();
+      stopDeferredTaskPoll();
       nextUi.minimized = false;
       nextUi.releaseNotesOpen = false;
+      nextUi.forceNotesExpanded = false;
       nextUi.confirmRestartOpen = false;
       nextUi.installing = false;
       nextUi.revealed = null;
       nextUi.installError = null;
       nextUi.errorDismissed = false;
+      nextUi.forceLockDeferred = false;
+      nextUi.autoRestartSeconds = null;
     } else {
       if (nextVersion && nextVersion !== lastReleaseVersion) {
         lastReleaseVersion = nextVersion;
+        autoInstallAttemptedVersion = null;
+        clearAutoRestartTimer();
+        nextUi.autoRestartSeconds = null;
+        nextUi.forceNotesExpanded = false;
         nextUi.revealed = null;
         nextUi.installError = null;
         nextUi.installing = false;
         nextUi.confirmRestartOpen = false;
         nextUi.errorDismissed = false;
-        nextUi.minimized = next.dismissedVersion === nextVersion;
+        nextUi.minimized = !next.forceUpdate && next.dismissedVersion === nextVersion;
       }
-      if (next.phase === 'downloading' || next.phase === 'verifying' || next.phase === 'ready') {
+      if (next.phase === 'downloading' || next.phase === 'verifying') {
+        autoInstallAttemptedVersion = null;
         nextUi.installError = null;
         nextUi.errorDismissed = false;
+        nextUi.revealed = null;
+      } else if (next.phase === 'ready') {
+        nextUi.errorDismissed = false;
+        if (prevPhase !== 'ready' || nextVersion !== prevVersion) {
+          nextUi.installError = null;
+        }
       }
-      if (next.phase === 'available' && next.dismissedVersion === nextVersion && nextVersion) {
-        nextUi.minimized = true;
+
+      if (!next.forceUpdate) {
+        forceLockEngaged = false;
+        autoInstallAttemptedVersion = null;
+        clearAutoRestartTimer();
+        stopDeferredTaskPoll();
+        nextUi.forceLockDeferred = false;
+        nextUi.autoRestartSeconds = null;
+        if (next.phase === 'available' && next.dismissedVersion === nextVersion && nextVersion) {
+          nextUi.minimized = true;
+        }
+      } else if (isAuthenticated()) {
+        if (!forceLockEngaged) {
+          if (hasRunningTask()) {
+            nextUi.forceLockDeferred = true;
+          } else {
+            forceLockEngaged = true;
+            nextUi.forceLockDeferred = false;
+            nextUi.minimized = false;
+            nextUi.errorDismissed = false;
+            nextUi.confirmRestartOpen = false;
+            nextUi.releaseNotesOpen = false;
+          }
+        } else {
+          nextUi.forceLockDeferred = false;
+          nextUi.minimized = false;
+          nextUi.errorDismissed = false;
+          nextUi.confirmRestartOpen = false;
+          nextUi.releaseNotesOpen = false;
+        }
       }
     }
     ui = nextUi;
     emit();
     syncFallbackPoll();
+    ensureDeferredTaskWatch();
+    syncForceReadyAutomation();
   };
 
   const readHostState = async () => {
@@ -232,14 +506,18 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
   };
 
   const disposeAccountSub = account?.source?.subscribe?.(() => {
-    const status = account.source.getSnapshot().status;
-    if (status !== 'signed_in') {
+    if (!isAuthenticated()) {
       clearToastTimer();
+      clearAutoRestartTimer();
+      stopDeferredTaskPoll();
       lastReleaseVersion = null;
+      forceLockEngaged = false;
+      autoInstallAttemptedVersion = null;
       hostState = emptyHostState(hostState.currentVersion || defaultVersion);
       ui = {
         minimized: false,
         releaseNotesOpen: false,
+        forceNotesExpanded: false,
         confirmRestartOpen: false,
         installing: false,
         revealed: null,
@@ -247,6 +525,8 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
         errorDismissed: false,
         upToDateToast: null,
         checkingManual: false,
+        forceLockDeferred: false,
+        autoRestartSeconds: null,
       };
       emit();
       stopFallbackPoll();
@@ -257,15 +537,22 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
 
   const nudgeCheckOnWake = () => {
     if (disposed) return;
-    if (account?.source?.getSnapshot?.().status !== 'signed_in') return;
-    if (hostState.phase === 'downloading' || hostState.phase === 'verifying' || hostState.phase === 'ready' || hostState.phase === 'installing') return;
+    if (!isAuthenticated()) return;
+    if (hostState.phase === 'downloading' || hostState.phase === 'verifying' || hostState.phase === 'installing') return;
     const current = now();
-    if (current - lastWakeNudgeAt < FOCUS_NUDGE_COOLDOWN_MS) return;
-    if (hostState.checkedAt !== null && current - hostState.checkedAt < WAKE_CHECK_MIN_INTERVAL_MS) return;
+    const today = localDate(current);
+    const isCrossDay = hostState.checkedAt !== null && today > localDate(hostState.checkedAt);
+    if (hostState.phase === 'ready' && (hostState.forceUpdate || !isCrossDay)) return;
+    if (lastWakeNudgeDate === today && current - lastWakeNudgeAt < FOCUS_NUDGE_COOLDOWN_MS) return;
+    if (!isCrossDay && hostState.checkedAt !== null && current - hostState.checkedAt < WAKE_CHECK_MIN_INTERVAL_MS) return;
     const rpc = activeRpc ?? ctx?.get?.('remote.toolboxTpcoworkHub');
     if (!rpc || typeof rpc.checkForUpdates !== 'function') return;
     lastWakeNudgeAt = current;
-    void Promise.resolve(rpc.checkForUpdates({ manual: false, minIntervalMs: WAKE_CHECK_MIN_INTERVAL_MS }))
+    lastWakeNudgeDate = today;
+    void Promise.resolve(rpc.checkForUpdates({
+      manual: false,
+      ...(isCrossDay ? {} : { minIntervalMs: WAKE_CHECK_MIN_INTERVAL_MS }),
+    }))
       .then(result => { applyHostState(unwrapRemoteResult(result)); })
       .catch(() => undefined);
   };
@@ -303,52 +590,6 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     attachRemote(options.remote, options.rpc);
   }
 
-  const performInstall = async () => {
-    const version = hostState.release?.version;
-    if (!version || ui.installing) return { ok: false, error: 'not-ready' };
-    ui = { ...ui, confirmRestartOpen: false, installing: true, installError: null, errorDismissed: false };
-    emit();
-    try {
-      const installFn = desktop?.tpcoworkHub?.installUpdate;
-      if (typeof installFn !== 'function') {
-        ui = { ...ui, installing: false, installError: 'unsupported' };
-        emit();
-        return { ok: false, error: 'unsupported' };
-      }
-      const result = await installFn(version);
-      if (disposed) return result;
-      if (result?.ok && result.mode === 'launched') {
-        ui = { ...ui, installing: true, installError: null };
-        emit();
-        return result;
-      }
-      if (result?.ok && result.mode === 'revealed') {
-        const installerPath = typeof result.installerPath === 'string' ? result.installerPath : '';
-        ui = {
-          ...ui,
-          installing: false,
-          installError: null,
-          minimized: false,
-          revealed: {
-            installerPath,
-            fileName: leafFileName(installerPath) || hostState.release?.fileName || '',
-          },
-        };
-        emit();
-        return result;
-      }
-      ui = { ...ui, installing: false, installError: result?.error || 'install-failed' };
-      emit();
-      return result ?? { ok: false, error: 'install-failed' };
-    } catch {
-      if (!disposed) {
-        ui = { ...ui, installing: false, installError: 'install-failed' };
-        emit();
-      }
-      return { ok: false, error: 'install-failed' };
-    }
-  };
-
   return {
     source: {
       getSnapshot: () => snapshot,
@@ -358,7 +599,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
       },
     },
     async checkForUpdatesManual() {
-      if (disposed) return;
+      if (disposed || hostState.forceUpdate) return;
       const hasVisibleRelease = Boolean(hostState.release)
         && ['available', 'downloading', 'verifying', 'ready', 'installing', 'error'].includes(hostState.phase);
       if (hasVisibleRelease || ui.revealed) {
@@ -407,6 +648,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
       }
     },
     async cancelDownload() {
+      if (hostState.forceUpdate) return;
       const rpc = activeRpc ?? ctx?.get?.('remote.toolboxTpcoworkHub');
       if (!rpc || typeof rpc.cancelUpdateDownload !== 'function') return;
       try {
@@ -415,6 +657,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
       } catch { /* Ignore transient cancel failures. */ }
     },
     async dismissForLater() {
+      if (hostState.forceUpdate) return;
       const version = hostState.release?.version;
       ui = { ...ui, minimized: true, confirmRestartOpen: false };
       emit();
@@ -429,7 +672,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
       }
     },
     minimize() {
-      if (ui.installing) return;
+      if (ui.installing || hostState.forceUpdate) return;
       ui = { ...ui, minimized: true, confirmRestartOpen: false };
       emit();
     },
@@ -446,17 +689,35 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
       ui = { ...ui, releaseNotesOpen: false };
       emit();
     },
+    toggleForceNotes() {
+      if (!hostState.release) return;
+      ui = { ...ui, forceNotesExpanded: !ui.forceNotesExpanded };
+      emit();
+    },
     requestInstall() {
       if (!hostState.release || ui.installing) return;
-      if (hasRunningTask()) {
+      if (!hostState.forceUpdate && hasRunningTask()) {
         ui = { ...ui, confirmRestartOpen: true };
         emit();
         return;
       }
-      void performInstall();
+      if (hostState.forceUpdate) {
+        autoInstallAttemptedVersion = hostState.release.version;
+      }
+      void performInstall(false);
+    },
+    triggerForceInstall() {
+      if (!hostState.release || ui.installing) return;
+      autoInstallAttemptedVersion = hostState.release.version;
+      void performInstall(false);
+    },
+    revealForceInstaller() {
+      if (!hostState.release || ui.installing) return;
+      autoInstallAttemptedVersion = hostState.release.version;
+      void performInstall(true);
     },
     confirmInstall() {
-      void performInstall();
+      void performInstall(false);
     },
     cancelConfirmInstall() {
       ui = { ...ui, confirmRestartOpen: false };
@@ -464,7 +725,8 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     },
     retryInstallOrDownload() {
       if (ui.installError && hostState.phase === 'ready' && hostState.release) {
-        void performInstall();
+        if (hostState.forceUpdate) autoInstallAttemptedVersion = hostState.release.version;
+        void performInstall(false);
         return;
       }
       if (hostState.release) {
@@ -474,6 +736,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
       void this.checkForUpdatesManual();
     },
     closeError() {
+      if (hostState.forceUpdate) return;
       if (hostState.release) {
         ui = { ...ui, minimized: true, installError: null };
       } else {
@@ -489,10 +752,13 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     dispose() {
       disposed = true;
       clearToastTimer();
+      clearAutoRestartTimer();
+      stopDeferredTaskPoll();
       stopFallbackPoll();
       detachRemote();
       disposeInject?.();
       disposeAccountSub?.();
+      disposeRunningTaskSub?.();
       targetWindow?.removeEventListener?.('focus', nudgeCheckOnWake);
       targetWindow?.removeEventListener?.('online', nudgeCheckOnWake);
       targetDocument?.removeEventListener?.('visibilitychange', onVisibilityChange);

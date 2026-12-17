@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import React from 'react'
 import { createPortal } from 'react-dom'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as primitives from '../../../../deepseek-harness/packages/client/ui-primitives/src/index.ts'
 import { createFloatingToast } from '../../tpcowork-toolbox/src/ui/floating-toast.js'
 import { createSettingsLauncher } from '../src/settings-launcher.js'
@@ -33,18 +33,33 @@ const sampleRelease = {
 }
 
 const disposers: Array<() => void> = []
+const inertDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'inert')
+beforeEach(() => {
+  Object.defineProperty(HTMLElement.prototype, 'inert', {
+    configurable: true,
+    get(this: HTMLElement) { return this.hasAttribute('inert') },
+    set(this: HTMLElement, value: boolean) { this.toggleAttribute('inert', value) },
+  })
+})
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   while (disposers.length > 0) disposers.pop()!()
   vi.restoreAllMocks()
+  if (inertDescriptor) Object.defineProperty(HTMLElement.prototype, 'inert', inertDescriptor)
+  else Reflect.deleteProperty(HTMLElement.prototype, 'inert')
 })
 
 function createFixture(options: {
   initialState?: Record<string, unknown>
   signedIn?: boolean
   hasRunningTask?: () => boolean
+  subscribeRunningTask?: (listener: () => void) => () => void
   installResult?: { ok: boolean; mode?: 'launched' | 'revealed'; error?: string; installerPath?: string }
+  installImpl?: (version: string) => Promise<{ ok: boolean; mode?: 'launched' | 'revealed'; error?: string; installerPath?: string }>
   locale?: Record<string, string>
+  now?: () => number
+  withWorkbench?: boolean
 } = {}) {
   let accountState = options.signedIn === false
     ? { status: 'signed_out', phase: 'idle' }
@@ -70,6 +85,9 @@ function createFixture(options: {
     dismissedVersion: null as string | null,
     checkedAt: null as number | null,
     upToDateNotice: false,
+    forceUpdate: false,
+    versionsBehind: 0,
+    pendingForceOnNextOpen: false,
     ...(options.initialState ?? {}),
   }
 
@@ -132,19 +150,26 @@ function createFixture(options: {
     },
   }
 
-  const installUpdate = vi.fn(async () => options.installResult ?? { ok: true, mode: 'launched' as const })
+  const installUpdate = vi.fn(options.installImpl ?? (async () => options.installResult ?? { ok: true, mode: 'launched' as const }))
   const desktop = { tpcoworkHub: { installUpdate } }
 
   const controller = createUpdateController(null, account, desktop, {
     appVersion: '0.1.0-rc.84',
     hasRunningTask: options.hasRunningTask ?? (() => false),
+    ...(options.subscribeRunningTask ? { subscribeRunningTask: options.subscribeRunningTask } : {}),
+    ...(options.now ? { now: options.now } : {}),
     remote,
     rpc,
   })
   disposers.push(() => controller.dispose())
 
   const t = makeT(options.locale ?? zh)
-  const view = render(React.createElement(UpdateCard, { account: account.source, controller, t }))
+  const tree = options.withWorkbench
+    ? React.createElement(React.Fragment, null,
+        React.createElement('button', { type: 'button' }, 'Workbench action'),
+        React.createElement(UpdateCard, { account: account.source, controller, t }))
+    : React.createElement(UpdateCard, { account: account.source, controller, t })
+  const view = render(tree)
 
   return {
     view,
@@ -336,4 +361,318 @@ it('anchors the update card and minimized pill to the bottom-right corner across
   expect(mobileMatch![1]).toContain('bottom: 16px;')
   expect(mobileMatch![1]).toContain('align-items: flex-end;')
   expect(mobileMatch![1]).toContain('width: 100%;')
+})
+
+it('renders centered non-dismissible force-update lock modal with inert background, inline release notes, and zero cancel/later/minimize actions', async () => {
+  const formalRelease = { ...sampleRelease, isGray: false }
+  const fixture = createFixture({
+    withWorkbench: true,
+    initialState: {
+      phase: 'downloading',
+      currentVersion: '0.1.0-rc.80',
+      platform: 'windows',
+      release: formalRelease,
+      percent: 36,
+      downloadedBytes: 54_864_000,
+      totalBytes: formalRelease.fileSize,
+      forceUpdate: true,
+      versionsBehind: 4,
+    },
+  })
+
+  const modal = await screen.findByTestId('force-update-modal')
+  expect(modal.getAttribute('data-phase')).toBe('downloading')
+  expect(within(modal).getByText('正在强制更新')).toBeTruthy()
+  expect(within(modal).getByTestId('force-update-summary').textContent).toBe(
+    '当前版本 v0.1.0-rc.80 已落后最新版本 v0.1.0-rc.85（落后 4 个版本），需更新后继续使用。',
+  )
+  expect(within(modal).getByTestId('force-update-progress-text').textContent).toBe('正在下载更新... 36%')
+
+  // No bottom-right card, no pill, no minimize/later/cancel/close buttons.
+  expect(screen.queryByTestId('update-card')).toBeNull()
+  expect(screen.queryByTestId('update-pill')).toBeNull()
+  expect(screen.queryByTestId('update-minimize')).toBeNull()
+  expect(screen.queryByTestId('update-later')).toBeNull()
+  expect(screen.queryByTestId('update-cancel')).toBeNull()
+  expect(screen.queryByTestId('update-close')).toBeNull()
+
+  // Background workbench container is locked via acquireOverlayInert and aria-hidden.
+  expect(fixture.view.container.hasAttribute('inert')).toBe(true)
+  expect(fixture.view.container.getAttribute('aria-hidden')).toBe('true')
+
+  // Clicking mask and pressing Escape do not dismiss the force-update lock screen.
+  fireEvent.keyDown(document, { key: 'Escape' })
+  fireEvent.click(document.querySelector('[data-dsh-modal-part="mask"]')!)
+  expect(screen.getByTestId('force-update-modal')).toBeTruthy()
+
+  // Release notes expand inline inside the lock overlay without being obscured or inerted.
+  expect(screen.queryByTestId('force-update-notes-body')).toBeNull()
+  fireEvent.click(within(modal).getByTestId('force-update-notes-toggle'))
+  const notesBody = within(modal).getByTestId('force-update-notes-body')
+  expect(notesBody.textContent).toContain('新增在线更新卡片与断点续传下载')
+
+  // Verifying phase shows integrity copy without cancel.
+  fixture.pushHostState({ phase: 'verifying', percent: 100 })
+  await waitFor(() => expect(screen.getByTestId('force-update-progress-text').textContent).toBe('正在校验安装包完整性…'))
+  expect(screen.queryByTestId('update-cancel')).toBeNull()
+
+  // Signing out hides the force-update overlay and restores background inertness cleanly.
+  fixture.setSignedIn(false)
+  expect(screen.queryByTestId('force-update-modal')).toBeNull()
+  expect(fixture.view.container.hasAttribute('inert')).toBe(false)
+  expect(fixture.view.container.getAttribute('aria-hidden')).toBeNull()
+})
+
+it('runs 3-second Windows auto-restart countdown in ready force-update state and supports immediate restart click', async () => {
+  vi.useFakeTimers()
+  const formalRelease = { ...sampleRelease, isGray: false }
+  const fixture = createFixture({
+    initialState: {
+      phase: 'ready',
+      currentVersion: '0.1.0-rc.80',
+      platform: 'windows',
+      release: formalRelease,
+      percent: 100,
+      downloadedBytes: formalRelease.fileSize,
+      totalBytes: formalRelease.fileSize,
+      forceUpdate: true,
+      versionsBehind: 4,
+    },
+  })
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  expect(screen.getByTestId('force-update-countdown').textContent).toContain('安装包已就绪，将在 3 秒后自动重启并完成更新')
+  expect(screen.getByTestId('force-update-restart').textContent).toBe('立即重启更新')
+  expect(fixture.installUpdate).not.toHaveBeenCalled()
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+  expect(screen.getByTestId('force-update-countdown').textContent).toContain('将在 2 秒后自动重启并完成更新')
+  expect(fixture.installUpdate).not.toHaveBeenCalled()
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+  expect(screen.getByTestId('force-update-countdown').textContent).toContain('将在 1 秒后自动重启并完成更新')
+  expect(fixture.installUpdate).not.toHaveBeenCalled()
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+  expect(fixture.installUpdate).toHaveBeenCalledExactlyOnceWith('0.1.0-rc.85')
+  expect(screen.getByTestId('force-update-installing')).toBeTruthy()
+})
+
+it('allows immediate Windows force-update restart click before countdown reaches zero without double-invoking installUpdate', async () => {
+  vi.useFakeTimers()
+  const formalRelease = { ...sampleRelease, isGray: false }
+  const fixture = createFixture({
+    initialState: {
+      phase: 'ready',
+      currentVersion: '0.1.0-rc.80',
+      platform: 'windows',
+      release: formalRelease,
+      percent: 100,
+      downloadedBytes: formalRelease.fileSize,
+      totalBytes: formalRelease.fileSize,
+      forceUpdate: true,
+      versionsBehind: 4,
+    },
+  })
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  await act(async () => { fireEvent.click(screen.getByTestId('force-update-restart')) })
+  expect(fixture.installUpdate).toHaveBeenCalledExactlyOnceWith('0.1.0-rc.85')
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+  expect(fixture.installUpdate).toHaveBeenCalledTimes(1)
+})
+
+it('auto-launches Kylin Linux installUpdate once on ready and stays locked on revealed or cancelled fallback with retry/open-folder buttons', async () => {
+  const linuxRelease = {
+    ...sampleRelease,
+    platform: 'linux',
+    fileName: 'tpcowork-linux-0.1.0-rc.85-x64.deb',
+    isGray: false,
+  }
+  const fixture = createFixture({
+    initialState: {
+      phase: 'ready',
+      currentVersion: '0.1.0-rc.80',
+      platform: 'linux',
+      release: linuxRelease,
+      percent: 100,
+      downloadedBytes: linuxRelease.fileSize,
+      totalBytes: linuxRelease.fileSize,
+      forceUpdate: true,
+      versionsBehind: 4,
+    },
+    installResult: {
+      ok: true,
+      mode: 'revealed',
+      installerPath: '/home/kylin/.dsh/pending-updates/rel-85-tpcowork-linux-0.1.0-rc.85-x64.deb',
+    },
+  })
+
+  await waitFor(() => expect(fixture.installUpdate).toHaveBeenCalledExactlyOnceWith('0.1.0-rc.85'))
+  const modal = await screen.findByTestId('force-update-modal')
+  expect(modal.getAttribute('data-phase')).toBe('linux-fallback')
+  expect(within(modal).getByTestId('force-update-file-name').textContent).toBe('rel-85-tpcowork-linux-0.1.0-rc.85-x64.deb')
+  expect(within(modal).getByTestId('force-update-command').textContent).toContain('sudo dpkg -i "rel-85-tpcowork-linux-0.1.0-rc.85-x64.deb"')
+  expect(within(modal).getByTestId('force-update-reinstall').textContent).toBe('重新安装')
+  expect(within(modal).getByTestId('force-update-open-folder').textContent).toBe('打开安装包目录')
+  expect(screen.queryByTestId('update-close')).toBeNull()
+  expect(screen.queryByTestId('update-later')).toBeNull()
+
+  // Clicking "重新安装" or "打开安装包目录" re-invokes installUpdate without unlocking.
+  await act(async () => { fireEvent.click(within(modal).getByTestId('force-update-reinstall')) })
+  expect(fixture.installUpdate).toHaveBeenCalledTimes(2)
+  await act(async () => { fireEvent.click(within(modal).getByTestId('force-update-open-folder')) })
+  expect(fixture.installUpdate).toHaveBeenCalledTimes(3)
+  expect(screen.getByTestId('force-update-modal')).toBeTruthy()
+})
+
+it('keeps Kylin Linux locked with fallback controls when elevated install fails or is cancelled', async () => {
+  const linuxRelease = {
+    ...sampleRelease,
+    platform: 'linux',
+    fileName: 'tpcowork-linux-0.1.0-rc.85-x64.deb',
+    isGray: false,
+  }
+  const fixture = createFixture({
+    initialState: {
+      phase: 'ready',
+      currentVersion: '0.1.0-rc.80',
+      platform: 'linux',
+      release: linuxRelease,
+      percent: 100,
+      downloadedBytes: linuxRelease.fileSize,
+      totalBytes: linuxRelease.fileSize,
+      forceUpdate: true,
+      versionsBehind: 4,
+    },
+    installResult: { ok: false, error: 'launch-failed' },
+  })
+
+  await waitFor(() => expect(fixture.installUpdate).toHaveBeenCalledExactlyOnceWith('0.1.0-rc.85'))
+  const modal = await screen.findByTestId('force-update-modal')
+  expect(modal.getAttribute('data-phase')).toBe('linux-fallback')
+  expect(within(modal).getByTestId('force-update-linux-guide').textContent).toContain('管理员密码授权')
+  expect(within(modal).getByTestId('force-update-file-name').textContent).toBe('tpcowork-linux-0.1.0-rc.85-x64.deb')
+  expect(within(modal).getByTestId('force-update-reinstall')).toBeTruthy()
+  expect(within(modal).getByTestId('force-update-open-folder')).toBeTruthy()
+})
+
+it('stays locked on force-update download error with resumable retry button and no skip/close button', async () => {
+  const formalRelease = { ...sampleRelease, isGray: false }
+  const fixture = createFixture({
+    initialState: {
+      phase: 'error',
+      currentVersion: '0.1.0-rc.80',
+      platform: 'windows',
+      release: formalRelease,
+      percent: 36,
+      downloadedBytes: 54_864_000,
+      totalBytes: formalRelease.fileSize,
+      error: 'network',
+      forceUpdate: true,
+      versionsBehind: 4,
+    },
+  })
+
+  const modal = await screen.findByTestId('force-update-modal')
+  expect(modal.getAttribute('data-phase')).toBe('error')
+  expect(within(modal).getByText('更新下载中断')).toBeTruthy()
+  expect(within(modal).getByTestId('force-update-error').textContent).toContain('网络连接异常，请检查网络后重试')
+  expect(within(modal).getByTestId('force-update-error').textContent).toContain('已保留 36% 下载进度')
+  expect(within(modal).getByTestId('force-update-retry').textContent).toBe('重试下载')
+  expect(screen.queryByTestId('update-close')).toBeNull()
+  expect(screen.queryByTestId('update-later')).toBeNull()
+
+  await act(async () => { fireEvent.click(within(modal).getByTestId('force-update-retry')) })
+  expect(fixture.rpc.startUpdateDownload).toHaveBeenCalledOnce()
+})
+
+it('defers engaging force-update lock modal while an AI conversation task is running and locks immediately once the task ends', async () => {
+  let running = true
+  const taskListeners = new Set<() => void>()
+  const formalRelease = { ...sampleRelease, isGray: false }
+  const fixture = createFixture({
+    withWorkbench: true,
+    hasRunningTask: () => running,
+    subscribeRunningTask: listener => {
+      taskListeners.add(listener)
+      return () => { taskListeners.delete(listener) }
+    },
+    initialState: {
+      phase: 'ready',
+      currentVersion: '0.1.0-rc.80',
+      platform: 'linux',
+      release: formalRelease,
+      percent: 100,
+      downloadedBytes: formalRelease.fileSize,
+      totalBytes: formalRelease.fileSize,
+      forceUpdate: true,
+      versionsBehind: 4,
+    },
+  })
+
+  // Wait a microtask tick to ensure initial host state applied, yet lock stays deferred while task runs.
+  await act(async () => { await Promise.resolve() })
+  expect(screen.queryByTestId('force-update-modal')).toBeNull()
+  expect(screen.queryByTestId('update-card')).toBeNull()
+  expect(fixture.view.container.hasAttribute('inert')).toBe(false)
+  expect(fixture.installUpdate).not.toHaveBeenCalled()
+
+  // The moment the conversation task finishes, the force-update lock engages and triggers install.
+  act(() => {
+    running = false
+    for (const listener of taskListeners) listener()
+  })
+  await waitFor(() => expect(screen.getByTestId('force-update-modal')).toBeTruthy())
+  expect(fixture.view.container.hasAttribute('inert')).toBe(true)
+  await waitFor(() => expect(fixture.installUpdate).toHaveBeenCalledExactlyOnceWith('0.1.0-rc.85'))
+})
+
+it('bypasses 15m focus cooldown when window wakes on a new local calendar day', async () => {
+  let currentTime = new Date(2026, 11, 17, 23, 55, 0).getTime()
+  const fixture = createFixture({
+    now: () => currentTime,
+    initialState: {
+      phase: 'idle',
+      checkedAt: new Date(2026, 11, 17, 23, 55, 0).getTime(),
+      release: null,
+    },
+  })
+  await act(async () => { await Promise.resolve() })
+  fixture.rpc.checkForUpdates.mockClear()
+
+  // 3 minutes later on the SAME day -> blocked by 15m cooldown.
+  currentTime = new Date(2026, 11, 17, 23, 58, 0).getTime()
+  window.dispatchEvent(new Event('focus'))
+  await act(async () => { await Promise.resolve() })
+  expect(fixture.rpc.checkForUpdates).not.toHaveBeenCalled()
+
+  // 4 minutes later across midnight (Day 2, 00:02 — only 7m since checkedAt) -> bypasses cooldown immediately.
+  currentTime = new Date(2026, 11, 18, 0, 2, 0).getTime()
+  window.dispatchEvent(new Event('focus'))
+  await waitFor(() => expect(fixture.rpc.checkForUpdates).toHaveBeenCalledWith({ manual: false }))
+})
+
+it('renders English force-update lock modal copy cleanly', async () => {
+  const formalRelease = { ...sampleRelease, isGray: false }
+  createFixture({
+    locale: en,
+    initialState: {
+      phase: 'downloading',
+      currentVersion: '0.1.0-rc.80',
+      platform: 'windows',
+      release: formalRelease,
+      percent: 36,
+      downloadedBytes: 54_864_000,
+      totalBytes: formalRelease.fileSize,
+      forceUpdate: true,
+      versionsBehind: 4,
+    },
+  })
+  const modal = await screen.findByTestId('force-update-modal')
+  expect(within(modal).getByText('Updating TP Cowork')).toBeTruthy()
+  expect(within(modal).getByTestId('force-update-summary').textContent).toContain('4 versions behind')
+  expect(within(modal).getByTestId('force-update-progress-text').textContent).toBe('Downloading update... 36%')
+  expect(within(modal).getByTestId('force-update-notes-toggle').textContent).toContain('View release notes')
 })

@@ -346,6 +346,27 @@
     "updateConfirmRestartTitle": "当前有进行中的任务",
     "updateConfirmRestartBody": "正在运行的对话任务将在重启更新时中断，确定立即重启并更新到 v{version} 吗？",
     "updateConfirmRestartWait": "继续等待",
-    "updateConfirmRestartProceed": "仍然重启更新"
+    "updateConfirmRestartProceed": "仍然重启更新",
+    "forceUpdateTitleAvailable": "发现重要版本更新",
+    "forceUpdateTitleDownloading": "正在强制更新",
+    "forceUpdateTitleReady": "更新已就绪",
+    "forceUpdateTitleError": "更新下载中断",
+    "forceUpdateBehindSummary": "当前版本 v{currentVersion} 已落后最新版本 v{version}（落后 {versionsBehind} 个版本），需更新后继续使用。",
+    "forceUpdateBehindSummaryGeneric": "当前版本 v{currentVersion} 需更新至最新版本 v{version} 后继续使用。",
+    "forceUpdateBehindBadge": "落后 {versionsBehind} 个版本",
+    "forceUpdatePreparing": "正在准备下载更新…",
+    "forceUpdateDownloadingPercent": "正在下载更新... {percent}%",
+    "forceUpdateVerifying": "正在校验安装包完整性…",
+    "forceUpdateReadyCountdown": "安装包已就绪，将在 {seconds} 秒后自动重启并完成更新",
+    "forceUpdateReadyGeneric": "安装包已就绪，请立即完成更新后继续使用。",
+    "forceUpdateLinuxLaunching": "正在拉起系统安装程序，请在弹出的授权窗口中输入管理员密码…",
+    "forceUpdateLinuxRevealedBody": "已为您打开安装包所在目录。请双击下方安装包完成覆盖升级，或点击「重新安装」再次尝试，升级重启后即可继续使用。",
+    "forceUpdateLinuxFallbackBody": "未能自动完成系统提权安装（您可能取消了管理员密码授权，或当前系统暂不支持自动提权）。请点击「重新安装」重试，或打开安装包目录双击下方安装包完成覆盖升级，重启后即可继续使用。",
+    "forceUpdatePackageFileLabel": "安装包文件",
+    "forceUpdateReinstall": "重新安装",
+    "forceUpdateOpenFolder": "打开安装包目录",
+    "forceUpdateResumeHint": "已保留 {percent}% 下载进度，点击重试将自动断点续传。",
+    "forceUpdateViewNotes": "查看发行说明",
+    "forceUpdateHideNotes": "收起发行说明"
   }
 }

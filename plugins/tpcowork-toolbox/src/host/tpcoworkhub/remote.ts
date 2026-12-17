@@ -87,6 +87,9 @@ export const clientUpdateStateSchema = z.object({
   dismissedVersion: z.string().max(64).nullable(),
   checkedAt: z.number().int().nonnegative().nullable(),
   upToDateNotice: z.boolean(),
+  forceUpdate: z.boolean(),
+  versionsBehind: z.number().int().nonnegative(),
+  pendingForceOnNextOpen: z.boolean().optional(),
 }).strict()
 export const checkForUpdatesSchema = z.object({
   manual: z.boolean().optional(),

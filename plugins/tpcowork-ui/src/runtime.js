@@ -230,7 +230,35 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
         } catch { /* Best-effort active task detection. */ }
         return false;
       };
-      const updateController = createUpdateController(ctx, account, window.dshDesktop, { appVersion, hasRunningTask });
+      const subscribeRunningTask = listener => {
+        let activeOff = null;
+        let disposedSub = false;
+        const attach = uiSession => {
+          activeOff?.();
+          activeOff = null;
+          if (disposedSub || typeof uiSession?.sessionStatus?.subscribe !== 'function') return;
+          activeOff = uiSession.sessionStatus.subscribe(() => { listener(); });
+        };
+        const existing = ctx.get('uiSession');
+        if (existing) attach(existing);
+        const fork = typeof ctx.inject === 'function'
+          ? ctx.inject(['uiSession'], scope => {
+              attach(scope.uiSession);
+              scope.effect(() => () => { activeOff?.(); activeOff = null; }, 'tpcowork: update running task watch');
+            })
+          : null;
+        return () => {
+          disposedSub = true;
+          activeOff?.();
+          activeOff = null;
+          void fork?.dispose?.();
+        };
+      };
+      const updateController = createUpdateController(ctx, account, window.dshDesktop, {
+        appVersion,
+        hasRunningTask,
+        subscribeRunningTask,
+      });
       ctx.effect(() => () => updateController.dispose(), 'tpcowork: client update lifetime');
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay', id: 'tpcowork-update-card', locale: 'tpcowork',
