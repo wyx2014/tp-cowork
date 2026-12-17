@@ -75,7 +75,7 @@ const emailDeployment = await loadEmailDeployment(new URL('./', import.meta.url)
 const emailDefaultsFile = resolve(output, 'email-defaults.local.json')
 await writeFile(emailDefaultsFile, JSON.stringify(emailDeployment, null, 2) + '\n', { mode: 0o600 })
 await chmod(emailDefaultsFile, 0o600)
-console.log(`Toolbox: Email server defaults ${emailDeployment.pop3?.host || emailDeployment.smtp?.host ? 'configured' : 'not configured'}`)
+console.log(`Toolbox: Email server defaults ${emailDeployment.incoming?.host || emailDeployment.imap?.host || emailDeployment.pop3?.host || emailDeployment.smtp?.host ? 'configured' : 'not configured'}`)
 // The Hub this build talks to; installers pass TPCOWORK_HUB_ENV (default test), local runs use the local Hub.
 const hub = resolveHubEnvironment(JSON.parse(await readFile(resolve(root, 'hub-environments.json'), 'utf8')), process.env.TPCOWORK_HUB_ENV)
 console.log(`Toolbox: TP Cowork Hub ${hub.environment} (${hub.endpoint}${hub.outsourceEndpoint ? `, outsource: ${hub.outsourceEndpoint}` : ''}${hub.ssoPortalUrl ? `, ssoPortal: ${hub.ssoPortalUrl}` : ''})`)

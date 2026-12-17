@@ -1,5 +1,5 @@
 /**
- * Host-only enterprise default POP3/SMTP server parameters.
+ * Host-only enterprise default IMAP/POP3 and SMTP server parameters.
  * Baked at build time into `lib/email-defaults.local.json` from ignored `email-defaults.local.json`
  * or `TPCOWORK_EMAIL_*` environment variables. Never stores personal accounts or passwords.
  */
@@ -7,16 +7,38 @@ import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import type { EmailSecurity, EmailServerEndpoint } from '../../contracts/email.ts'
+import type {
+  EmailIncomingProtocol,
+  EmailIncomingServerEndpoint,
+  EmailSecurity,
+  EmailServerEndpoint,
+} from '../../contracts/email.ts'
 
 export interface EmailDeploymentDefaults {
+  incoming?: EmailIncomingServerEndpoint
+  /** Optional shorthand for explicit IMAP override; normalized into `incoming`. */
+  imap?: EmailServerEndpoint
+  /** Legacy shorthand for explicit POP3 override; normalized into `incoming`. */
   pop3?: EmailServerEndpoint
   smtp?: EmailServerEndpoint
   allowSelfSigned?: boolean
   emailDomainHint?: string
 }
 
-/** Built-in corporate POP3/SMTP mail server defaults (plain intranet POP3:110 / SMTP:25, no self-signed TLS). */
+/** Built-in corporate IMAP/SMTP mail server defaults (plain intranet IMAP:143 / SMTP:25, no self-signed TLS). */
+export const BUILTIN_EMAIL_INCOMING_DEFAULT: Readonly<EmailIncomingServerEndpoint> = Object.freeze({
+  protocol: 'imap',
+  host: 'imap.intra.cntaiping.com',
+  port: 143,
+  security: 'none',
+})
+
+export const BUILTIN_EMAIL_IMAP_DEFAULT: Readonly<EmailServerEndpoint> = Object.freeze({
+  host: 'imap.intra.cntaiping.com',
+  port: 143,
+  security: 'none',
+})
+
 export const BUILTIN_EMAIL_POP3_DEFAULT: Readonly<EmailServerEndpoint> = Object.freeze({
   host: 'pop3.intra.cntaiping.com',
   port: 110,
@@ -32,6 +54,7 @@ export const BUILTIN_EMAIL_SMTP_DEFAULT: Readonly<EmailServerEndpoint> = Object.
 export const BUILTIN_EMAIL_ALLOW_SELF_SIGNED = false
 
 const deploymentFile = 'email-defaults.local.json'
+const protocolSchema = z.enum(['imap', 'pop3'])
 const securitySchema = z.enum(['ssl', 'starttls', 'none'])
 const hostPattern = /^[a-zA-Z0-9._:\-[\]]+$/u
 const domainPattern = /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/u
@@ -42,20 +65,34 @@ const endpointSchema = z.object({
   security: securitySchema,
 }).strict()
 
+const incomingEndpointSchema = endpointSchema.extend({
+  protocol: protocolSchema,
+}).strict()
+
 const deploymentFileSchema = z.object({
+  incoming: incomingEndpointSchema.optional(),
+  imap: endpointSchema.optional(),
   pop3: endpointSchema.optional(),
   smtp: endpointSchema.optional(),
   allowSelfSigned: z.boolean().optional(),
   emailDomainHint: z.string().trim().max(255).optional(),
 }).strict()
 
-const invalid = () => new Error('企业邮箱默认服务器部署配置无效，请检查 POP3/SMTP 主机、端口与加密方式。')
+const invalid = () => new Error('企业邮箱默认服务器部署配置无效，请检查 IMAP/POP3/SMTP 主机、端口与加密方式。')
 
-export function defaultPortFor(protocol: 'pop3' | 'smtp', security: EmailSecurity): number {
+export function defaultPortFor(protocol: 'imap' | 'pop3' | 'smtp', security: EmailSecurity): number {
+  if (protocol === 'imap') return security === 'ssl' ? 993 : 143
   if (protocol === 'pop3') return security === 'ssl' ? 995 : 110
   if (security === 'ssl') return 465
   if (security === 'starttls') return 587
   return 25
+}
+
+function parseProtocol(raw: string | undefined): EmailIncomingProtocol | undefined {
+  if (!raw?.trim()) return undefined
+  const normalized = raw.trim().toLowerCase()
+  if (normalized === 'imap' || normalized === 'pop3') return normalized
+  throw invalid()
 }
 
 function parseSecurity(raw: string | undefined, fallback: EmailSecurity): EmailSecurity {
@@ -83,7 +120,7 @@ function parseBool(raw: string | undefined, fallback: boolean | undefined): bool
 }
 
 function resolveEndpoint(
-  protocol: 'pop3' | 'smtp',
+  protocol: 'imap' | 'pop3' | 'smtp',
   fallback: Readonly<EmailServerEndpoint>,
   base: EmailServerEndpoint | undefined,
   envHost: string | undefined,
@@ -106,14 +143,49 @@ export function resolveEmailDeployment(input: unknown = {}, env: NodeJS.ProcessE
   const parsed = deploymentFileSchema.safeParse(input)
   if (!parsed.success) throw invalid()
   const base = parsed.data
-  const pop3 = resolveEndpoint(
-    'pop3',
-    BUILTIN_EMAIL_POP3_DEFAULT,
-    base.pop3,
-    env.TPCOWORK_EMAIL_POP3_HOST,
-    env.TPCOWORK_EMAIL_POP3_PORT,
-    env.TPCOWORK_EMAIL_POP3_SECURITY,
+  const envProtocol = parseProtocol(env.TPCOWORK_EMAIL_PROTOCOL)
+  const hasImapEnv = Boolean(
+    env.TPCOWORK_EMAIL_IMAP_HOST?.trim()
+    || env.TPCOWORK_EMAIL_IMAP_PORT?.trim()
+    || env.TPCOWORK_EMAIL_IMAP_SECURITY?.trim(),
   )
+  const hasPop3Env = Boolean(
+    env.TPCOWORK_EMAIL_POP3_HOST?.trim()
+    || env.TPCOWORK_EMAIL_POP3_PORT?.trim()
+    || env.TPCOWORK_EMAIL_POP3_SECURITY?.trim(),
+  )
+  const protocol: EmailIncomingProtocol = envProtocol
+    ?? (hasImapEnv ? 'imap'
+      : hasPop3Env ? 'pop3'
+        : base.incoming?.protocol
+          ?? (base.imap ? 'imap' : (base.pop3 ? 'pop3' : BUILTIN_EMAIL_INCOMING_DEFAULT.protocol)))
+
+  const incomingBase: EmailServerEndpoint | undefined = protocol === 'imap'
+    ? (base.incoming?.protocol === 'imap'
+        ? { host: base.incoming.host, port: base.incoming.port, security: base.incoming.security }
+        : base.imap)
+    : (base.incoming?.protocol === 'pop3'
+        ? { host: base.incoming.host, port: base.incoming.port, security: base.incoming.security }
+        : base.pop3)
+
+  const incomingEndpoint = protocol === 'imap'
+    ? resolveEndpoint(
+        'imap',
+        BUILTIN_EMAIL_IMAP_DEFAULT,
+        incomingBase,
+        env.TPCOWORK_EMAIL_IMAP_HOST,
+        env.TPCOWORK_EMAIL_IMAP_PORT,
+        env.TPCOWORK_EMAIL_IMAP_SECURITY,
+      )
+    : resolveEndpoint(
+        'pop3',
+        BUILTIN_EMAIL_POP3_DEFAULT,
+        incomingBase,
+        env.TPCOWORK_EMAIL_POP3_HOST,
+        env.TPCOWORK_EMAIL_POP3_PORT,
+        env.TPCOWORK_EMAIL_POP3_SECURITY,
+      )
+  const incoming: EmailIncomingServerEndpoint = { protocol, ...incomingEndpoint }
   const smtp = resolveEndpoint(
     'smtp',
     BUILTIN_EMAIL_SMTP_DEFAULT,
@@ -128,7 +200,7 @@ export function resolveEmailDeployment(input: unknown = {}, env: NodeJS.ProcessE
   const emailDomainHint = rawDomain ? rawDomain.replace(/^@+/u, '') : undefined
   if (emailDomainHint && !domainPattern.test(emailDomainHint)) throw invalid()
   return {
-    pop3,
+    incoming,
     smtp,
     allowSelfSigned: BUILTIN_EMAIL_ALLOW_SELF_SIGNED,
     ...(emailDomainHint ? { emailDomainHint } : {}),

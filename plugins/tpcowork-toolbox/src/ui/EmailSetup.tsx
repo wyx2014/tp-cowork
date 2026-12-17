@@ -2,8 +2,8 @@
  * Built-in "Office Email" skill configuration page, mirroring CallSetup's ToolboxEditor layout.
  *
  * Security & UX invariants:
- * - Only collects mailbox email address and password; corporate POP3/SMTP endpoints, login username,
- *   and `allowSelfSigned: false` are fixed on Host (with deployment/test overrides).
+ * - Only collects mailbox email address and password; corporate IMAP/POP3 and SMTP endpoints,
+ *   login username, and `allowSelfSigned: false` are fixed on Host (with deployment/test overrides).
  * - Never reads back plaintext passwords; local input state is cleared immediately upon save.
  * - Displays no internal version numbers or status timestamps next to headings.
  */
@@ -102,7 +102,9 @@ export function EmailSetup({ actions, t, onClose, returnFocusId, returnScrollTop
       setTestResult(result)
       setBanner({
         tone: result.ok ? 'success' : 'error',
-        text: result.ok ? t('emailTestAllOk') : t('emailTestPartialFail'),
+        text: result.ok
+          ? (result.incoming.protocol === 'imap' ? t('emailTestAllOk') : t('emailTestPop3AllOk'))
+          : t('emailTestPartialFail'),
       })
     } catch (error) {
       if (!mountedRef.current || controller.signal.aborted) return
@@ -162,10 +164,10 @@ export function EmailSetup({ actions, t, onClose, returnFocusId, returnScrollTop
       {testResult ? (
         <div className="tp-email-test-panel" data-testid="email-test-result" role="status">
           <div className="tp-email-test-row">
-            <span className="tp-email-test-badge" data-ok={testResult.pop3.ok ? 'true' : 'false'}>
-              {t('emailTestPop3Label')}
+            <span className="tp-email-test-badge" data-ok={testResult.incoming.ok ? 'true' : 'false'}>
+              {testResult.incoming.protocol === 'imap' ? t('emailTestImapLabel') : t('emailTestPop3Label')}
             </span>
-            <span className="tp-email-test-msg">{testResult.pop3.message}</span>
+            <span className="tp-email-test-msg">{testResult.incoming.message}</span>
           </div>
           <div className="tp-email-test-row">
             <span className="tp-email-test-badge" data-ok={testResult.smtp.ok ? 'true' : 'false'}>

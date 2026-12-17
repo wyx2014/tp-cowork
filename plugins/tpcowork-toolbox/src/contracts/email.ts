@@ -1,6 +1,8 @@
-/** Shared Host/Client contracts for built-in POP3/SMTP email configuration and send confirmation. */
+/** Shared Host/Client contracts for built-in IMAP/POP3 and SMTP email configuration and send confirmation. */
 
 export type EmailSecurity = 'ssl' | 'starttls' | 'none'
+
+export type EmailIncomingProtocol = 'imap' | 'pop3'
 
 export type EmailEncryptionBackend = 'safeStorage' | 'aes-256-gcm' | 'none'
 
@@ -10,6 +12,10 @@ export interface EmailServerEndpoint {
   security: EmailSecurity
 }
 
+export interface EmailIncomingServerEndpoint extends EmailServerEndpoint {
+  protocol: EmailIncomingProtocol
+}
+
 /** Public settings snapshot returned to the UI; never includes plaintext password or secret material. */
 export interface EmailConfigSnapshot {
   configured: boolean
@@ -17,7 +23,7 @@ export interface EmailConfigSnapshot {
   encryptionBackend: EmailEncryptionBackend
   email: string
   username: string
-  pop3: EmailServerEndpoint
+  incoming: EmailIncomingServerEndpoint
   smtp: EmailServerEndpoint
   allowSelfSigned: boolean
   emailDomainHint?: string
@@ -43,9 +49,13 @@ export interface EmailProtocolTestResult {
   messageCount?: number
 }
 
+export interface EmailIncomingProtocolTestResult extends EmailProtocolTestResult {
+  protocol: EmailIncomingProtocol
+}
+
 export interface EmailConnectionTestResult {
   ok: boolean
-  pop3: EmailProtocolTestResult
+  incoming: EmailIncomingProtocolTestResult
   smtp: EmailProtocolTestResult
 }
 

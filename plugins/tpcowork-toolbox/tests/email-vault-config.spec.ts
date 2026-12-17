@@ -8,9 +8,12 @@ import { createDesktopSecretVault, SECRET_BRIDGE_CHANNEL, SECRET_BRIDGE_VERSION 
 import { EmailConfigStore, emailSecretCredentialKey } from '../src/host/email/config.ts'
 import {
   BUILTIN_EMAIL_ALLOW_SELF_SIGNED,
+  BUILTIN_EMAIL_INCOMING_DEFAULT,
   BUILTIN_EMAIL_POP3_DEFAULT,
   BUILTIN_EMAIL_SMTP_DEFAULT,
+  defaultPortFor,
   loadEmailDeployment,
+  resolveEmailDeployment,
 } from '../src/host/email/deployment.ts'
 import { saveEmailConfigRequestSchema, testEmailConnectionRequestSchema } from '../src/host/email/remote.ts'
 import { EmailSecretVault, type SafeStorageClient } from '../src/host/email/vault.ts'
@@ -129,15 +132,36 @@ describe('EmailSecretVault & Desktop safeStorage bridge', () => {
 })
 
 describe('EmailConfigStore, built-in corporate defaults, legacy convergence & account switch cleanup', () => {
-  it('defaults to built-in corporate POP3/SMTP servers and strictly rejects UI-supplied server parameters', async () => {
+  it('defaults to built-in corporate read-only IMAP:143 (none) & SMTP:25 (none), respects explicit POP3/IMAP overrides, and rejects UI-supplied server parameters', async () => {
     const root = await tempDir('tp-email-builtin-')
     const builtIn = await loadEmailDeployment(new URL(`file://${root}/`), {})
-    expect(builtIn.pop3).toEqual(BUILTIN_EMAIL_POP3_DEFAULT)
-    expect(builtIn.pop3).toEqual({ host: 'pop3.intra.cntaiping.com', port: 110, security: 'none' })
+    expect(builtIn.incoming).toEqual(BUILTIN_EMAIL_INCOMING_DEFAULT)
+    expect(builtIn.incoming).toEqual({ protocol: 'imap', host: 'imap.intra.cntaiping.com', port: 143, security: 'none' })
     expect(builtIn.smtp).toEqual(BUILTIN_EMAIL_SMTP_DEFAULT)
     expect(builtIn.smtp).toEqual({ host: 'smtp.intra.cntaiping.com', port: 25, security: 'none' })
     expect(builtIn.allowSelfSigned).toBe(BUILTIN_EMAIL_ALLOW_SELF_SIGNED)
     expect(builtIn.allowSelfSigned).toBe(false)
+    expect(defaultPortFor('imap', 'none')).toBe(143)
+    expect(defaultPortFor('imap', 'starttls')).toBe(143)
+    expect(defaultPortFor('imap', 'ssl')).toBe(993)
+
+    // Explicit POP3 override via email-defaults.local.json or env MUST be respected
+    const pop3FromFile = resolveEmailDeployment({ pop3: { host: 'pop3.override.local', port: 110, security: 'none' } }, {})
+    expect(pop3FromFile.incoming).toEqual({ protocol: 'pop3', host: 'pop3.override.local', port: 110, security: 'none' })
+    const pop3FromEnvProtocol = resolveEmailDeployment({}, { TPCOWORK_EMAIL_PROTOCOL: 'pop3' })
+    expect(pop3FromEnvProtocol.incoming).toEqual({ protocol: 'pop3', ...BUILTIN_EMAIL_POP3_DEFAULT })
+    const pop3FromEnvHost = resolveEmailDeployment({}, {
+      TPCOWORK_EMAIL_POP3_HOST: 'pop3.env.local',
+      TPCOWORK_EMAIL_POP3_SECURITY: 'ssl',
+    })
+    expect(pop3FromEnvHost.incoming).toEqual({ protocol: 'pop3', host: 'pop3.env.local', port: 995, security: 'ssl' })
+
+    // Explicit IMAP override via env auto-adjusts default port when security changes
+    const imapTlsEnv = resolveEmailDeployment({}, {
+      TPCOWORK_EMAIL_IMAP_HOST: 'imap.tls.local',
+      TPCOWORK_EMAIL_IMAP_SECURITY: 'ssl',
+    })
+    expect(imapTlsEnv.incoming).toEqual({ protocol: 'imap', host: 'imap.tls.local', port: 993, security: 'ssl' })
 
     // Strict Typert wire schemas reject stray server/username/self-signed fields from Client UI.
     expect(saveEmailConfigRequestSchema.safeParse({ email: 'a@cntaiping.com', password: 'pw' }).success).toBe(true)
@@ -148,12 +172,58 @@ describe('EmailConfigStore, built-in corporate defaults, legacy convergence & ac
     }).success).toBe(false)
     expect(saveEmailConfigRequestSchema.safeParse({
       email: 'a@cntaiping.com',
+      incoming: { protocol: 'imap', host: 'evil.test', port: 993, security: 'ssl' },
+    }).success).toBe(false)
+    expect(saveEmailConfigRequestSchema.safeParse({
+      email: 'a@cntaiping.com',
       pop3: { host: 'evil.test', port: 995, security: 'ssl' },
     }).success).toBe(false)
     expect(testEmailConnectionRequestSchema.safeParse({
       email: 'a@cntaiping.com',
       allowSelfSigned: true,
     }).success).toBe(false)
+  })
+
+  it('automatically upgrades legacy POP3-only email-config.json (without protocol) to built-in corporate IMAP:143 (none)', async () => {
+    const root = await tempDir('tp-email-legacy-upgrade-')
+    const profileDir = join(root, 'profile')
+    const homeDir = join(root, 'home')
+    const creds = fakeCredentials()
+    const ctx = new Context()
+    ctx.provide('credentials' as never, creds.service as never)
+    cleanups.push(() => ctx.fiber.dispose())
+
+    const vault = new EmailSecretVault(homeDir, createFakeSafeStorageIpc({ available: false }))
+    const store = new EmailConfigStore(ctx, {
+      profileDir,
+      homeDir,
+      vault,
+      defaults: () => resolveEmailDeployment({}, {}),
+      readOwnerUserId: async () => 'emp-legacy',
+    })
+
+    // First save to populate encrypted secret envelope, then overwrite email-config.json with legacy POP3-only payload
+    await store.save({ email: 'legacy@cntaiping.com', password: 'LegacyPass#2026' })
+    const diskPath = join(profileDir, 'email-config.json')
+    await writeFile(diskPath, JSON.stringify({
+      version: 1,
+      ownerUserId: 'emp-legacy',
+      email: 'legacy@cntaiping.com',
+      username: 'legacy@cntaiping.com',
+      pop3: { host: 'pop3.intra.cntaiping.com', port: 110, security: 'none' },
+      smtp: { host: 'smtp.intra.cntaiping.com', port: 25, security: 'none' },
+      allowSelfSigned: false,
+      updatedAt: 1_700_000_000_000,
+    }, null, 2) + '\n')
+
+    const snap = await store.getSnapshot()
+    expect(snap.configured).toBe(true)
+    expect(snap.incoming).toEqual({ protocol: 'imap', host: 'imap.intra.cntaiping.com', port: 143, security: 'none' })
+    expect(snap.smtp).toEqual({ host: 'smtp.intra.cntaiping.com', port: 25, security: 'none' })
+
+    const active = await store.resolveActive()
+    expect(active.password).toBe('LegacyPass#2026')
+    expect(active.incoming).toEqual({ protocol: 'imap', host: 'imap.intra.cntaiping.com', port: 143, security: 'none' })
   })
 
   it('merges deployment overrides, persists encrypted credentials without plaintext leak, converges legacy files, and clears on account switch', async () => {
@@ -190,7 +260,7 @@ describe('EmailConfigStore, built-in corporate defaults, legacy convergence & ac
     const initial = await store.getSnapshot()
     expect(initial.configured).toBe(false)
     expect(initial.hasDefaults).toBe(true)
-    expect(initial.pop3).toEqual({ host: 'pop3.corp.local', port: 1110, security: 'none' })
+    expect(initial.incoming).toEqual({ protocol: 'pop3', host: 'pop3.corp.local', port: 1110, security: 'none' })
     expect(initial.smtp).toEqual({ host: 'smtp.corp.local', port: 2525, security: 'none' })
     expect(initial.allowSelfSigned).toBe(false)
     expect(initial.emailDomainHint).toBe('corp.local')
@@ -238,21 +308,21 @@ describe('EmailConfigStore, built-in corporate defaults, legacy convergence & ac
     const legacySnapshot = await store.getSnapshot()
     expect(legacySnapshot.configured).toBe(true)
     expect(legacySnapshot.username).toBe('alice@corp.local')
-    expect(legacySnapshot.pop3).toEqual({ host: 'pop3.corp.local', port: 1110, security: 'none' })
+    expect(legacySnapshot.incoming).toEqual({ protocol: 'pop3', host: 'pop3.corp.local', port: 1110, security: 'none' })
     expect(legacySnapshot.smtp).toEqual({ host: 'smtp.corp.local', port: 2525, security: 'none' })
     expect(legacySnapshot.allowSelfSigned).toBe(false)
 
     const legacyActive = await store.resolveActive()
     expect(legacyActive.username).toBe('alice@corp.local')
     expect(legacyActive.password).toBe(secretPass)
-    expect(legacyActive.pop3).toEqual({ host: 'pop3.corp.local', port: 1110, security: 'none' })
+    expect(legacyActive.incoming).toEqual({ protocol: 'pop3', host: 'pop3.corp.local', port: 1110, security: 'none' })
     expect(legacyActive.smtp).toEqual({ host: 'smtp.corp.local', port: 2525, security: 'none' })
     expect(legacyActive.allowSelfSigned).toBe(false)
 
     const legacyTestCandidate = await store.resolveForTest({ email: 'alice@corp.local' })
     expect(legacyTestCandidate.username).toBe('alice@corp.local')
     expect(legacyTestCandidate.password).toBe(secretPass)
-    expect(legacyTestCandidate.pop3).toEqual({ host: 'pop3.corp.local', port: 1110, security: 'none' })
+    expect(legacyTestCandidate.incoming).toEqual({ protocol: 'pop3', host: 'pop3.corp.local', port: 1110, security: 'none' })
     expect(legacyTestCandidate.smtp).toEqual({ host: 'smtp.corp.local', port: 2525, security: 'none' })
     expect(legacyTestCandidate.allowSelfSigned).toBe(false)
 
@@ -265,7 +335,7 @@ describe('EmailConfigStore, built-in corporate defaults, legacy convergence & ac
     const convergedDisk = JSON.parse(await readFile(diskPath, 'utf8')) as Record<string, unknown>
     expect(convergedDisk.username).toBe('alice.renamed@corp.local')
     expect(convergedDisk.allowSelfSigned).toBe(false)
-    expect(convergedDisk.pop3).toEqual({ host: 'pop3.corp.local', port: 1110, security: 'none' })
+    expect(convergedDisk.incoming).toEqual({ protocol: 'pop3', host: 'pop3.corp.local', port: 1110, security: 'none' })
     expect(convergedDisk.smtp).toEqual({ host: 'smtp.corp.local', port: 2525, security: 'none' })
 
     // Same employee logs out (undefined) and logs back in -> config RETAINED!
