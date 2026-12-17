@@ -5,6 +5,7 @@ import type { TypertContribution } from '@deepseek-ai/dsh-typert-registry/types'
 import type { EmailApi, EmailSendConfirmationFrame } from '../../contracts/email.ts'
 
 export const emailSecuritySchema = z.enum(['ssl', 'starttls', 'none'])
+export const emailIncomingProtocolSchema = z.enum(['imap', 'pop3'])
 export const emailEncryptionBackendSchema = z.enum(['safeStorage', 'aes-256-gcm', 'none'])
 
 export const emailServerEndpointSchema = z.object({
@@ -13,13 +14,17 @@ export const emailServerEndpointSchema = z.object({
   security: emailSecuritySchema,
 }).strict()
 
+export const emailIncomingServerEndpointSchema = emailServerEndpointSchema.extend({
+  protocol: emailIncomingProtocolSchema,
+}).strict()
+
 export const emailConfigSnapshotSchema = z.object({
   configured: z.boolean(),
   passwordConfigured: z.boolean(),
   encryptionBackend: emailEncryptionBackendSchema,
   email: z.string().max(320),
   username: z.string().max(320),
-  pop3: emailServerEndpointSchema,
+  incoming: emailIncomingServerEndpointSchema,
   smtp: emailServerEndpointSchema,
   allowSelfSigned: z.boolean(),
   emailDomainHint: z.string().max(255).optional(),
@@ -40,9 +45,13 @@ export const emailProtocolTestResultSchema = z.object({
   messageCount: z.number().int().nonnegative().optional(),
 }).strict()
 
+export const emailIncomingProtocolTestResultSchema = emailProtocolTestResultSchema.extend({
+  protocol: emailIncomingProtocolSchema,
+}).strict()
+
 export const emailConnectionTestResultSchema = z.object({
   ok: z.boolean(),
-  pop3: emailProtocolTestResultSchema,
+  incoming: emailIncomingProtocolTestResultSchema,
   smtp: emailProtocolTestResultSchema,
 }).strict()
 

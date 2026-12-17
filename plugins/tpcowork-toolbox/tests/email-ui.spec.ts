@@ -23,7 +23,7 @@ function makeSnapshot(overrides: Partial<EmailConfigSnapshot> = {}): EmailConfig
     encryptionBackend: 'none',
     email: '',
     username: '',
-    pop3: { host: 'pop3.intra.cntaiping.com', port: 110, security: 'none' },
+    incoming: { protocol: 'imap', host: 'imap.intra.cntaiping.com', port: 143, security: 'none' },
     smtp: { host: 'smtp.intra.cntaiping.com', port: 25, security: 'none' },
     allowSelfSigned: false,
     hasDefaults: true,
@@ -38,7 +38,7 @@ describe('Email UI components', () => {
     api.emailGetConfig = vi.fn(async () => current)
     api.emailTestConnection = vi.fn(async () => ({
       ok: true,
-      pop3: { ok: true, message: '连接成功（收件箱共 18 封邮件）', messageCount: 18 },
+      incoming: { protocol: 'imap' as const, ok: true, message: '连接成功（收件箱共 18 封邮件）', messageCount: 18 },
       smtp: { ok: true, message: '连接与认证成功' },
     }))
     api.emailSaveConfig = vi.fn(async req => {
@@ -78,8 +78,10 @@ describe('Email UI components', () => {
     expect(screen.getByTestId('email-status-pill').textContent).toContain('未配置')
     expect((screen.getByTestId('email-clear-btn') as HTMLButtonElement).disabled).toBe(true)
 
-    // Strictly verify NO login username, POP3/SMTP server, port, encryption, or self-signed controls exist
+    // Strictly verify NO login username, IMAP/POP3/SMTP server, port, protocol, encryption, or self-signed controls exist
     expect(screen.queryByTestId('email-username')).toBeNull()
+    expect(screen.queryByTestId('email-incoming-protocol')).toBeNull()
+    expect(screen.queryByTestId('email-incoming-host')).toBeNull()
     expect(screen.queryByTestId('email-pop3-host')).toBeNull()
     expect(screen.queryByTestId('email-pop3-port')).toBeNull()
     expect(screen.queryByTestId('email-pop3-security')).toBeNull()
@@ -95,11 +97,23 @@ describe('Email UI components', () => {
 
     fireEvent.click(screen.getByTestId('email-test-btn'))
     await screen.findByTestId('email-test-result')
+    expect(screen.getByTestId('email-test-result').textContent).toContain('IMAP 收信')
     expect(screen.getByTestId('email-test-result').textContent).toContain('18 封邮件')
+    expect(screen.getByTestId('email-settings-banner').textContent).toContain('IMAP 与 SMTP 连接测试均已通过')
     expect(api.emailTestConnection).toHaveBeenCalledWith(
       { email: 'zhangsan@cntaiping.com', password: 'Secret#123' },
       expect.any(AbortSignal),
     )
+
+    // When Host uses explicit POP3 override, test result badge and banner dynamically show POP3
+    api.emailTestConnection = vi.fn(async () => ({
+      ok: true,
+      incoming: { protocol: 'pop3' as const, ok: true, message: '连接成功（收件箱共 5 封邮件）', messageCount: 5 },
+      smtp: { ok: true, message: '连接与认证成功' },
+    }))
+    fireEvent.click(screen.getByTestId('email-test-btn'))
+    await waitFor(() => expect(screen.getByTestId('email-test-result').textContent).toContain('POP3 收信'))
+    expect(screen.getByTestId('email-settings-banner').textContent).toContain('POP3 与 SMTP 连接测试均已通过')
 
     fireEvent.click(screen.getByTestId('email-save-btn'))
     await waitFor(() => expect(api.refreshSkills).toHaveBeenCalledTimes(1))

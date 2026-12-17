@@ -15,6 +15,8 @@ import { maskSecrets } from '../../../../tpcowork-diagnostics/src/mask-secrets.t
 
 export const POP3_CONNECT_TIMEOUT_MS = 15_000
 export const POP3_COMMAND_TIMEOUT_MS = 15_000
+export const POP3_IDLE_TIMEOUT_MS = 20_000
+export const POP3_RETR_MAX_MS = 120_000
 export const POP3_MAX_HEADER_BYTES = 64 * 1024
 export const POP3_MAX_MESSAGE_BYTES = 25 * 1024 * 1024
 export const POP3_MAX_LIST_BYTES = 8 * 1024 * 1024
@@ -26,6 +28,8 @@ export interface Pop3ConnectionConfig {
   allowSelfSigned: boolean
   connectTimeoutMs?: number
   commandTimeoutMs?: number
+  idleTimeoutMs?: number
+  maxRetrMs?: number
 }
 
 export interface Pop3MessageEntry {
@@ -164,11 +168,12 @@ class SocketBufferReader {
     return head
   }
 
-  private async waitMore(deadlineMs: number, signal?: AbortSignal): Promise<void> {
+  private async waitMore(idleTimeoutMs: number, overallDeadlineMs: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) throw new Pop3Error('email/aborted', '邮箱操作已取消。')
     if (this.closedError) throw this.closedError
-    const remaining = deadlineMs - Date.now()
-    if (remaining <= 0) throw new Pop3Error('email/timeout', 'POP3 响应超时。')
+    const remainingOverall = overallDeadlineMs - Date.now()
+    if (remainingOverall <= 0) throw new Pop3Error('email/timeout', 'POP3 响应超时。')
+    const waitMs = Math.min(idleTimeoutMs, remainingOverall)
     await new Promise<void>((resolve, reject) => {
       let settled = false
       const done = (fn: () => void) => {
@@ -183,13 +188,13 @@ class SocketBufferReader {
       const onAbort = () => done(() => reject(new Pop3Error('email/aborted', '邮箱操作已取消。')))
       const timer = setTimeout(() => {
         done(() => reject(new Pop3Error('email/timeout', 'POP3 响应超时。')))
-      }, remaining)
+      }, waitMs)
       this.waiter = onData
       signal?.addEventListener('abort', onAbort, { once: true })
     })
   }
 
-  async readLine(deadlineMs: number, maxLineBytes: number, signal?: AbortSignal): Promise<Buffer> {
+  async readLine(idleTimeoutMs: number, overallDeadlineMs: number, maxLineBytes: number, signal?: AbortSignal): Promise<Buffer> {
     while (true) {
       const buf = this.flatten()
       const idx = buf.indexOf(0x0a) // '\n'
@@ -204,17 +209,17 @@ class SocketBufferReader {
       if (buf.length > maxLineBytes) {
         throw new Pop3Error('email/protocol-error', 'POP3 响应行过长。')
       }
-      await this.waitMore(deadlineMs, signal)
+      await this.waitMore(idleTimeoutMs, overallDeadlineMs, signal)
     }
   }
 
-  /** Read POP3 dot-terminated multiline payload with dot-unstuffing and strict byte cap. */
-  async readMultiline(deadlineMs: number, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+  /** Read POP3 dot-terminated multiline payload with dot-unstuffing, strict byte cap, and inactivity-reset timeout. */
+  async readMultiline(idleTimeoutMs: number, overallDeadlineMs: number, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
     const out: Buffer[] = []
     let total = 0
     const crlf = Buffer.from('\r\n')
     while (true) {
-      const line = await this.readLine(deadlineMs, Math.min(maxBytes + 2, 1024 * 1024), signal)
+      const line = await this.readLine(idleTimeoutMs, overallDeadlineMs, Math.min(maxBytes + 2, 1024 * 1024), signal)
       if (line.length === 1 && line[0] === 0x2e) {
         return Buffer.concat(out, total)
       }
@@ -239,10 +244,14 @@ export class Pop3Client {
   private reader: SocketBufferReader | undefined
   private readonly connectTimeoutMs: number
   private readonly commandTimeoutMs: number
+  private readonly idleTimeoutMs: number
+  private readonly maxRetrMs: number
 
   constructor(private readonly config: Pop3ConnectionConfig) {
     this.connectTimeoutMs = config.connectTimeoutMs ?? POP3_CONNECT_TIMEOUT_MS
     this.commandTimeoutMs = config.commandTimeoutMs ?? POP3_COMMAND_TIMEOUT_MS
+    this.idleTimeoutMs = config.idleTimeoutMs ?? POP3_IDLE_TIMEOUT_MS
+    this.maxRetrMs = config.maxRetrMs ?? POP3_RETR_MAX_MS
   }
 
   private deadline(ms = this.commandTimeoutMs): number {
@@ -352,7 +361,7 @@ export class Pop3Client {
   private async commandSingle(line: string, signal?: AbortSignal): Promise<string> {
     if (!this.reader) throw new Pop3Error('email/disconnected', 'POP3 尚未连接。')
     await this.writeCommand(line)
-    const statusLine = (await this.reader.readLine(this.deadline(), 4096, signal)).toString('utf8')
+    const statusLine = (await this.reader.readLine(this.commandTimeoutMs, this.deadline(), 4096, signal)).toString('utf8')
     if (!statusLine.startsWith('+OK')) {
       const safe = scrubEmailSecret(statusLine.replace(/^-ERR\s*/iu, '').trim(), this.config.password)
       throw new Pop3Error('email/pop3-rejected', safe || 'POP3 服务器拒绝了请求。')
@@ -360,19 +369,25 @@ export class Pop3Client {
     return statusLine.slice(3).trim()
   }
 
-  private async commandMultiline(line: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+  private async commandMultiline(
+    line: string,
+    maxBytes: number,
+    signal?: AbortSignal,
+    opts?: { idleTimeoutMs?: number; maxMs?: number },
+  ): Promise<Buffer> {
     if (!this.reader) throw new Pop3Error('email/disconnected', 'POP3 尚未连接。')
     await this.writeCommand(line)
-    const deadline = this.deadline()
-    const statusLine = (await this.reader.readLine(deadline, 4096, signal)).toString('utf8')
+    const idleTimeoutMs = opts?.idleTimeoutMs ?? this.idleTimeoutMs
+    const overallDeadline = this.deadline(opts?.maxMs ?? this.maxRetrMs)
+    const statusLine = (await this.reader.readLine(idleTimeoutMs, overallDeadline, 4096, signal)).toString('utf8')
     if (!statusLine.startsWith('+OK')) {
       const safe = scrubEmailSecret(statusLine.replace(/^-ERR\s*/iu, '').trim(), this.config.password)
       throw new Pop3Error('email/pop3-rejected', safe || 'POP3 服务器拒绝了请求。')
     }
-    return this.reader.readMultiline(deadline, maxBytes, signal)
+    return this.reader.readMultiline(idleTimeoutMs, overallDeadline, maxBytes, signal)
   }
 
-  /** Connect, optionally upgrade with STLS, and authenticate via USER/PASS. */
+  /** Connect, optionally upgrade with STLS, authenticate via USER/PASS, and initialize state with STAT. */
   async connectAndLogin(signal?: AbortSignal): Promise<void> {
     assertSingleLineParam('邮箱登录账号', this.config.username)
     assertSingleLineParam('邮箱密码', this.config.password)
@@ -380,7 +395,7 @@ export class Pop3Client {
       const socket = await this.openSocket(signal)
       this.socket = socket
       this.reader = new SocketBufferReader(socket)
-      const greeting = (await this.reader.readLine(this.deadline(), 4096, signal)).toString('utf8')
+      const greeting = (await this.reader.readLine(this.commandTimeoutMs, this.deadline(), 4096, signal)).toString('utf8')
       if (!greeting.startsWith('+OK')) {
         throw new Pop3Error('email/protocol-error', 'POP3 服务器未返回有效的欢迎响应。')
       }
@@ -397,10 +412,15 @@ export class Pop3Client {
         await this.commandSingle(`PASS ${this.config.password}`, signal)
       } catch (error) {
         if (error instanceof Pop3Error && error.code === 'email/pop3-rejected') {
+          if (/\[in-use\]|maildrop.*lock|already\s+locked|mailbox.*locked|busy|too many|try again/iu.test(error.message)) {
+            throw new Pop3Error('email/mailbox-locked', `POP3 邮箱当前被其他连接占用锁定，请稍后重试（${error.message}）。`)
+          }
           throw new Pop3Error('email/auth-failed', 'POP3 邮箱认证失败，请检查邮箱地址、登录账号和密码/授权码。')
         }
         throw error
       }
+      // Strict POP3 servers (such as eYou MUA) require STAT before RETR/TOP in TRANSACTION state.
+      await this.commandSingle('STAT', signal)
     } catch (error) {
       this.destroy()
       throw classifyNetworkError(error, this.config.endpoint, this.config.password)
@@ -455,26 +475,37 @@ export class Pop3Client {
     }
   }
 
-  /** Fetch headers only for one message (`TOP seq 0`), falling back to `RETR` when a server rejects `TOP`. */
+  /**
+   * Fetch headers only for one message (`TOP seq 0`).
+   * Never falls back to full-message `RETR`: pop-once servers (e.g. eYou) hide/drain
+   * RETR-fetched messages from subsequent POP3 sessions even without `DELE`.
+   */
   async topHeaders(seq: number, signal?: AbortSignal): Promise<Buffer> {
     if (!Number.isInteger(seq) || seq < 1) throw new Pop3Error('email/invalid-seq', '无效的邮件序号。')
     try {
-      return await this.commandMultiline(`TOP ${seq} 0`, POP3_MAX_HEADER_BYTES, signal)
+      return await this.commandMultiline(`TOP ${seq} 0`, POP3_MAX_HEADER_BYTES, signal, {
+        idleTimeoutMs: this.commandTimeoutMs,
+        maxMs: this.commandTimeoutMs,
+      })
     } catch (error) {
       if (error instanceof Pop3Error && error.code === 'email/pop3-rejected') {
-        const full = await this.retr(seq, signal)
-        const sep = full.indexOf('\r\n\r\n')
-        return sep >= 0 ? full.subarray(0, sep + 4) : full.subarray(0, POP3_MAX_HEADER_BYTES)
+        throw new Pop3Error(
+          'email/pop3-top-unsupported',
+          `当前 POP3 服务器不支持 TOP 仅拉取邮件头（${error.message}）。为避免自动回退全量 RETR 触发服务端“收取即出队”导致邮件从 POP3 视图消失，已中止列表扫描；建议改用只读 IMAP 收信配置。`,
+        )
       }
       throw classifyNetworkError(error, this.config.endpoint, this.config.password)
     }
   }
 
-  /** Fetch one complete raw RFC 5322 message (`RETR seq`) under a strict byte ceiling. */
+  /** Fetch one complete raw RFC 5322 message (`RETR seq`) under a strict byte ceiling and inactivity timeout. */
   async retr(seq: number, signal?: AbortSignal, maxBytes = POP3_MAX_MESSAGE_BYTES): Promise<Buffer> {
     if (!Number.isInteger(seq) || seq < 1) throw new Pop3Error('email/invalid-seq', '无效的邮件序号。')
     try {
-      return await this.commandMultiline(`RETR ${seq}`, maxBytes, signal)
+      return await this.commandMultiline(`RETR ${seq}`, maxBytes, signal, {
+        idleTimeoutMs: this.idleTimeoutMs,
+        maxMs: this.maxRetrMs,
+      })
     } catch (error) {
       throw classifyNetworkError(error, this.config.endpoint, this.config.password)
     }

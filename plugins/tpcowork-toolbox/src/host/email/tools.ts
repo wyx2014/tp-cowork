@@ -1,5 +1,5 @@
 /**
- * Native Host tools for built-in POP3 (strictly read-only) and SMTP (client hard-confirmed) email.
+ * Native Host tools for built-in IMAP/POP3 (strictly read-only) and SMTP (client hard-confirmed) email.
  *
  * Exposed tools:
  * - `tp_email_list`
@@ -15,6 +15,15 @@ import type {} from '@deepseek-ai/dsh-working-directory'
 import { emitDiagnosticLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 import type { EmailSendConfirmationDraft, EmailSendConfirmQueue } from './confirm-queue.ts'
 import { EmailConfigError, isValidEmailAddress, type EmailConfigStore, type ResolvedActiveEmailConfig } from './config.ts'
+import {
+  formatImapSearchDate,
+  formatImapUidl,
+  ImapError,
+  parseImapUidl,
+  withImapSession,
+  type ImapFetchedHeader,
+  type ImapFetchedMessage,
+} from './imap.ts'
 import { MAX_READ_TEXT_CHARS, parseEmailHeaders, parseEmailMessage } from './mime.ts'
 import { Pop3Error, scrubEmailSecret, withPop3Session, type Pop3Client } from './pop3.ts'
 import { sendSmtpMessage, SmtpError } from './smtp.ts'
@@ -36,6 +45,10 @@ export const EMAIL_TOOL_NAMES = [
 const DEFAULT_LIST_LIMIT = 20
 const MAX_LIST_LIMIT = 50
 const MAX_FILTER_SCAN = 100
+const IMAP_MAX_FILTER_SCAN = 200
+const IMAP_FETCH_BATCH_SIZE = 30
+const POP3_SINCE_EARLY_STOP_STREAK = 5
+const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_RECIPIENTS = 50
 const MAX_SUBJECT_CHARS = 500
 const MAX_BODY_CHARS = 200_000
@@ -80,9 +93,26 @@ export interface EmailSendArgs {
   attachments?: string[] | undefined
 }
 
+function incomingEndpointOf(active: ResolvedActiveEmailConfig) {
+  return {
+    host: active.incoming.host,
+    port: active.incoming.port,
+    security: active.incoming.security,
+  }
+}
+
+function imapConfigOf(active: ResolvedActiveEmailConfig) {
+  return {
+    endpoint: incomingEndpointOf(active),
+    username: active.username,
+    password: active.password,
+    allowSelfSigned: active.allowSelfSigned,
+  }
+}
+
 function pop3ConfigOf(active: ResolvedActiveEmailConfig) {
   return {
-    endpoint: active.pop3,
+    endpoint: incomingEndpointOf(active),
     username: active.username,
     password: active.password,
     allowSelfSigned: active.allowSelfSigned,
@@ -98,12 +128,38 @@ function smtpConfigOf(active: ResolvedActiveEmailConfig) {
   }
 }
 
-function parseDateFilter(raw: string | undefined, endOfDay: boolean, field: string): number | undefined {
+/**
+ * Parse `since`/`until` date filters.
+ * Plain `YYYY-MM-DD` strings are interpreted in the host's local timezone (00:00:00.000 to
+ * 23:59:59.999 local time) so users in UTC+8 do not miss 00:00–07:59 emails; ISO timestamps
+ * with explicit offsets or `Z` are parsed verbatim.
+ */
+export function parseDateFilter(raw: string | undefined, endOfDay: boolean, field: string): number | undefined {
   if (!raw || !raw.trim()) return undefined
   const trimmed = raw.trim()
-  if (/^\d{4}-\d{2}-\d{2}$/u.test(trimmed)) {
-    const ms = Date.parse(`${trimmed}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}Z`)
-    if (Number.isFinite(ms)) return ms
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(trimmed)
+  if (dateOnly) {
+    const year = Number(dateOnly[1])
+    const month = Number(dateOnly[2])
+    const day = Number(dateOnly[3])
+    const local = new Date(
+      year,
+      month - 1,
+      day,
+      endOfDay ? 23 : 0,
+      endOfDay ? 59 : 0,
+      endOfDay ? 59 : 0,
+      endOfDay ? 999 : 0,
+    )
+    if (
+      local.getFullYear() === year
+      && local.getMonth() === month - 1
+      && local.getDate() === day
+      && Number.isFinite(local.getTime())
+    ) {
+      return local.getTime()
+    }
+    throw new Error(`时间筛选参数 ${field} 日期无效，请使用有效 ISO 日期（如 2026-04-01）。`)
   }
   const ms = Date.parse(trimmed)
   if (!Number.isFinite(ms)) {
@@ -112,7 +168,7 @@ function parseDateFilter(raw: string | undefined, endOfDay: boolean, field: stri
   return ms
 }
 
-async function resolveMessageSeq(
+async function resolvePop3MessageSeq(
   client: Pop3Client,
   uidl: string | undefined,
   seq: number | undefined,
@@ -123,7 +179,9 @@ async function resolveMessageSeq(
     const { entries } = await client.listMessages(signal)
     const found = entries.find(item => item.uidl === cleanUidl)
     if (!found) {
-      throw new Error(`未找到 UIDL 为「${cleanUidl}」的邮件，请先调用 tp_email_list 刷新邮件列表。`)
+      throw new Error(
+        `未找到 UIDL 为「${cleanUidl}」的邮件。部分 POP3 服务器会在列表或读取后将邮件移出当前 POP3 视图，请勿反复调用 tp_email_list 刷新，建议改用只读 IMAP 收信配置。`,
+      )
     }
     return found
   }
@@ -221,7 +279,13 @@ function formatReplySubject(originalSubject: string, requestedSubject: string): 
 }
 
 function safeToolError(error: unknown, password: string): Error {
-  if (error instanceof EmailConfigError || error instanceof Pop3Error || error instanceof SmtpError || error instanceof WorkspaceFileError) {
+  if (
+    error instanceof EmailConfigError
+    || error instanceof ImapError
+    || error instanceof Pop3Error
+    || error instanceof SmtpError
+    || error instanceof WorkspaceFileError
+  ) {
     return new Error(scrubEmailSecret(error.message, password))
   }
   const msg = error instanceof Error ? error.message : String(error)
@@ -235,6 +299,49 @@ function cancelMessageFor(reason: 'user_cancelled' | 'timeout' | 'aborted' | 'no
   return '本次发信请求已中止，未发送邮件。'
 }
 
+type ListedEmailItem = {
+  uidl?: string
+  seq: number
+  from: string
+  to: string[]
+  date?: string
+  subject: string
+  size: number
+  hasAttachments: boolean
+}
+
+async function fetchImapRawMessage(
+  active: ResolvedActiveEmailConfig,
+  uidl: string | undefined,
+  seq: number | undefined,
+  signal: AbortSignal,
+): Promise<{ raw: Buffer; seq: number; uidl?: string }> {
+  return withImapSession(imapConfigOf(active), signal, async (client, mailbox) => {
+    const cleanUidl = uidl?.trim()
+    let fetched: ImapFetchedMessage | undefined
+    if (cleanUidl) {
+      const { uid } = parseImapUidl(cleanUidl, mailbox.uidValidity)
+      fetched = await client.fetchMessageByUid(uid, signal)
+      if (!fetched) {
+        throw new Error(`未找到标识为「${cleanUidl}」的邮件，该邮件可能已被移动或删除。`)
+      }
+    } else if (typeof seq === 'number' && Number.isInteger(seq) && seq >= 1) {
+      fetched = await client.fetchMessageBySeq(seq, signal)
+      if (!fetched) {
+        throw new Error(`未找到序号为 ${seq} 的邮件，该邮件可能已被移动或删除。`)
+      }
+    } else {
+      throw new Error('请提供邮件的 uidl 或有效的 seq 序号。')
+    }
+    const resolvedUidl = fetched.uid > 0 ? formatImapUidl(mailbox.uidValidity, fetched.uid) : cleanUidl
+    return {
+      raw: fetched.raw,
+      seq: fetched.seq,
+      ...(resolvedUidl ? { uidl: resolvedUidl } : {}),
+    }
+  })
+}
+
 export async function runEmailList(
   ctx: Context,
   configStore: EmailConfigStore,
@@ -244,16 +351,7 @@ export async function runEmailList(
   totalCount: number
   scannedCount: number
   uidlSupported: boolean
-  messages: Array<{
-    uidl?: string
-    seq: number
-    from: string
-    to: string[]
-    date?: string
-    subject: string
-    size: number
-    hasAttachments: boolean
-  }>
+  messages: ListedEmailItem[]
 }> {
   let activePassword = ''
   const startedAt = Date.now()
@@ -269,56 +367,138 @@ export async function runEmailList(
     const active = await configStore.resolveActive()
     activePassword = active.password
 
-    const result = await withPop3Session(pop3ConfigOf(active), exec.signal, async client => {
-      const { entries, uidlSupported } = await client.listMessages(exec.signal)
-      const newestFirst = [...entries].reverse()
-      const scanCap = hasFilters ? Math.min(newestFirst.length, MAX_FILTER_SCAN) : Math.min(newestFirst.length, limit)
-      const messages: Array<{
-        uidl?: string
-        seq: number
-        from: string
-        to: string[]
-        date?: string
-        subject: string
-        size: number
-        hasAttachments: boolean
-      }> = []
-      let scannedCount = 0
+    const result = active.incoming.protocol === 'imap'
+      ? await withImapSession(imapConfigOf(active), exec.signal, async (client, mailbox) => {
+          if (mailbox.exists <= 0) {
+            return { totalCount: 0, scannedCount: 0, uidlSupported: true, messages: [] as ListedEmailItem[] }
+          }
+          const messages: ListedEmailItem[] = []
+          let scannedCount = 0
 
-      for (let i = 0; i < scanCap && messages.length < limit; i++) {
-        exec.signal.throwIfAborted()
-        const entry = newestFirst[i]!
-        scannedCount++
-        const rawHeaders = await client.topHeaders(entry.seq, exec.signal)
-        const parsed = await parseEmailHeaders(rawHeaders)
-        if (fromNeedle && !parsed.from.toLowerCase().includes(fromNeedle)) continue
-        if (subjectNeedle && !parsed.subject.toLowerCase().includes(subjectNeedle)) continue
-        if (sinceMs !== undefined && (parsed.timestampMs === undefined || parsed.timestampMs < sinceMs)) continue
-        if (untilMs !== undefined && (parsed.timestampMs === undefined || parsed.timestampMs > untilMs)) continue
+          const appendBatch = async (batch: ImapFetchedHeader[]): Promise<void> => {
+            const newestFirst = [...batch].sort((a, b) => (b.uid - a.uid) || (b.seq - a.seq))
+            for (const entry of newestFirst) {
+              if (messages.length >= limit) break
+              exec.signal.throwIfAborted()
+              scannedCount++
+              const parsed = await parseEmailHeaders(entry.rawHeaders)
+              const effectiveMs = parsed.timestampMs ?? entry.internalDateMs
+              const effectiveDate = parsed.date ?? (entry.internalDateMs !== undefined ? new Date(entry.internalDateMs).toISOString() : undefined)
+              if (fromNeedle && !parsed.from.toLowerCase().includes(fromNeedle)) continue
+              if (subjectNeedle && !parsed.subject.toLowerCase().includes(subjectNeedle)) continue
+              if (sinceMs !== undefined && (effectiveMs === undefined || effectiveMs < sinceMs)) continue
+              if (untilMs !== undefined && (effectiveMs === undefined || effectiveMs > untilMs)) continue
 
-        messages.push({
-          ...(entry.uidl ? { uidl: entry.uidl } : {}),
-          seq: entry.seq,
-          from: parsed.from,
-          to: parsed.to,
-          ...(parsed.date ? { date: parsed.date } : {}),
-          subject: parsed.subject,
-          size: entry.size,
-          hasAttachments: parsed.hasAttachments,
+              messages.push({
+                uidl: formatImapUidl(mailbox.uidValidity, entry.uid),
+                seq: entry.seq,
+                from: parsed.from,
+                to: parsed.to,
+                ...(effectiveDate ? { date: effectiveDate } : {}),
+                subject: parsed.subject,
+                size: entry.size,
+                hasAttachments: parsed.hasAttachments,
+              })
+            }
+          }
+
+          let usedDateSearch = false
+          if (sinceMs !== undefined || untilMs !== undefined) {
+            try {
+              const sinceDate = sinceMs !== undefined ? formatImapSearchDate(sinceMs - DAY_MS) : undefined
+              const beforeDate = untilMs !== undefined ? formatImapSearchDate(untilMs + 2 * DAY_MS) : undefined
+              const matchedUids = await client.uidSearch(
+                {
+                  ...(sinceDate ? { sinceDate } : {}),
+                  ...(beforeDate ? { beforeDate } : {}),
+                },
+                exec.signal,
+              )
+              usedDateSearch = true
+              const newestUids = [...matchedUids].reverse().slice(0, IMAP_MAX_FILTER_SCAN)
+              for (let offset = 0; offset < newestUids.length && messages.length < limit; offset += IMAP_FETCH_BATCH_SIZE) {
+                exec.signal.throwIfAborted()
+                const chunk = newestUids.slice(offset, offset + IMAP_FETCH_BATCH_SIZE)
+                const headers = await client.fetchHeadersByUids(chunk, exec.signal)
+                await appendBatch(headers)
+              }
+            } catch (error) {
+              if (!(error instanceof ImapError && error.code === 'email/imap-rejected')) {
+                throw error
+              }
+              // Server rejected UID SEARCH; fall back cleanly to newest sequence range scan.
+            }
+          }
+
+          if (!usedDateSearch) {
+            const scanCap = hasFilters ? Math.min(mailbox.exists, MAX_FILTER_SCAN) : Math.min(mailbox.exists, limit)
+            const minSeq = Math.max(1, mailbox.exists - scanCap + 1)
+            for (let batchEnd = mailbox.exists; batchEnd >= minSeq && messages.length < limit; batchEnd -= IMAP_FETCH_BATCH_SIZE) {
+              exec.signal.throwIfAborted()
+              const batchStart = Math.max(minSeq, batchEnd - IMAP_FETCH_BATCH_SIZE + 1)
+              const headers = await client.fetchHeadersBySeqRange(batchStart, batchEnd, exec.signal)
+              await appendBatch(headers)
+            }
+          }
+
+          return { totalCount: mailbox.exists, scannedCount, uidlSupported: true, messages }
         })
-      }
+      : await withPop3Session(pop3ConfigOf(active), exec.signal, async client => {
+          const { entries, uidlSupported } = await client.listMessages(exec.signal)
+          const newestFirst = [...entries].reverse()
+          const scanCap = hasFilters ? Math.min(newestFirst.length, MAX_FILTER_SCAN) : Math.min(newestFirst.length, limit)
+          const messages: ListedEmailItem[] = []
+          let scannedCount = 0
+          const earlyStopCutoffMs = sinceMs !== undefined ? sinceMs - DAY_MS : undefined
+          let consecutiveBeforeSince = 0
 
-      return { totalCount: entries.length, scannedCount, uidlSupported, messages }
-    })
+          for (let i = 0; i < scanCap && messages.length < limit; i++) {
+            exec.signal.throwIfAborted()
+            const entry = newestFirst[i]!
+            scannedCount++
+            const rawHeaders = await client.topHeaders(entry.seq, exec.signal)
+            const parsed = await parseEmailHeaders(rawHeaders)
+            if (earlyStopCutoffMs !== undefined && parsed.timestampMs !== undefined) {
+              if (parsed.timestampMs < earlyStopCutoffMs) {
+                consecutiveBeforeSince++
+                if (consecutiveBeforeSince >= POP3_SINCE_EARLY_STOP_STREAK) break
+              } else {
+                consecutiveBeforeSince = 0
+              }
+            }
+            if (fromNeedle && !parsed.from.toLowerCase().includes(fromNeedle)) continue
+            if (subjectNeedle && !parsed.subject.toLowerCase().includes(subjectNeedle)) continue
+            if (sinceMs !== undefined && (parsed.timestampMs === undefined || parsed.timestampMs < sinceMs)) continue
+            if (untilMs !== undefined && (parsed.timestampMs === undefined || parsed.timestampMs > untilMs)) continue
+
+            messages.push({
+              ...(entry.uidl ? { uidl: entry.uidl } : {}),
+              seq: entry.seq,
+              from: parsed.from,
+              to: parsed.to,
+              ...(parsed.date ? { date: parsed.date } : {}),
+              subject: parsed.subject,
+              size: entry.size,
+              hasAttachments: parsed.hasAttachments,
+            })
+          }
+
+          return { totalCount: entries.length, scannedCount, uidlSupported, messages }
+        })
 
     emitDiagnosticLog(ctx, {
       level: 'info',
       module: 'tpcowork-toolbox.email',
       event: 'email.list',
-      msg: 'Listed POP3 mailbox messages',
+      msg: 'Listed mailbox messages',
       durationMs: Date.now() - startedAt,
       ...(exec.agent ? { sessionId: String(exec.agent.id) } : {}),
-      data: { totalCount: result.totalCount, scannedCount: result.scannedCount, returnedCount: result.messages.length },
+      data: {
+        protocol: active.incoming.protocol,
+        totalCount: result.totalCount,
+        scannedCount: result.scannedCount,
+        returnedCount: result.messages.length,
+      },
     }, [activePassword])
     return result
   } catch (error) {
@@ -327,7 +507,7 @@ export async function runEmailList(
       level: 'warn',
       module: 'tpcowork-toolbox.email',
       event: 'email.list.failed',
-      msg: 'Failed to list POP3 mailbox messages',
+      msg: 'Failed to list mailbox messages',
       durationMs: Date.now() - startedAt,
       ...(exec.agent ? { sessionId: String(exec.agent.id) } : {}),
       error: safe,
@@ -361,34 +541,43 @@ export async function runEmailRead(
     const active = await configStore.resolveActive()
     activePassword = active.password
 
-    const result = await withPop3Session(pop3ConfigOf(active), exec.signal, async client => {
-      const target = await resolveMessageSeq(client, args.uidl, args.seq, exec.signal)
-      const raw = await client.retr(target.seq, exec.signal)
-      const parsed = await parseEmailMessage(raw, MAX_READ_TEXT_CHARS)
-      return {
-        ...(target.uidl ? { uidl: target.uidl } : {}),
-        seq: target.seq,
-        from: parsed.from,
-        to: parsed.to,
-        cc: parsed.cc,
-        ...(parsed.date ? { date: parsed.date } : {}),
-        subject: parsed.subject,
-        ...(parsed.messageId ? { messageId: parsed.messageId } : {}),
-        ...(parsed.inReplyTo ? { inReplyTo: parsed.inReplyTo } : {}),
-        textBody: parsed.textBody,
-        bodyTruncated: parsed.bodyTruncated,
-        attachments: parsed.attachments,
-      }
-    })
+    const fetched = active.incoming.protocol === 'imap'
+      ? await fetchImapRawMessage(active, args.uidl, args.seq, exec.signal)
+      : await withPop3Session(pop3ConfigOf(active), exec.signal, async client => {
+          const target = await resolvePop3MessageSeq(client, args.uidl, args.seq, exec.signal)
+          const raw = await client.retr(target.seq, exec.signal)
+          return { raw, seq: target.seq, ...(target.uidl ? { uidl: target.uidl } : {}) }
+        })
+
+    const parsed = await parseEmailMessage(fetched.raw, MAX_READ_TEXT_CHARS)
+    const result = {
+      ...(fetched.uidl ? { uidl: fetched.uidl } : {}),
+      seq: fetched.seq,
+      from: parsed.from,
+      to: parsed.to,
+      cc: parsed.cc,
+      ...(parsed.date ? { date: parsed.date } : {}),
+      subject: parsed.subject,
+      ...(parsed.messageId ? { messageId: parsed.messageId } : {}),
+      ...(parsed.inReplyTo ? { inReplyTo: parsed.inReplyTo } : {}),
+      textBody: parsed.textBody,
+      bodyTruncated: parsed.bodyTruncated,
+      attachments: parsed.attachments,
+    }
 
     emitDiagnosticLog(ctx, {
       level: 'info',
       module: 'tpcowork-toolbox.email',
       event: 'email.read',
-      msg: 'Read POP3 email message',
+      msg: 'Read email message',
       durationMs: Date.now() - startedAt,
       ...(exec.agent ? { sessionId: String(exec.agent.id) } : {}),
-      data: { seq: result.seq, attachmentCount: result.attachments.length, bodyTruncated: result.bodyTruncated },
+      data: {
+        protocol: active.incoming.protocol,
+        seq: result.seq,
+        attachmentCount: result.attachments.length,
+        bodyTruncated: result.bodyTruncated,
+      },
     }, [activePassword])
     return result
   } catch (error) {
@@ -397,7 +586,7 @@ export async function runEmailRead(
       level: 'warn',
       module: 'tpcowork-toolbox.email',
       event: 'email.read.failed',
-      msg: 'Failed to read POP3 email message',
+      msg: 'Failed to read email message',
       durationMs: Date.now() - startedAt,
       ...(exec.agent ? { sessionId: String(exec.agent.id) } : {}),
       error: safe,
@@ -424,44 +613,48 @@ export async function runEmailDownloadAttachment(
     const active = await configStore.resolveActive()
     activePassword = active.password
 
-    const attachment = await withPop3Session(pop3ConfigOf(active), exec.signal, async client => {
-      const target = await resolveMessageSeq(client, args.uidl, args.seq, exec.signal)
-      const raw = await client.retr(target.seq, exec.signal)
-      const parsed = await parseEmailMessage(raw, 1024)
-      if (parsed.rawAttachments.length === 0) {
-        throw new Error('该邮件不包含任何附件。')
+    const fetched = active.incoming.protocol === 'imap'
+      ? await fetchImapRawMessage(active, args.uidl, args.seq, exec.signal)
+      : await withPop3Session(pop3ConfigOf(active), exec.signal, async client => {
+          const target = await resolvePop3MessageSeq(client, args.uidl, args.seq, exec.signal)
+          const raw = await client.retr(target.seq, exec.signal)
+          return { raw, seq: target.seq, ...(target.uidl ? { uidl: target.uidl } : {}) }
+        })
+
+    const parsed = await parseEmailMessage(fetched.raw, 1024)
+    if (parsed.rawAttachments.length === 0) {
+      throw new Error('该邮件不包含任何附件。')
+    }
+    let attachment
+    if (typeof args.attachmentIndex === 'number' && Number.isInteger(args.attachmentIndex)) {
+      const byIndex = parsed.rawAttachments[args.attachmentIndex]
+      if (!byIndex) {
+        throw new Error(`附件索引 ${args.attachmentIndex} 超出范围（该邮件共有 ${parsed.rawAttachments.length} 个附件）。`)
       }
-      if (typeof args.attachmentIndex === 'number' && Number.isInteger(args.attachmentIndex)) {
-        const byIndex = parsed.rawAttachments[args.attachmentIndex]
-        if (!byIndex) {
-          throw new Error(`附件索引 ${args.attachmentIndex} 超出范围（该邮件共有 ${parsed.rawAttachments.length} 个附件）。`)
-        }
-        return byIndex
+      attachment = byIndex
+    } else if (args.filename?.trim()) {
+      const wantedName = args.filename.trim()
+      const lower = wantedName.toLowerCase()
+      const byName = parsed.rawAttachments.find(item => item.filename.toLowerCase() === lower)
+      if (!byName) {
+        throw new Error(`未在该邮件中找到名为「${wantedName}」的附件。`)
       }
-      const wantedName = args.filename?.trim()
-      if (wantedName) {
-        const lower = wantedName.toLowerCase()
-        const byName = parsed.rawAttachments.find(item => item.filename.toLowerCase() === lower)
-        if (!byName) {
-          throw new Error(`未在该邮件中找到名为「${wantedName}」的附件。`)
-        }
-        return byName
-      }
-      if (parsed.rawAttachments.length === 1) {
-        return parsed.rawAttachments[0]!
-      }
+      attachment = byName
+    } else if (parsed.rawAttachments.length === 1) {
+      attachment = parsed.rawAttachments[0]!
+    } else {
       throw new Error('该邮件包含多个附件，请指定 attachmentIndex（从 0 开始）或 filename。')
-    })
+    }
 
     const saved = await saveWorkspaceAttachment(cwd, args.outputPath, attachment.filename, attachment.content)
     emitDiagnosticLog(ctx, {
       level: 'info',
       module: 'tpcowork-toolbox.email',
       event: 'email.download_attachment',
-      msg: 'Saved POP3 email attachment to workspace',
+      msg: 'Saved email attachment to workspace',
       durationMs: Date.now() - startedAt,
       ...(exec.agent ? { sessionId: String(exec.agent.id) } : {}),
-      data: { size: saved.size, contentType: attachment.contentType },
+      data: { protocol: active.incoming.protocol, size: saved.size, contentType: attachment.contentType },
     }, [activePassword])
     return {
       filename: attachment.filename,
@@ -475,7 +668,7 @@ export async function runEmailDownloadAttachment(
       level: 'warn',
       module: 'tpcowork-toolbox.email',
       event: 'email.download_attachment.failed',
-      msg: 'Failed to download POP3 email attachment',
+      msg: 'Failed to download email attachment',
       durationMs: Date.now() - startedAt,
       ...(exec.agent ? { sessionId: String(exec.agent.id) } : {}),
       error: safe,
@@ -538,11 +731,21 @@ export async function runEmailSend(
 
     const replyUidl = args.replyToUidl?.trim()
     if (replyUidl) {
-      const original = await withPop3Session(pop3ConfigOf(active), exec.signal, async client => {
-        const target = await resolveMessageSeq(client, replyUidl, undefined, exec.signal)
-        const rawHeaders = await client.topHeaders(target.seq, exec.signal)
-        return parseEmailHeaders(rawHeaders)
-      })
+      const original = active.incoming.protocol === 'imap'
+        ? await withImapSession(imapConfigOf(active), exec.signal, async (client, mailbox) => {
+            const { uid } = parseImapUidl(replyUidl, mailbox.uidValidity)
+            const headers = await client.fetchHeadersByUids([uid], exec.signal)
+            const first = headers[0]
+            if (!first) {
+              throw new Error(`未找到标识为「${replyUidl}」的邮件，该邮件可能已被移动或删除。`)
+            }
+            return parseEmailHeaders(first.rawHeaders)
+          })
+        : await withPop3Session(pop3ConfigOf(active), exec.signal, async client => {
+            const target = await resolvePop3MessageSeq(client, replyUidl, undefined, exec.signal)
+            const rawHeaders = await client.topHeaders(target.seq, exec.signal)
+            return parseEmailHeaders(rawHeaders)
+          })
       isReply = true
       inReplyToSubject = original.subject || undefined
       finalSubject = formatReplySubject(original.subject, finalSubject)
@@ -657,7 +860,7 @@ export async function runEmailSend(
   }
 }
 
-/** Register the 4 built-in POP3/SMTP email Host tools when not already owned. */
+/** Register the 4 built-in IMAP/POP3 + SMTP email Host tools when not already owned. */
 export function applyEmailTools(
   ctx: Context,
   configStore: EmailConfigStore,
@@ -666,13 +869,13 @@ export function applyEmailTools(
   if (!ctx.tools.get('tp_email_list')) {
     ctx.tools.register(defineTool({
       name: 'tp_email_list',
-      description: 'List recent emails from the configured corporate POP3 mailbox (strictly read-only, newest first). Supports filtering recent emails by sender, subject keyword, or ISO date range.',
+      description: 'List recent emails from the configured corporate mailbox (IMAP / POP3, strictly read-only, newest first). Supports filtering by sender, subject keyword, or local-timezone ISO date range.',
       parameters: {
         limit: { type: 'integer', description: 'Maximum number of emails to return (default 20, max 50).' },
         from: { type: 'string', description: 'Optional case-insensitive substring filter on the From header.' },
         subject: { type: 'string', description: 'Optional case-insensitive substring filter on the Subject header.' },
-        since: { type: 'string', description: 'Optional start date filter (ISO date such as 2026-04-01).' },
-        until: { type: 'string', description: 'Optional end date filter (ISO date such as 2026-04-30).' },
+        since: { type: 'string', description: 'Optional start date filter (local ISO date such as 2026-04-01).' },
+        until: { type: 'string', description: 'Optional end date filter (local ISO date such as 2026-04-30).' },
       },
       output: {
         schema: {
@@ -687,7 +890,7 @@ export function applyEmailTools(
         },
         render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
       },
-      isConcurrencySafe: () => true,
+      isConcurrencySafe: () => false,
       execute: (args, exec) => runEmailList(ctx, configStore, args as EmailListArgs, exec),
     }))
   }
@@ -695,10 +898,10 @@ export function applyEmailTools(
   if (!ctx.tools.get('tp_email_read')) {
     ctx.tools.register(defineTool({
       name: 'tp_email_read',
-      description: 'Read one email message from the configured POP3 mailbox by uidl (preferred) or seq (strictly read-only). Decodes Chinese GBK/GB18030/UTF-8 headers and bodies, converts HTML to readable text, and returns attachment metadata without raw binary data.',
+      description: 'Read one email message from the configured corporate mailbox (IMAP / POP3, strictly read-only) by uidl (preferred) or seq. Decodes Chinese GBK/GB18030/UTF-8 headers and bodies, converts HTML to readable text, and returns attachment metadata without raw binary data.',
       parameters: {
-        uidl: { type: 'string', description: 'Preferred stable POP3 UIDL returned by tp_email_list.' },
-        seq: { type: 'integer', description: 'Fallback 1-based POP3 sequence number when UIDL is unavailable.' },
+        uidl: { type: 'string', description: 'Preferred stable message identifier returned by tp_email_list (e.g. imap:<uidValidity>:<uid> or POP3 UIDL).' },
+        seq: { type: 'integer', description: 'Fallback 1-based message sequence number when uidl is unavailable.' },
       },
       output: {
         schema: {
@@ -721,7 +924,7 @@ export function applyEmailTools(
         },
         render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
       },
-      isConcurrencySafe: () => true,
+      isConcurrencySafe: () => false,
       execute: (args, exec) => runEmailRead(ctx, configStore, args as EmailReadArgs, exec),
     }))
   }
@@ -729,10 +932,10 @@ export function applyEmailTools(
   if (!ctx.tools.get('tp_email_download_attachment')) {
     ctx.tools.register(defineTool({
       name: 'tp_email_download_attachment',
-      description: 'Download an attachment from a POP3 email into a safe workspace-relative path (max 20 MB per file; defaults to email-attachments/<filename> without overwriting existing files).',
+      description: 'Download an attachment from an email into a safe workspace-relative path (max 20 MB per file; defaults to email-attachments/<filename> without overwriting existing files).',
       parameters: {
-        uidl: { type: 'string', description: 'Preferred stable POP3 UIDL returned by tp_email_list.' },
-        seq: { type: 'integer', description: 'Fallback 1-based POP3 sequence number.' },
+        uidl: { type: 'string', description: 'Preferred stable message identifier returned by tp_email_list.' },
+        seq: { type: 'integer', description: 'Fallback 1-based message sequence number.' },
         attachmentIndex: { type: 'integer', description: '0-based attachment index from tp_email_read.' },
         filename: { type: 'string', description: 'Attachment filename to match if attachmentIndex is omitted.' },
         outputPath: { type: 'string', description: 'Optional workspace-relative destination file path; must not overwrite an existing file.' },
@@ -765,7 +968,7 @@ export function applyEmailTools(
         bcc: { type: 'array', items: { type: 'string' }, description: 'Optional BCC email addresses (envelope-only, never placed in headers).' },
         subject: { type: 'string', required: true, description: 'Email subject line.' },
         body: { type: 'string', required: true, description: 'Plain-text email body.' },
-        replyToUidl: { type: 'string', description: 'Optional POP3 UIDL of the message being replied to (sets In-Reply-To/References and Re: prefix).' },
+        replyToUidl: { type: 'string', description: 'Optional message identifier (uidl from tp_email_list) being replied to (sets In-Reply-To/References and Re: prefix).' },
         attachments: { type: 'array', items: { type: 'string' }, description: 'Optional workspace-relative paths of files to attach.' },
       },
       output: {

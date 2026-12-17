@@ -13,6 +13,7 @@ import type {
   EmailApi,
   EmailConfigSnapshot,
   EmailConnectionTestResult,
+  EmailIncomingProtocolTestResult,
   EmailProtocolTestResult,
   EmailSendConfirmationFrame,
   ResolveEmailSendConfirmationRequest,
@@ -26,6 +27,7 @@ import {
   readSignedInHubUserId,
   type EmailConfigStoreOptions,
 } from './config.ts'
+import { ImapError, testImapConnection } from './imap.ts'
 import { Pop3Error, scrubEmailSecret, testPop3Connection } from './pop3.ts'
 import { hostContribution } from './remote.ts'
 import { SmtpError, testSmtpConnection } from './smtp.ts'
@@ -109,10 +111,11 @@ export class ToolboxEmailService extends TypertRemoteService implements EmailApi
       level: 'info',
       module: 'tpcowork-toolbox.email',
       event: 'email.config.saved',
-      msg: 'Saved local POP3/SMTP email configuration',
+      msg: 'Saved local IMAP/POP3 and SMTP email configuration',
       data: {
-        pop3Port: snapshot.pop3.port,
-        pop3Security: snapshot.pop3.security,
+        incomingProtocol: snapshot.incoming.protocol,
+        incomingPort: snapshot.incoming.port,
+        incomingSecurity: snapshot.incoming.security,
         smtpPort: snapshot.smtp.port,
         smtpSecurity: snapshot.smtp.security,
         allowSelfSigned: snapshot.allowSelfSigned,
@@ -149,7 +152,7 @@ export class ToolboxEmailService extends TypertRemoteService implements EmailApi
         : '邮箱配置参数无效，请检查后重试。'
       return {
         ok: false,
-        pop3: { ok: false, message },
+        incoming: { protocol: this.configStore.getIncomingProtocol(), ok: false, message },
         smtp: { ok: false, message },
       }
     }
@@ -158,25 +161,46 @@ export class ToolboxEmailService extends TypertRemoteService implements EmailApi
       ? AbortSignal.any([signal, AbortSignal.timeout(CONNECTION_TEST_TIMEOUT_MS)])
       : AbortSignal.timeout(CONNECTION_TEST_TIMEOUT_MS)
 
-    const [pop3, smtp] = await Promise.all([
-      testPop3Connection(
-        {
-          endpoint: candidate.pop3,
-          username: candidate.username,
-          password: candidate.password,
-          allowSelfSigned: candidate.allowSelfSigned,
-        },
-        combinedSignal,
-      ).then<EmailProtocolTestResult, EmailProtocolTestResult>(
+    const incomingEndpoint = {
+      host: candidate.incoming.host,
+      port: candidate.incoming.port,
+      security: candidate.incoming.security,
+    }
+    const incomingTestPromise = candidate.incoming.protocol === 'imap'
+      ? testImapConnection(
+          {
+            endpoint: incomingEndpoint,
+            username: candidate.username,
+            password: candidate.password,
+            allowSelfSigned: candidate.allowSelfSigned,
+          },
+          combinedSignal,
+        )
+      : testPop3Connection(
+          {
+            endpoint: incomingEndpoint,
+            username: candidate.username,
+            password: candidate.password,
+            allowSelfSigned: candidate.allowSelfSigned,
+          },
+          combinedSignal,
+        )
+
+    const [incoming, smtp] = await Promise.all([
+      incomingTestPromise.then<EmailIncomingProtocolTestResult, EmailIncomingProtocolTestResult>(
         info => ({
+          protocol: candidate.incoming.protocol,
           ok: true,
           message: `连接成功（收件箱共 ${info.messageCount} 封邮件）`,
           messageCount: info.messageCount,
         }),
         error => ({
+          protocol: candidate.incoming.protocol,
           ok: false,
           message: scrubEmailSecret(
-            error instanceof Pop3Error ? error.message : (error instanceof Error ? error.message : String(error)),
+            error instanceof ImapError || error instanceof Pop3Error
+              ? error.message
+              : (error instanceof Error ? error.message : String(error)),
             candidate.password,
           ),
         }),
@@ -201,23 +225,24 @@ export class ToolboxEmailService extends TypertRemoteService implements EmailApi
       ),
     ])
 
-    const ok = pop3.ok && smtp.ok
+    const ok = incoming.ok && smtp.ok
     emitDiagnosticLog(this.ctx, {
       level: ok ? 'info' : 'warn',
       module: 'tpcowork-toolbox.email',
       event: 'email.connection_test',
-      msg: ok ? 'Email POP3/SMTP connection test succeeded' : 'Email POP3/SMTP connection test failed',
+      msg: ok ? 'Email incoming/SMTP connection test succeeded' : 'Email incoming/SMTP connection test failed',
       durationMs: Date.now() - startedAt,
       data: {
         ok,
-        pop3Ok: pop3.ok,
+        incomingProtocol: candidate.incoming.protocol,
+        incomingOk: incoming.ok,
         smtpOk: smtp.ok,
-        pop3Security: candidate.pop3.security,
+        incomingSecurity: candidate.incoming.security,
         smtpSecurity: candidate.smtp.security,
       },
     }, [candidate.password])
 
-    return { ok, pop3, smtp }
+    return { ok, incoming, smtp }
   }
 
   async resolveSendConfirmation(

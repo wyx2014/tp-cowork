@@ -9,13 +9,15 @@ import * as Diagnostics from '../../tpcowork-diagnostics/src/host.ts'
 import { EmailSendConfirmQueue } from '../src/host/email/confirm-queue.ts'
 import { EmailConfigStore } from '../src/host/email/config.ts'
 import {
+  applyEmailTools,
+  parseDateFilter,
   runEmailDownloadAttachment,
   runEmailList,
   runEmailRead,
   runEmailSend,
 } from '../src/host/email/tools.ts'
 import { EmailSecretVault } from '../src/host/email/vault.ts'
-import { startMockPop3Server, startMockSmtpServer } from './mock-mail-servers.ts'
+import { startMockImapServer, startMockPop3Server, startMockSmtpServer } from './mock-mail-servers.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -386,5 +388,286 @@ describe('Email native tools, session guards, TOCTOU, and zero-leak diagnostics'
       expect(content).not.toContain(secretPass)
       expect(content).not.toContain(secretPassB64)
     }
+  })
+
+  it('runs read-only IMAP end-to-end (plaintext security=none) idempotently across list/read/download/reply, handles local-timezone date filtering and UIDVALIDITY changes', async () => {
+    const root = await tempDir('tp-email-imap-e2e-')
+    const homeDir = join(root, 'home')
+    const profileDir = join(root, 'profile')
+    const workspace = join(root, 'workspace')
+    await import('node:fs/promises').then(fs => fs.mkdir(workspace, { recursive: true }))
+
+    // Construct a local-timezone 01:30 AM email on 2026-12-16 (which falls on 2026-12-15 in UTC for UTC+8!)
+    const earlyLocalDate = new Date(2026, 11, 16, 1, 30, 0)
+    const noonLocalDate = new Date(2026, 11, 16, 13, 29, 0)
+    const oldLocalDate = new Date(2026, 10, 1, 10, 0, 0)
+
+    const earlyMsg = [
+      'From: oa@corp.local',
+      'To: employee@corp.local',
+      `Subject: =?UTF-8?B?${Buffer.from('凌晨待办提醒', 'utf8').toString('base64')}?=`,
+      `Date: ${earlyLocalDate.toUTCString()}`,
+      'Message-ID: <early@corp.local>',
+      'Content-Type: text/plain; charset="utf-8"',
+      '',
+      '凌晨 01:30 发送的今日待办。',
+    ].join('\r\n')
+
+    const meetingMsg = [
+      'From: hytz@corp.local',
+      'To: employee@corp.local',
+      `Subject: =?UTF-8?B?${Buffer.from('一体化运维项目启动会', 'utf8').toString('base64')}?=`,
+      `Date: ${noonLocalDate.toUTCString()}`,
+      'Message-ID: <meeting@corp.local>',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="m1"',
+      '',
+      '--m1',
+      'Content-Type: text/plain; charset="utf-8"',
+      '',
+      '会议时间：15:00，地点：4101 会议室。',
+      '--m1',
+      `Content-Type: text/plain; name*=UTF-8''${encodeURIComponent('议程.txt')}`,
+      `Content-Disposition: attachment; filename*=UTF-8''${encodeURIComponent('议程.txt')}`,
+      'Content-Transfer-Encoding: base64',
+      '',
+      Buffer.from('1. 项目启动\n2. 里程碑确认\n', 'utf8').toString('base64'),
+      '--m1--',
+    ].join('\r\n')
+
+    const oldMsg = [
+      'From: archive@corp.local',
+      'To: employee@corp.local',
+      'Subject: Old November Mail',
+      `Date: ${oldLocalDate.toUTCString()}`,
+      'Message-ID: <old@corp.local>',
+      'Content-Type: text/plain; charset="utf-8"',
+      '',
+      '历史邮件',
+    ].join('\r\n')
+
+    const imap = await startMockImapServer({
+      security: 'none',
+      username: 'employee@corp.local',
+      password: 'ImapPass#2026',
+      uidValidity: '1797400001',
+      messages: [
+        { uid: 1001, raw: oldMsg, internalDate: '01-Nov-2026 10:00:00 +0800' },
+        { uid: 2001, raw: earlyMsg, internalDate: '16-Dec-2026 01:30:00 +0800' },
+        { uid: 2002, raw: meetingMsg, internalDate: '16-Dec-2026 13:29:00 +0800' },
+      ],
+    })
+    cleanups.push(() => imap.close())
+
+    const smtp = await startMockSmtpServer({
+      security: 'none',
+      username: 'employee@corp.local',
+      password: 'ImapPass#2026',
+    })
+    cleanups.push(() => smtp.close())
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    ctx.provide('credentials' as never, fakeCredentials().service as never)
+    const rootAgent = makeAgent({ id: 'sess-imap-1' })
+    ctx.provide('agents' as never, { roots: () => [rootAgent] } as never)
+
+    const store = new EmailConfigStore(ctx, {
+      profileDir,
+      homeDir,
+      vault: new EmailSecretVault(homeDir, null),
+      defaults: () => ({
+        incoming: { protocol: 'imap', host: '127.0.0.1', port: imap.port, security: 'none' },
+        smtp: { host: '127.0.0.1', port: smtp.port, security: 'none' },
+        allowSelfSigned: false,
+      }),
+      readOwnerUserId: async () => 'emp-1',
+    })
+    await store.save({
+      email: 'employee@corp.local',
+      password: 'ImapPass#2026',
+    })
+
+    const queue = new EmailSendConfirmQueue({ timeoutMs: 30_000, noClientGraceMs: 3_000 })
+    cleanups.push(async () => queue.dispose())
+    const watchAbort = new AbortController()
+    cleanups.push(async () => watchAbort.abort())
+    const watchIter = queue.watch(watchAbort.signal)[Symbol.asyncIterator]()
+    await watchIter.next()
+
+    const exec = { agent: rootAgent, signal: new AbortController().signal, cwd: workspace }
+
+    // 1. Date filter matches BOTH local 01:30 AM and 13:29 PM emails on 2026-12-16, excluding Nov mail
+    const list1 = await runEmailList(ctx, store, { since: '2026-12-16', until: '2026-12-16', limit: 20 }, exec)
+    expect(list1.totalCount).toBe(3)
+    expect(list1.messages.map(m => m.uidl)).toEqual(['imap:1797400001:2002', 'imap:1797400001:2001'])
+    expect(imap.commands.some(c => /^UID SEARCH SINCE \d{2}-[A-Za-z]{3}-\d{4} BEFORE \d{2}-[A-Za-z]{3}-\d{4}$/u.test(c))).toBe(true)
+
+    // 2. Repeated list + read + read + download + reply are 100% idempotent (totalCount never shrinks!)
+    const list2 = await runEmailList(ctx, store, { since: '2026-12-16', until: '2026-12-16', limit: 20 }, exec)
+    expect(list2.totalCount).toBe(3)
+    expect(list2.messages.map(m => m.uidl)).toEqual(['imap:1797400001:2002', 'imap:1797400001:2001'])
+
+    const read1 = await runEmailRead(ctx, store, { uidl: 'imap:1797400001:2002' }, exec)
+    expect(read1.subject).toBe('一体化运维项目启动会')
+    expect(read1.textBody).toContain('4101 会议室')
+    // Plain numeric UID compatibility
+    const read2 = await runEmailRead(ctx, store, { uidl: '2002' }, exec)
+    expect(read2.subject).toBe('一体化运维项目启动会')
+    // Seq fallback under IMAP
+    const readBySeq = await runEmailRead(ctx, store, { seq: 3 }, exec)
+    expect(readBySeq.uidl).toBe('imap:1797400001:2002')
+
+    const dl = await runEmailDownloadAttachment(ctx, store, { uidl: 'imap:1797400001:2002', attachmentIndex: 0 }, exec)
+    expect(dl.savedPath).toBe('email-attachments/议程.txt')
+    expect(await readFile(join(workspace, dl.savedPath), 'utf8')).toContain('里程碑确认')
+
+    const replyTask = runEmailSend(ctx, store, queue, {
+      to: ['hytz@corp.local'],
+      subject: '一体化运维项目启动会',
+      body: '收到，准时参会。',
+      replyToUidl: 'imap:1797400001:2002',
+    }, exec)
+    const snap = await watchIter.next()
+    const req = snap.value!.requests[0]!
+    expect(req.isReply).toBe(true)
+    expect(req.subject).toBe('Re: 一体化运维项目启动会')
+    queue.resolve(req.id, true)
+    const sent = await replyTask
+    expect(sent.status).toBe('sent')
+    expect(smtp.sent[0]?.raw).toContain('In-Reply-To: <meeting@corp.local>')
+
+    // 3. UIDVALIDITY change produces clear invalidation error
+    imap.setUidValidity('1797999999')
+    await expect(runEmailRead(ctx, store, { uidl: 'imap:1797400001:2002' }, exec))
+      .rejects.toThrow(/UIDVALIDITY 已变化/)
+
+    // 4. Strictly read-only plaintext IMAP audit across the entire workflow (zero STARTTLS, zero mutations)
+    expect(imap.commands.filter(c => /^STARTTLS$/iu.test(c))).toEqual([])
+    expect(imap.commands.filter(c => /^(?:SELECT|STORE|EXPUNGE|DELETE|APPEND|COPY|MOVE)\b/iu.test(c))).toEqual([])
+  })
+
+  it('enforces eYou POP3 fixes in tools: seq read/download without STAT first error, since early-stop, no TOP->RETR drain, local date filter, and isConcurrencySafe=false', async () => {
+    const root = await tempDir('tp-email-pop3-reg-')
+    const homeDir = join(root, 'home')
+    const profileDir = join(root, 'profile')
+    const workspace = join(root, 'workspace')
+    await import('node:fs/promises').then(fs => fs.mkdir(workspace, { recursive: true }))
+
+    // Unit-check parseDateFilter local timezone & explicit offset preservation
+    const localStart = parseDateFilter('2026-12-16', false, 'since')!
+    const localEnd = parseDateFilter('2026-12-16', true, 'until')!
+    expect(localStart).toBe(new Date(2026, 11, 16, 0, 0, 0, 0).getTime())
+    expect(localEnd).toBe(new Date(2026, 11, 16, 23, 59, 59, 999).getTime())
+    expect(parseDateFilter('2026-12-16T00:00:00Z', false, 'since')).toBe(Date.parse('2026-12-16T00:00:00Z'))
+    expect(() => parseDateFilter('2026-02-31', false, 'since')).toThrow(/日期无效/)
+
+    const oldDate = new Date(2026, 10, 1, 10, 0, 0).toUTCString()
+    const earlyToday = new Date(2026, 11, 16, 1, 30, 0).toUTCString()
+    const noonToday = new Date(2026, 11, 16, 12, 0, 0).toUTCString()
+    const pop3Messages = Array.from({ length: 118 }, (_, i) => ({
+      uidl: `old-${i + 1}`,
+      raw: `From: old@corp.local\r\nTo: u@corp.local\r\nSubject: Old ${i + 1}\r\nDate: ${oldDate}\r\n\r\nold`,
+    }))
+    pop3Messages.push({
+      uidl: 'today-early',
+      raw: `From: oa@corp.local\r\nTo: u@corp.local\r\nSubject: Early\r\nDate: ${earlyToday}\r\n\r\nearly`,
+    })
+    pop3Messages.push({
+      uidl: 'today-noon',
+      raw: [
+        'From: hytz@corp.local',
+        'To: u@corp.local',
+        'Subject: Noon',
+        `Date: ${noonToday}`,
+        'MIME-Version: 1.0',
+        'Content-Type: multipart/mixed; boundary="b"',
+        '',
+        '--b',
+        'Content-Type: text/plain; charset="utf-8"',
+        '',
+        'noon body',
+        '--b',
+        'Content-Type: text/plain; name="note.txt"',
+        'Content-Disposition: attachment; filename="note.txt"',
+        'Content-Transfer-Encoding: base64',
+        '',
+        Buffer.from('attachment-ok', 'utf8').toString('base64'),
+        '--b--',
+      ].join('\r\n'),
+    })
+
+    const pop3 = await startMockPop3Server({
+      security: 'none',
+      username: 'u@corp.local',
+      password: 'ok',
+      messages: pop3Messages,
+      requireStatBeforeRetr: true,
+    })
+    cleanups.push(() => pop3.close())
+
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    ctx.provide('credentials' as never, fakeCredentials().service as never)
+
+    let activePop3Port = pop3.port
+    const store = new EmailConfigStore(ctx, {
+      profileDir,
+      homeDir,
+      vault: new EmailSecretVault(homeDir, null),
+      defaults: () => ({
+        incoming: { protocol: 'pop3', host: '127.0.0.1', port: activePop3Port, security: 'none' },
+        smtp: { host: '127.0.0.1', port: activePop3Port, security: 'none' },
+        allowSelfSigned: false,
+      }),
+      readOwnerUserId: async () => 'emp-1',
+    })
+    await store.save({
+      email: 'u@corp.local',
+      password: 'ok',
+    })
+
+    // 1. All 4 tools MUST declare isConcurrencySafe === false
+    const registered = new Map<string, { isConcurrencySafe?: (args: unknown) => boolean }>()
+    ctx.provide('tools' as never, {
+      get: (name: string) => registered.get(name),
+      register: (tool: { name: string; isConcurrencySafe?: (args: unknown) => boolean }) => { registered.set(tool.name, tool) },
+    } as never)
+    applyEmailTools(ctx, store, new EmailSendConfirmQueue())
+    expect(registered.get('tp_email_list')?.isConcurrencySafe?.({})).toBe(false)
+    expect(registered.get('tp_email_read')?.isConcurrencySafe?.({ uidl: 'today-noon' })).toBe(false)
+    expect(registered.get('tp_email_download_attachment')?.isConcurrencySafe?.({ uidl: 'today-noon' })).toBe(false)
+    expect(registered.get('tp_email_send')?.isConcurrencySafe?.({ to: ['a@b.com'], subject: 's', body: 'b' })).toBe(false)
+
+    const exec = { signal: new AbortController().signal, cwd: workspace }
+
+    // 2. Local-timezone filter catches 01:30 AM local mail AND early-stops after 5 consecutive old emails (7 scanned instead of 100!)
+    const listed = await runEmailList(ctx, store, { since: '2026-12-16', until: '2026-12-16', limit: 50 }, exec)
+    expect(listed.messages.map(m => m.uidl)).toEqual(['today-noon', 'today-early'])
+    expect(listed.scannedCount).toBe(7)
+
+    // 3. seq-only read & attachment download work against eYou requireStatBeforeRetr without `-ERR STAT first eYou MUA`
+    const readSeq = await runEmailRead(ctx, store, { seq: 120 }, exec)
+    expect(readSeq.subject).toBe('Noon')
+    expect(readSeq.textBody).toBe('noon body')
+    const dlSeq = await runEmailDownloadAttachment(ctx, store, { seq: 120, attachmentIndex: 0 }, exec)
+    expect(dlSeq.savedPath).toBe('email-attachments/note.txt')
+
+    // 4. Missing UIDL under POP3 guides user to IMAP instead of looping tp_email_list
+    await expect(runEmailRead(ctx, store, { uidl: 'vanished-uidl' }, exec))
+      .rejects.toThrow(/请勿反复调用 tp_email_list[\s\S]*IMAP/)
+
+    // 5. Server rejecting TOP fails cleanly without falling back to RETR
+    const noTopPop3 = await startMockPop3Server({
+      security: 'none',
+      username: 'u@corp.local',
+      password: 'ok',
+      messages: [{ uidl: 'm1', raw: pop3Messages[119]!.raw }],
+      supportTop: false,
+    })
+    cleanups.push(() => noTopPop3.close())
+    activePop3Port = noTopPop3.port
+    await expect(runEmailList(ctx, store, { limit: 10 }, exec)).rejects.toThrow(/不支持 TOP[\s\S]*IMAP/)
+    expect(noTopPop3.commands.filter(c => c.startsWith('RETR'))).toEqual([])
   })
 })

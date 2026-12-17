@@ -2,8 +2,17 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import {
+  compressImapSequenceSet,
+  formatImapSearchDate,
+  formatImapUidl,
+  ImapClient,
+  parseImapUidl,
+  testImapConnection,
+  withImapSession,
+} from '../src/host/email/imap.ts'
 import { htmlToReadableText, parseEmailHeaders, parseEmailMessage } from '../src/host/email/mime.ts'
-import { Pop3Client, testPop3Connection, withPop3Session } from '../src/host/email/pop3.ts'
+import { Pop3Client, Pop3Error, testPop3Connection, withPop3Session } from '../src/host/email/pop3.ts'
 import { buildMimeMessage, sendSmtpMessage, testSmtpConnection } from '../src/host/email/smtp.ts'
 import {
   MAX_DOWNLOAD_ATTACHMENT_BYTES,
@@ -15,6 +24,7 @@ import {
 } from '../src/host/email/workspace-files.ts'
 import {
   getEphemeralSelfSignedCert,
+  startMockImapServer,
   startMockPop3Server,
   startMockSmtpServer,
   type MockPop3Message,
@@ -309,6 +319,269 @@ describe('POP3 / SMTP protocol & MIME handling', () => {
     expect(out).toContain('第二行 &')
     expect(out).toContain('- 项1')
     expect(out).not.toContain('evil()')
+  })
+
+  it.each(['ssl', 'starttls', 'none'] as const)('connects via strictly read-only IMAP with security=%s, handles exact-byte literals and never mutates state', async security => {
+    const cert = security === 'none' ? undefined : getEphemeralSelfSignedCert()
+    const password = 'P@ss"with\\quote 空格密码!2026'
+    const baseMsgs = sampleMessages()
+    // Inject a spoofed tagged OK line inside a message body to prove literal byte framing never breaks.
+    const spoofBody = [
+      'From: spoof@company.local',
+      'To: zhangsan@company.local',
+      'Subject: =?UTF-8?B?' + Buffer.from('含协议伪造行的中文邮件', 'utf8').toString('base64') + '?=',
+      'Date: Thu, 09 Apr 2026 11:00:00 +0800',
+      'Message-ID: <msg-004@company.local>',
+      'Content-Type: text/plain; charset="utf-8"',
+      '',
+      '第一行正文',
+      'A0004 OK fake tagged line inside body',
+      'UID 999999 RFC822.SIZE 1',
+      '最后一行正文',
+    ].join('\r\n')
+
+    const imap = await startMockImapServer({
+      security,
+      username: 'zhangsan@company.local',
+      password,
+      uidValidity: '1734321999',
+      uidAfterBody: security === 'starttls',
+      messages: [
+        { uid: 101, raw: baseMsgs[0]!.raw, internalDate: '06-Apr-2026 09:30:00 +0800' },
+        { uid: 102, raw: baseMsgs[1]!.raw, internalDate: '07-Apr-2026 14:15:00 +0800' },
+        { uid: 103, raw: baseMsgs[2]!.raw, internalDate: '08-Apr-2026 16:00:00 +0800' },
+        { uid: 104, raw: spoofBody, internalDate: '09-Apr-2026 11:00:00 +0800' },
+      ],
+      ...(cert ? { cert } : {}),
+    })
+    cleanups.push(() => imap.close())
+
+    if (security !== 'none') {
+      await expect(testImapConnection({
+        endpoint: { host: '127.0.0.1', port: imap.port, security },
+        username: 'zhangsan@company.local',
+        password,
+        allowSelfSigned: false,
+      })).rejects.toThrow(/证书/)
+    }
+
+    const tested = await testImapConnection({
+      endpoint: { host: '127.0.0.1', port: imap.port, security },
+      username: 'zhangsan@company.local',
+      password,
+      allowSelfSigned: security !== 'none',
+    })
+    expect(tested.messageCount).toBe(4)
+
+    await withImapSession(
+      {
+        endpoint: { host: '127.0.0.1', port: imap.port, security },
+        username: 'zhangsan@company.local',
+        password,
+        allowSelfSigned: security !== 'none',
+      },
+      undefined,
+      async (client, mailbox) => {
+        expect(mailbox.exists).toBe(4)
+        expect(mailbox.uidValidity).toBe('1734321999')
+
+        const searched = await client.uidSearch({
+          sinceDate: formatImapSearchDate(Date.UTC(2026, 3, 7)),
+          beforeDate: formatImapSearchDate(Date.UTC(2026, 3, 10)),
+        })
+        expect(searched).toEqual([102, 103, 104])
+
+        const headers = await client.fetchHeadersByUids([101, 102, 103, 104])
+        expect(headers.map(h => h.uid)).toEqual([101, 102, 103, 104])
+        const parsedH1 = await parseEmailHeaders(headers[0]!.rawHeaders)
+        expect(parsedH1.subject).toBe('季度财务复盘与下周安排')
+        expect(parsedH1.hasAttachments).toBe(true)
+
+        const full1 = await client.fetchMessageByUid(101)
+        expect(full1?.uid).toBe(101)
+        const parsed1 = await parseEmailMessage(full1!.raw)
+        expect(parsed1.attachments[0]?.filename).toBe('财务汇总表.csv')
+
+        const full3 = await client.fetchMessageByUid(103)
+        expect((await parseEmailMessage(full3!.raw)).textBody).toBe('你好，世界！')
+
+        const full4 = await client.fetchMessageByUid(104)
+        expect(full4?.uid).toBe(104)
+        const parsed4 = await parseEmailMessage(full4!.raw)
+        expect(parsed4.subject).toBe('含协议伪造行的中文邮件')
+        expect(parsed4.textBody).toContain('A0004 OK fake tagged line inside body')
+        expect(parsed4.textBody).toContain('最后一行正文')
+      },
+    )
+
+    // Plaintext security='none' MUST NEVER issue STARTTLS (corporate intranet IMAP:143 path)
+    if (security === 'none') {
+      expect(imap.commands.filter(c => /^STARTTLS$/iu.test(c))).toEqual([])
+    } else if (security === 'starttls') {
+      expect(imap.commands.some(c => /^STARTTLS$/iu.test(c))).toBe(true)
+    }
+    // Physical read-only assertion: ZERO SELECT, STORE, EXPUNGE, DELETE, APPEND, COPY, MOVE or non-PEEK BODY[
+    expect(imap.commands.filter(c => /^(?:SELECT|STORE|EXPUNGE|DELETE|APPEND|COPY|MOVE|CLOSE)\b/iu.test(c))).toEqual([])
+    expect(imap.commands.filter(c => /\bBODY\[(?!.*PEEK)/iu.test(c) && !/BODY\.PEEK\[/iu.test(c))).toEqual([])
+    expect(imap.commands.some(c => /^EXAMINE\s+INBOX$/iu.test(c))).toBe(true)
+    expect('select' in ImapClient.prototype).toBe(false)
+    expect('store' in ImapClient.prototype).toBe(false)
+    expect('expunge' in ImapClient.prototype).toBe(false)
+    expect('delete' in ImapClient.prototype).toBe(false)
+  })
+
+  it('validates IMAP UID helpers, sequence-set compression, password scrubbing, and inactivity-reset streaming timeouts', async () => {
+    expect(formatImapUidl('1734321000', 42)).toBe('imap:1734321000:42')
+    expect(parseImapUidl('imap:1734321000:42', '1734321000')).toEqual({ uid: 42 })
+    expect(parseImapUidl('42', '1734321000')).toEqual({ uid: 42 })
+    expect(() => parseImapUidl('imap:111:42', '222')).toThrow(/UIDVALIDITY 已变化/)
+    expect(() => parseImapUidl('invalid-uidl', '1734321000')).toThrow(/无效的 IMAP 邮件标识/)
+    expect(compressImapSequenceSet([10, 12, 11, 5, 11, 13, 20])).toBe('5,10:13,20')
+
+    const secretPass = 'ImapSecretPass#887766'
+    const bigBody = 'A'.repeat(2400)
+    const imap = await startMockImapServer({
+      security: 'none',
+      username: 'u@company.local',
+      password: 'other-password',
+      messages: [],
+    })
+    cleanups.push(() => imap.close())
+
+    let authErr = ''
+    try {
+      await testImapConnection({
+        endpoint: { host: '127.0.0.1', port: imap.port, security: 'none' },
+        username: 'u@company.local',
+        password: secretPass,
+        allowSelfSigned: false,
+      })
+    } catch (error) {
+      authErr = (error as Error).message
+    }
+    expect(authErr).toContain('认证失败')
+    expect(authErr).not.toContain(secretPass)
+    expect(authErr).not.toContain(Buffer.from(secretPass).toString('base64'))
+
+    // Slow chunked delivery: total transfer (~240ms) exceeds idleTimeoutMs (120ms),
+    // but each chunk arrives every 25ms -> inactivity timer resets cleanly and succeeds!
+    const slowImap = await startMockImapServer({
+      security: 'none',
+      username: 'u@company.local',
+      password: 'ok',
+      messages: [{
+        uid: 7,
+        raw: `From: a@b.com\r\nTo: u@company.local\r\nSubject: Slow\r\n\r\n${bigBody}`,
+      }],
+      fetchChunkBytes: 256,
+      fetchChunkDelayMs: 25,
+    })
+    cleanups.push(() => slowImap.close())
+    const fetched = await withImapSession(
+      {
+        endpoint: { host: '127.0.0.1', port: slowImap.port, security: 'none' },
+        username: 'u@company.local',
+        password: 'ok',
+        allowSelfSigned: false,
+        idleTimeoutMs: 120,
+        maxCommandMs: 5_000,
+      },
+      undefined,
+      client => client.fetchMessageByUid(7),
+    )
+    expect(fetched?.raw.toString('utf8')).toContain(bigBody)
+  })
+
+  it('fixes eYou POP3 regressions: sends STAT on login, never falls back from TOP to RETR, classifies IN-USE lock separately, and resets RETR idle timer', async () => {
+    const rawMsg = 'From: hytz@corp.local\r\nTo: wangyb@corp.local\r\nSubject: Meeting\r\nDate: Wed, 16 Dec 2026 13:29:00 +0800\r\n\r\n' + 'X'.repeat(2400)
+
+    // 1. eYou requires STAT before RETR + rejects TOP -> RETR(1) works without STAT first error,
+    //    while topHeaders(1) fails explicitly with IMAP guidance and NEVER issues RETR!
+    const eyouPop3 = await startMockPop3Server({
+      security: 'none',
+      username: 'wangyb@corp.local',
+      password: 'ok',
+      messages: [{ uidl: 'eyou-1', raw: rawMsg }],
+      requireStatBeforeRetr: true,
+      supportTop: false,
+    })
+    cleanups.push(() => eyouPop3.close())
+
+    const retried = await withPop3Session(
+      {
+        endpoint: { host: '127.0.0.1', port: eyouPop3.port, security: 'none' },
+        username: 'wangyb@corp.local',
+        password: 'ok',
+        allowSelfSigned: false,
+      },
+      undefined,
+      client => client.retr(1),
+    )
+    expect(retried.toString('utf8')).toContain('Meeting')
+    expect(eyouPop3.commands.slice(0, 4)).toEqual(['USER wangyb@corp.local', 'PASS [MASKED]', 'STAT', 'RETR 1'])
+
+    const cmdCountBeforeTop = eyouPop3.commands.length
+    await expect(withPop3Session(
+      {
+        endpoint: { host: '127.0.0.1', port: eyouPop3.port, security: 'none' },
+        username: 'wangyb@corp.local',
+        password: 'ok',
+        allowSelfSigned: false,
+      },
+      undefined,
+      client => client.topHeaders(1),
+    )).rejects.toThrow(/不支持 TOP[\s\S]*IMAP/)
+    const cmdsDuringTop = eyouPop3.commands.slice(cmdCountBeforeTop)
+    expect(cmdsDuringTop.filter(c => c.startsWith('RETR'))).toEqual([])
+
+    // 2. Exclusive lock error `-ERR [IN-USE]` on PASS MUST NOT be misclassified as password auth failure!
+    const lockedPop3 = await startMockPop3Server({
+      security: 'none',
+      username: 'wangyb@corp.local',
+      password: 'ok',
+      messages: [],
+      rejectPassMessage: '[IN-USE] Maildrop already locked',
+    })
+    cleanups.push(() => lockedPop3.close())
+    let lockErr: unknown
+    try {
+      await testPop3Connection({
+        endpoint: { host: '127.0.0.1', port: lockedPop3.port, security: 'none' },
+        username: 'wangyb@corp.local',
+        password: 'ok',
+        allowSelfSigned: false,
+      })
+    } catch (error) {
+      lockErr = error
+    }
+    expect(lockErr).toBeInstanceOf(Pop3Error)
+    expect((lockErr as Pop3Error).code).toBe('email/mailbox-locked')
+    expect((lockErr as Pop3Error).message).toContain('占用锁定')
+    expect((lockErr as Pop3Error).message).not.toContain('认证失败')
+
+    // 3. Slow chunked POP3 RETR succeeds when total duration > idleTimeoutMs as long as chunks keep flowing
+    const slowPop3 = await startMockPop3Server({
+      security: 'none',
+      username: 'wangyb@corp.local',
+      password: 'ok',
+      messages: [{ uidl: 'slow-1', raw: rawMsg }],
+      retrChunkBytes: 256,
+      retrChunkDelayMs: 25,
+    })
+    cleanups.push(() => slowPop3.close())
+    const slowData = await withPop3Session(
+      {
+        endpoint: { host: '127.0.0.1', port: slowPop3.port, security: 'none' },
+        username: 'wangyb@corp.local',
+        password: 'ok',
+        allowSelfSigned: false,
+        idleTimeoutMs: 120,
+        maxRetrMs: 5_000,
+      },
+      undefined,
+      client => client.retr(1),
+    )
+    expect(slowData.toString('utf8')).toContain('X'.repeat(2400))
   })
 })
 

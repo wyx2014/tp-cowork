@@ -25,7 +25,7 @@ const skills: Record<string, { label: UiKey; description?: UiKey; icon: string; 
   'create-agent': { label: 'skillAgentName', description: 'skillAgentDescription', icon: capabilityIcon('agent', 'blue'), aliases: [] },
   'deep-research': { label: 'skillResearchName', description: 'skillResearchDescription', icon: capabilityIcon('research', 'blue'), aliases: [] },
   'doc-coauthoring': { label: 'skillCoauthoringName', description: 'skillCoauthoringDescription', icon: capabilityIcon('document', 'teal'), aliases: [] },
-  'email': { label: 'skillEmailName', description: 'skillEmailDescription', icon: capabilityIcon('mail', 'blue'), aliases: ['mail', 'pop3', 'smtp', '办公邮箱', '邮箱', '邮件', '发邮件', '收邮件', '企业邮箱'] },
+  'email': { label: 'skillEmailName', description: 'skillEmailDescription', icon: capabilityIcon('mail', 'blue'), aliases: ['mail', 'imap', 'pop3', 'smtp', '办公邮箱', '邮箱', '邮件', '发邮件', '收邮件', '企业邮箱'] },
   'frontend-design': { label: 'skillFrontendName', description: 'skillFrontendDescription', icon: capabilityIcon('layout', 'pink'), aliases: [] },
   'image-extract': { label: 'skillImageExtractName', description: 'skillImageExtractDescription', icon: capabilityIcon('scan', 'teal'), aliases: [] },
   'internal-comms': { label: 'skillCommsName', description: 'skillCommsDescription', icon: capabilityIcon('message', 'blue'), aliases: [] },

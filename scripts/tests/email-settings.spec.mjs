@@ -8,7 +8,7 @@ import { expect, it, onTestFinished } from 'vitest'
 import { launchWebScaffold } from '../../../deepseek-harness/apps/web/tests/scaffold.ts'
 import { artifactPeers } from '../../plugins/tpcowork-toolbox/tests/artifact-peers.mjs'
 import {
-  startMockPop3Server,
+  startMockImapServer,
   startMockSmtpServer,
 } from '../../plugins/tpcowork-toolbox/tests/mock-mail-servers.ts'
 
@@ -26,6 +26,10 @@ it('removes Office Email from Settings, configures it inside Skills like Office 
   onTestFinished(() => peers.deregister())
 
   const envKeys = [
+    'TPCOWORK_EMAIL_PROTOCOL',
+    'TPCOWORK_EMAIL_IMAP_HOST',
+    'TPCOWORK_EMAIL_IMAP_PORT',
+    'TPCOWORK_EMAIL_IMAP_SECURITY',
     'TPCOWORK_EMAIL_POP3_HOST',
     'TPCOWORK_EMAIL_POP3_PORT',
     'TPCOWORK_EMAIL_POP3_SECURITY',
@@ -45,13 +49,13 @@ it('removes Office Email from Settings, configures it inside Skills like Office 
   })
 
   const secretPass = 'CorpMailPass#2026'
-  const pop3 = await startMockPop3Server({
+  const imap = await startMockImapServer({
     security: 'none',
     username: 'zhangsan@cntaiping.com',
     password: secretPass,
     messages: [
       {
-        uidl: 'uidl-demo-1',
+        uid: 101,
         raw: [
           'From: wangwu@cntaiping.com',
           'To: zhangsan@cntaiping.com',
@@ -64,7 +68,7 @@ it('removes Office Email from Settings, configures it inside Skills like Office 
         ].join('\r\n'),
       },
       {
-        uidl: 'uidl-demo-2',
+        uid: 102,
         raw: [
           'From: hr@cntaiping.com',
           'To: zhangsan@cntaiping.com',
@@ -78,7 +82,7 @@ it('removes Office Email from Settings, configures it inside Skills like Office 
       },
     ],
   })
-  onTestFinished(() => pop3.close())
+  onTestFinished(() => imap.close())
 
   const smtp = await startMockSmtpServer({
     security: 'none',
@@ -123,14 +127,14 @@ it('removes Office Email from Settings, configures it inside Skills like Office 
 
   // Verify built-in corporate defaults on Host when NO test overrides are set
   const defaultSnapshot = await emailService.getConfig()
-  expect(defaultSnapshot.pop3).toEqual({ host: 'pop3.intra.cntaiping.com', port: 110, security: 'none' })
+  expect(defaultSnapshot.incoming).toEqual({ protocol: 'imap', host: 'imap.intra.cntaiping.com', port: 143, security: 'none' })
   expect(defaultSnapshot.smtp).toEqual({ host: 'smtp.intra.cntaiping.com', port: 25, security: 'none' })
   expect(defaultSnapshot.allowSelfSigned).toBe(false)
 
-  // Inject local mock POP3/SMTP overrides via environment variables for live E2E connection test & save
-  process.env.TPCOWORK_EMAIL_POP3_HOST = '127.0.0.1'
-  process.env.TPCOWORK_EMAIL_POP3_PORT = String(pop3.port)
-  process.env.TPCOWORK_EMAIL_POP3_SECURITY = 'none'
+  // Inject local mock IMAP/SMTP overrides via environment variables for live E2E connection test & save
+  process.env.TPCOWORK_EMAIL_IMAP_HOST = '127.0.0.1'
+  process.env.TPCOWORK_EMAIL_IMAP_PORT = String(imap.port)
+  process.env.TPCOWORK_EMAIL_IMAP_SECURITY = 'none'
   process.env.TPCOWORK_EMAIL_SMTP_HOST = '127.0.0.1'
   process.env.TPCOWORK_EMAIL_SMTP_PORT = String(smtp.port)
   process.env.TPCOWORK_EMAIL_SMTP_SECURITY = 'none'
@@ -228,12 +232,13 @@ it('removes Office Email from Settings, configures it inside Skills like Office 
   const pageText = await emailSetupPage.textContent()
   expect(pageText).not.toMatch(/登录账号|服务器地址|端口|加密方式|无加密|自签名证书/)
 
-  // Fill email + password -> Test connection -> verify POP3 & SMTP green results
+  // Fill email + password -> Test connection -> verify IMAP & SMTP green results
   await addressInput.fill('zhangsan@cntaiping.com')
   await passwordInput.fill(secretPass)
   await testBtn.click()
   const testResult = page.getByTestId('email-test-result')
   await testResult.waitFor()
+  expect(await testResult.textContent()).toContain('IMAP 收信')
   expect(await testResult.textContent()).toContain('连接成功（收件箱共 2 封邮件）')
   expect(await testResult.textContent()).toContain('连接与认证成功')
 

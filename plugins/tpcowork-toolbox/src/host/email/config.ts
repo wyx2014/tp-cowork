@@ -13,12 +13,16 @@ import { z } from 'zod'
 import type {
   EmailConfigSnapshot,
   EmailEncryptionBackend,
+  EmailIncomingProtocol,
+  EmailIncomingServerEndpoint,
   EmailServerEndpoint,
   SaveEmailConfigRequest,
   TestEmailConnectionRequest,
 } from '../../contracts/email.ts'
 import {
   BUILTIN_EMAIL_ALLOW_SELF_SIGNED,
+  BUILTIN_EMAIL_IMAP_DEFAULT,
+  BUILTIN_EMAIL_INCOMING_DEFAULT,
   BUILTIN_EMAIL_POP3_DEFAULT,
   BUILTIN_EMAIL_SMTP_DEFAULT,
   readBundledEmailDeployment,
@@ -39,19 +43,22 @@ const EMAIL_ADDRESS_RE = /^[^\s@<>(),;:"\\[\]]+@[^\s@<>(),;:"\\[\]]+\.[^\s@<>(),
 const HOST_RE = /^[a-zA-Z0-9._:\-[\]]+$/u
 const CONTROL_CHAR_RE = /[\r\n\0]/u
 
+const protocolSchema = z.enum(['imap', 'pop3'])
 const securitySchema = z.enum(['ssl', 'starttls', 'none'])
 
 /**
  * Persisted email-config.json schema.
- * Legacy server/username/self-signed fields remain accepted on read so upgraded profiles are
- * never bricked by stale settings, while runtime resolution always converges to built-in/override
- * corporate server defaults, `username === email`, and `allowSelfSigned === false`.
+ * Legacy server/username/self-signed fields (including legacy POP3-only `pop3` blocks without
+ * `protocol`) remain accepted on read so upgraded profiles are never bricked by stale settings,
+ * while runtime resolution always converges to built-in/override corporate server defaults
+ * (read-only IMAP by default, or explicit POP3 override), `username === email`, and `allowSelfSigned === false`.
  */
 const savedEmailConfigSchema = z.object({
   version: z.literal(1),
   ownerUserId: z.string().min(1).max(256).optional(),
   email: z.string().trim().min(3).max(320),
   username: z.string().max(320).optional(),
+  incoming: z.unknown().optional(),
   pop3: z.unknown().optional(),
   smtp: z.unknown().optional(),
   allowSelfSigned: z.boolean().optional(),
@@ -63,7 +70,7 @@ export interface SavedEmailConfig {
   ownerUserId?: string
   email: string
   username: string
-  pop3: EmailServerEndpoint
+  incoming: EmailIncomingServerEndpoint
   smtp: EmailServerEndpoint
   allowSelfSigned: false
   updatedAt: number
@@ -80,7 +87,7 @@ export interface ResolvedActiveEmailConfig {
   email: string
   username: string
   password: string
-  pop3: EmailServerEndpoint
+  incoming: EmailIncomingServerEndpoint
   smtp: EmailServerEndpoint
   allowSelfSigned: boolean
   encryptionBackend: EmailEncryptionBackend
@@ -193,17 +200,51 @@ export class EmailConfigStore {
   }
 
   private resolveServerParams(): {
-    pop3: EmailServerEndpoint
+    incoming: EmailIncomingServerEndpoint
     smtp: EmailServerEndpoint
     allowSelfSigned: false
     emailDomainHint?: string
   } {
     const deployment = this.defaults()
+    let incoming: EmailIncomingServerEndpoint
+    if (deployment.incoming) {
+      const parsedProtocol = protocolSchema.safeParse(deployment.incoming.protocol)
+      if (!parsedProtocol.success) {
+        throw new EmailConfigError('email/invalid-protocol', '内置或覆盖的收信协议无效。')
+      }
+      const protocol = parsedProtocol.data
+      const fallback = protocol === 'imap' ? BUILTIN_EMAIL_IMAP_DEFAULT : BUILTIN_EMAIL_POP3_DEFAULT
+      incoming = {
+        protocol,
+        ...validateResolvedEndpoint(protocol.toUpperCase(), deployment.incoming, fallback),
+      }
+    } else if (deployment.imap) {
+      incoming = {
+        protocol: 'imap',
+        ...validateResolvedEndpoint('IMAP', deployment.imap, BUILTIN_EMAIL_IMAP_DEFAULT),
+      }
+    } else if (deployment.pop3) {
+      incoming = {
+        protocol: 'pop3',
+        ...validateResolvedEndpoint('POP3', deployment.pop3, BUILTIN_EMAIL_POP3_DEFAULT),
+      }
+    } else {
+      incoming = { ...BUILTIN_EMAIL_INCOMING_DEFAULT }
+    }
     return {
-      pop3: validateResolvedEndpoint('POP3', deployment.pop3, BUILTIN_EMAIL_POP3_DEFAULT),
+      incoming,
       smtp: validateResolvedEndpoint('SMTP', deployment.smtp, BUILTIN_EMAIL_SMTP_DEFAULT),
       allowSelfSigned: BUILTIN_EMAIL_ALLOW_SELF_SIGNED,
       ...(deployment.emailDomainHint ? { emailDomainHint: deployment.emailDomainHint } : {}),
+    }
+  }
+
+  /** Return the active incoming protocol configured by Host defaults/overrides (`imap` by default). */
+  getIncomingProtocol(): EmailIncomingProtocol {
+    try {
+      return this.resolveServerParams().incoming.protocol
+    } catch {
+      return BUILTIN_EMAIL_INCOMING_DEFAULT.protocol
     }
   }
 
@@ -329,7 +370,7 @@ export class EmailConfigStore {
       encryptionBackend,
       email: saved?.email ?? '',
       username: saved?.email ?? '',
-      pop3: server.pop3,
+      incoming: server.incoming,
       smtp: server.smtp,
       allowSelfSigned: false,
       ...(server.emailDomainHint ? { emailDomainHint: server.emailDomainHint } : {}),
@@ -377,7 +418,7 @@ export class EmailConfigStore {
         ...(ownerUserId ? { ownerUserId } : {}),
         email: normalized.email,
         username: normalized.email,
-        pop3: server.pop3,
+        incoming: server.incoming,
         smtp: server.smtp,
         allowSelfSigned: false,
         updatedAt: Date.now(),
@@ -410,7 +451,7 @@ export class EmailConfigStore {
       encryptionBackend: envelope ? envelope.scheme : 'none',
       email: saved?.email ?? '',
       username: saved?.email ?? '',
-      pop3: server.pop3,
+      incoming: server.incoming,
       smtp: server.smtp,
       allowSelfSigned: false,
       ...(server.emailDomainHint ? { emailDomainHint: server.emailDomainHint } : {}),
@@ -434,7 +475,7 @@ export class EmailConfigStore {
     return []
   }
 
-  /** Resolve full runtime credentials in Host memory for POP3/SMTP execution. */
+  /** Resolve full runtime credentials in Host memory for IMAP/POP3 and SMTP execution. */
   async resolveActive(): Promise<ResolvedActiveEmailConfig> {
     const cleared = await this.reconcileAccountOwnership()
     if (cleared) {
@@ -451,7 +492,7 @@ export class EmailConfigStore {
       email: saved.email,
       username: saved.email,
       password,
-      pop3: server.pop3,
+      incoming: server.incoming,
       smtp: server.smtp,
       allowSelfSigned: false,
       encryptionBackend: envelope.scheme,
@@ -472,7 +513,7 @@ export class EmailConfigStore {
         email: normalized.email,
         username: normalized.email,
         password: suppliedPassword,
-        pop3: server.pop3,
+        incoming: server.incoming,
         smtp: server.smtp,
         allowSelfSigned: false,
         encryptionBackend: await this.vault.detectBackend(),
@@ -489,7 +530,7 @@ export class EmailConfigStore {
         email: normalized.email,
         username: normalized.email,
         password,
-        pop3: server.pop3,
+        incoming: server.incoming,
         smtp: server.smtp,
         allowSelfSigned: false,
         encryptionBackend: envelope.scheme,
