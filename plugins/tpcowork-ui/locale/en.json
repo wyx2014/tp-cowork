@@ -373,6 +373,7 @@
     "forceUpdateSavedProgress": "{percent}% downloaded",
     "forceUpdateViewNotes": "What's new",
     "forceUpdateHideNotes": "Hide details",
+    "runningStatusInitial": "Deep diving",
     "runningStatusAriaLabel": "TP Cowork is working"
   }
 }

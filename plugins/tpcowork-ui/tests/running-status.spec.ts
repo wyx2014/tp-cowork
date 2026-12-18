@@ -17,6 +17,8 @@ import ShortcutsService from '../../../../deepseek-harness/packages/client/short
 import { createClientModuleSystem } from '../../../../deepseek-harness/packages/client/modules/src/client/index.ts'
 import type { ClientBundleRegistration, ClientModuleLoaderTarget, WebBootGraph } from '../../../../deepseek-harness/packages/client/modules/src/client/index.ts'
 import {
+  RUNNING_INITIAL_COPY,
+  RUNNING_INITIAL_HOLD_MS,
   RUNNING_PHRASE_INTERVAL_MS,
   RUNNING_PHRASES,
   createRunningStatus,
@@ -120,12 +122,19 @@ it('formats elapsed durations in Chinese and English with <1000ms clamped to 1s'
   expect(formatRunningElapsed(65_000, 'en')).toBe('1m 5s')
   expect(formatRunningElapsed(3_903_000, 'en')).toBe('1h 5m 3s')
 
-  expect(formatRunningDurationSuffix(undefined, 5000, 'zh')).toBeNull()
-  expect(formatRunningDurationSuffix(undefined, 5000, 'en')).toBeNull()
-  expect(formatRunningDurationSuffix(1000, 1200, 'zh')).toBe(' · 用时 1秒')
-  expect(formatRunningDurationSuffix(1000, 66_000, 'zh')).toBe(' · 用时 1分5秒')
-  expect(formatRunningDurationSuffix(1000, 1200, 'en')).toBe(' · 1s')
-  expect(formatRunningDurationSuffix(1000, 66_000, 'en')).toBe(' · 1m 5s')
+  expect(RUNNING_INITIAL_HOLD_MS).toBe(12_000)
+  expect(RUNNING_PHRASE_INTERVAL_MS).toBe(15_000)
+  expect(RUNNING_INITIAL_COPY).toEqual({ zh: '深度求索中', en: 'Deep diving' })
+
+  expect(formatRunningDurationSuffix(undefined, 5000, 'zh', 'initial')).toBeNull()
+  expect(formatRunningDurationSuffix(undefined, 5000, 'en', 'phrase')).toBeNull()
+  expect(formatRunningDurationSuffix(1000, 1200, 'zh', 'initial')).toBe('，用时 1秒 ···')
+  expect(formatRunningDurationSuffix(1000, 1200, 'zh', 'phrase')).toBe('，用时 1秒 ···')
+  expect(formatRunningDurationSuffix(1000, 66_000, 'zh', 'phrase')).toBe('，用时 1分5秒 ···')
+  expect(formatRunningDurationSuffix(1000, 1200, 'en', 'initial')).toBe(' for 1s ···')
+  expect(formatRunningDurationSuffix(1000, 66_000, 'en', 'initial')).toBe(' for 1m 5s ···')
+  expect(formatRunningDurationSuffix(1000, 1200, 'en', 'phrase')).toBe(', 1s ···')
+  expect(formatRunningDurationSuffix(1000, 66_000, 'en', 'phrase')).toBe(', 1m 5s ···')
 })
 
 it('shuffles bags without repeating the previous bag tail at the next bag head', () => {
@@ -206,7 +215,7 @@ it('follows the layered rotation rhythm: playful on steps 0 & 1, alternating lon
   expect(secondTurn.phrases.zh).not.toBe(firstTurn.phrases.zh)
 })
 
-it('avoids opener flicker on undefined -> startTime, rotates only the phrase every 7s without remounting the timer, and resets on a new Turn startTime', () => {
+it('renders the 18px animated TP bot SVG, holds Deep diving for 12s without mount fade, rotates every 15s thereafter, and resets on a new Turn startTime', () => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-18T10:00:00.000Z'))
   const localeSource = createMockLocaleSource('zh')
@@ -215,18 +224,33 @@ it('avoids opener flicker on undefined -> startTime, rotates only the phrase eve
   })
 
   const view = render(React.createElement(RunningStatus, { startTime: undefined }))
+
+  // Plan A bot SVG icon sits first in the fragment with expected head/antenna/ear/visor/eyes geometry.
+  const icon = view.container.firstElementChild as HTMLElement
+  expect(icon.classList.contains('tpcowork-running-icon')).toBe(true)
+  expect(icon.getAttribute('aria-hidden')).toBe('true')
+  const svg = icon.querySelector('svg')!
+  expect(svg.getAttribute('viewBox')).toBe('0 0 18 18')
+  expect(svg.getAttribute('stroke')).toBe('currentColor')
+  expect(svg.querySelector('.tpcowork-running-bot-head')).not.toBeNull()
+  expect(svg.querySelector('.tpcowork-running-bot-antenna line')).not.toBeNull()
+  expect(svg.querySelector('.tpcowork-running-bot-antenna circle')).not.toBeNull()
+  expect(svg.querySelector('path')?.getAttribute('d')).toBe('M2.2 8.2v2.8M15.8 8.2v2.8')
+  expect(svg.querySelector('rect')?.getAttribute('rx')).toBe('3.9')
+  expect(svg.querySelectorAll('.tpcowork-running-bot-eye')).toHaveLength(2)
+
   const status = view.container.querySelector('[role="status"]')!
   expect(status.getAttribute('aria-live')).toBe('polite')
   expect(status.getAttribute('aria-atomic')).toBe('true')
   expect(status.textContent).toBe('TP Cowork 正在处理中')
 
   const initialPhraseEl = view.container.querySelector('.tpcowork-running-phrase')!
-  const initialPhrase = initialPhraseEl.textContent
-  expect(RUNNING_PHRASES.zh.playful).toContain(initialPhrase)
+  expect(initialPhraseEl.textContent).toBe('深度求索中')
+  expect(initialPhraseEl.classList.contains('tpcowork-running-phrase--entering')).toBe(false)
   expect(view.container.querySelector('.tpcowork-running-duration')).toBeNull()
-  expect(view.container.querySelector('[data-shimmer="true"]')?.textContent).toBe(initialPhrase)
+  expect(view.container.querySelector('[data-shimmer="true"]')?.textContent).toBe('深度求索中')
 
-  // Receiving startTime shortly after mount adds duration without redrawing the phrase or resetting the 7s timer.
+  // Receiving startTime shortly after mount adds duration without flicker or jumping to phrases.
   act(() => { vi.advanceTimersByTime(500) })
   const turn1Start = Date.now()
   view.rerender(React.createElement(RunningStatus, { startTime: turn1Start }))
@@ -235,52 +259,116 @@ it('avoids opener flicker on undefined -> startTime, rotates only the phrase eve
   const durationEl = view.container.querySelector('.tpcowork-running-duration')!
   expect(phraseAfterStart).toBe(initialPhraseEl)
   expect(phraseAfterStart.classList.contains('tpcowork-running-phrase--entering')).toBe(false)
-  expect(phraseAfterStart.textContent).toBe(initialPhrase)
-  expect(durationEl.textContent).toBe(' · 用时 1秒')
-  expect(view.container.querySelector('[data-shimmer="true"]')?.textContent).toBe(`${initialPhrase} · 用时 1秒`)
+  expect(phraseAfterStart.textContent).toBe('深度求索中')
+  expect(durationEl.textContent).toBe('，用时 1秒 ···')
+  expect(view.container.querySelector('[data-shimmer="true"]')?.textContent).toBe('深度求索中，用时 1秒 ···')
 
-  // 1s tick updates elapsed duration while preserving the exact duration DOM node.
-  act(() => { vi.advanceTimersByTime(1000) })
+  // At 11s (11_000ms after turn1Start), opening copy is still held without entering phrases.
+  act(() => { vi.advanceTimersByTime(11_000) })
+  expect(view.container.querySelector('.tpcowork-running-phrase')!.textContent).toBe('深度求索中')
   expect(view.container.querySelector('.tpcowork-running-duration')).toBe(durationEl)
-  expect(durationEl.textContent).toBe(' · 用时 1秒')
-  act(() => { vi.advanceTimersByTime(1000) })
-  expect(durationEl.textContent).toBe(' · 用时 2秒')
+  expect(durationEl.textContent).toBe('，用时 11秒 ···')
 
-  // Remaining 4500ms reaches 7000ms since mount: phrase rotates with a fresh node, timer stays mounted.
-  act(() => { vi.advanceTimersByTime(4500) })
+  // English opening copy format at 11s.
+  act(() => { localeSource.setActive('en') })
+  expect(view.container.querySelector('.tpcowork-running-phrase')!.textContent).toBe('Deep diving')
+  expect(view.container.querySelector('.tpcowork-running-duration')!.textContent).toBe(' for 11s ···')
+  act(() => { localeSource.setActive('zh') })
+
+  // Reaching 12_000ms transitions into step 0 playful phrase with fade-in while duration node stays mounted.
+  act(() => { vi.advanceTimersByTime(1000) })
+  const firstPhraseEl = view.container.querySelector('.tpcowork-running-phrase')!
+  const firstPhrase = firstPhraseEl.textContent
+  expect(firstPhraseEl).not.toBe(initialPhraseEl)
+  expect(firstPhraseEl.classList.contains('tpcowork-running-phrase--entering')).toBe(true)
+  expect(RUNNING_PHRASES.zh.playful).toContain(firstPhrase)
+  expect(view.container.querySelector('.tpcowork-running-duration')).toBe(durationEl)
+  expect(durationEl.textContent).toBe('，用时 12秒 ···')
+  expect(view.container.querySelector('[data-shimmer="true"]')?.textContent).toBe(`${firstPhrase}，用时 12秒 ···`)
+
+  // 26s (14s into phrase phase): still on first phrase.
+  act(() => { vi.advanceTimersByTime(14_000) })
+  expect(view.container.querySelector('.tpcowork-running-phrase')!.textContent).toBe(firstPhrase)
+  expect(durationEl.textContent).toBe('，用时 26秒 ···')
+
+  // 27s (15s after 12s): rotates to step 1 playful phrase.
+  act(() => { vi.advanceTimersByTime(1000) })
   const secondPhraseEl = view.container.querySelector('.tpcowork-running-phrase')!
   const secondPhrase = secondPhraseEl.textContent
-  expect(secondPhraseEl).not.toBe(initialPhraseEl)
+  expect(secondPhraseEl).not.toBe(firstPhraseEl)
   expect(secondPhraseEl.classList.contains('tpcowork-running-phrase--entering')).toBe(true)
-  expect(secondPhrase).not.toBe(initialPhrase)
+  expect(secondPhrase).not.toBe(firstPhrase)
   expect(RUNNING_PHRASES.zh.playful).toContain(secondPhrase)
-  expect(view.container.querySelector('.tpcowork-running-duration')).toBe(durationEl)
-  expect(durationEl.textContent).toBe(' · 用时 6秒')
-  expect(status.textContent).toBe('TP Cowork 正在处理中')
+  expect(durationEl.textContent).toBe('，用时 27秒 ···')
 
-  // Switching locale mid-turn updates phrase, duration format, and sr-only status to English.
+  // 42s (+15s): rotates to step 2 (longWait or tips), and verify English phrase format.
+  act(() => { vi.advanceTimersByTime(15_000) })
+  const thirdPhrase = view.container.querySelector('.tpcowork-running-phrase')!.textContent
+  expect([...RUNNING_PHRASES.zh.longWait, ...RUNNING_PHRASES.zh.tips]).toContain(thirdPhrase)
+  expect(durationEl.textContent).toBe('，用时 42秒 ···')
+
   act(() => { localeSource.setActive('en') })
-  const englishPhrase = view.container.querySelector('.tpcowork-running-phrase')!.textContent
-  expect(RUNNING_PHRASES.en.playful).toContain(englishPhrase)
-  expect(view.container.querySelector('.tpcowork-running-duration')!.textContent).toBe(' · 6s')
+  const enThirdPhrase = view.container.querySelector('.tpcowork-running-phrase')!.textContent
+  expect([...RUNNING_PHRASES.en.longWait, ...RUNNING_PHRASES.en.tips]).toContain(enThirdPhrase)
+  expect(durationEl.textContent).toBe(', 42s ···')
   expect(view.container.querySelector('[role="status"]')!.textContent).toBe('TP Cowork is working')
 
-  // Switching back to zh before starting a new turn with a different startTime.
+  // Starting a new Turn with a new startTime immediately resets back to opening copy and a fresh 12s hold.
   act(() => { localeSource.setActive('zh') })
   const turn2Start = Date.now()
   expect(turn2Start).not.toBe(turn1Start)
   view.rerender(React.createElement(RunningStatus, { startTime: turn2Start }))
+  const resetPhraseEl = view.container.querySelector('.tpcowork-running-phrase')!
+  expect(resetPhraseEl.textContent).toBe('深度求索中')
+  expect(resetPhraseEl.classList.contains('tpcowork-running-phrase--entering')).toBe(false)
+  expect(view.container.querySelector('.tpcowork-running-duration')!.textContent).toBe('，用时 1秒 ···')
+
+  // Verify Turn 2 stays in opening copy for 11s and flips to playful phrase at 12s.
+  act(() => { vi.advanceTimersByTime(11_000) })
+  expect(view.container.querySelector('.tpcowork-running-phrase')!.textContent).toBe('深度求索中')
+  act(() => { vi.advanceTimersByTime(1000) })
   const turn2Phrase = view.container.querySelector('.tpcowork-running-phrase')!.textContent
   expect(RUNNING_PHRASES.zh.playful).toContain(turn2Phrase)
-  expect(view.container.querySelector('.tpcowork-running-duration')!.textContent).toBe(' · 用时 1秒')
+  expect(view.container.querySelector('.tpcowork-running-duration')!.textContent).toBe('，用时 12秒 ···')
+})
 
-  // Verify the 7s rotation interval actually reset on the new Turn startTime.
-  act(() => { vi.advanceTimersByTime(RUNNING_PHRASE_INTERVAL_MS - 1000) })
-  expect(view.container.querySelector('.tpcowork-running-phrase')!.textContent).toBe(turn2Phrase)
+it('starts directly in phrase phase when mounted >= 12s into a Turn and completes remaining hold when mounted < 12s', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-18T10:00:30.000Z'))
+  const localeSource = createMockLocaleSource('zh')
+  const RunningStatus = createRunningStatus(React, primitives, localeSource, {
+    rng: makeDeterministicRng(99),
+  })
+
+  // Case 1: mounted 20s into an active Turn -> immediately shows a playful phrase without mount fade, rotates in 15s.
+  const oldView = render(React.createElement(RunningStatus, { startTime: Date.now() - 20_000 }))
+  const mountedPhraseEl = oldView.container.querySelector('.tpcowork-running-phrase')!
+  const mountedPhrase = mountedPhraseEl.textContent
+  expect(RUNNING_PHRASES.zh.playful).toContain(mountedPhrase)
+  expect(mountedPhraseEl.classList.contains('tpcowork-running-phrase--entering')).toBe(false)
+  expect(oldView.container.querySelector('.tpcowork-running-duration')!.textContent).toBe('，用时 20秒 ···')
+
+  act(() => { vi.advanceTimersByTime(15_000) })
+  const rotatedPhraseEl = oldView.container.querySelector('.tpcowork-running-phrase')!
+  expect(rotatedPhraseEl.textContent).not.toBe(mountedPhrase)
+  expect(rotatedPhraseEl.classList.contains('tpcowork-running-phrase--entering')).toBe(true)
+  expect(oldView.container.querySelector('.tpcowork-running-duration')!.textContent).toBe('，用时 35秒 ···')
+  oldView.unmount()
+
+  // Case 2: mounted 5s into an active Turn -> holds opening copy for remaining 7s, then switches at 12s.
+  const midView = render(React.createElement(RunningStatus, { startTime: Date.now() - 5000 }))
+  expect(midView.container.querySelector('.tpcowork-running-phrase')!.textContent).toBe('深度求索中')
+  expect(midView.container.querySelector('.tpcowork-running-duration')!.textContent).toBe('，用时 5秒 ···')
+
+  act(() => { vi.advanceTimersByTime(6000) })
+  expect(midView.container.querySelector('.tpcowork-running-phrase')!.textContent).toBe('深度求索中')
+  expect(midView.container.querySelector('.tpcowork-running-duration')!.textContent).toBe('，用时 11秒 ···')
+
   act(() => { vi.advanceTimersByTime(1000) })
-  const turn2SecondPhrase = view.container.querySelector('.tpcowork-running-phrase')!.textContent
-  expect(turn2SecondPhrase).not.toBe(turn2Phrase)
-  expect(RUNNING_PHRASES.zh.playful).toContain(turn2SecondPhrase)
+  const switchedEl = midView.container.querySelector('.tpcowork-running-phrase')!
+  expect(RUNNING_PHRASES.zh.playful).toContain(switchedEl.textContent)
+  expect(switchedEl.classList.contains('tpcowork-running-phrase--entering')).toBe(true)
+  expect(midView.container.querySelector('.tpcowork-running-duration')!.textContent).toBe('，用时 12秒 ···')
 })
 
 it('registers into conversation.chat.running-status at priority 50 via client.js, overrides priority 100, and retracts cleanly on unload', async () => {
@@ -361,14 +449,26 @@ it('registers into conversation.chat.running-status at priority 50 via client.js
   expect(entries[1].component).toBe(DshDefaultRunningStatus)
 
   const styleText = document.head.querySelector('[data-plugin="@tpcowork/dsh-ui"]')?.textContent ?? ''
+  expect(styleText).toContain('body[data-tpcowork-ui] .tpcowork-running-icon')
+  expect(styleText).toContain('body[data-tpcowork-ui] .tpcowork-running-bot-head')
+  expect(styleText).toContain('body[data-tpcowork-ui] .tpcowork-running-bot-antenna')
+  expect(styleText).toContain('body[data-tpcowork-ui] .tpcowork-running-bot-eye')
   expect(styleText).toContain('body[data-tpcowork-ui] .tpcowork-running-phrase--entering')
   expect(styleText).toContain('body[data-tpcowork-ui] [data-chat-running] > span:has(.tpcowork-running-status)')
   expect(styleText).toContain('tpcowork-running-phrase-enter')
 
-  const rendered = render(React.createElement(entries[0].component, { startTime: Date.now() - 1500 }))
+  const rendered = render(React.createElement(entries[0].component, {
+    startTime: Date.now() - 1500,
+    t: (key: string) => ({ runningStatusInitial: '深度求索中', runningStatusAriaLabel: 'TP Cowork 正在处理中' }[key] ?? key),
+  }))
+  expect(rendered.container.querySelector('.tpcowork-running-icon svg')).not.toBeNull()
   expect(rendered.container.querySelector('[role="status"]')?.textContent).toBe('TP Cowork 正在处理中')
-  expect(RUNNING_PHRASES.zh.playful).toContain(rendered.container.querySelector('.tpcowork-running-phrase')?.textContent)
-  expect(rendered.container.querySelector('.tpcowork-running-duration')?.textContent).toBe(' · 用时 1秒')
+  expect(rendered.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe('深度求索中')
+  expect(rendered.container.querySelector('.tpcowork-running-duration')?.textContent).toBe('，用时 1秒 ···')
+
+  const renderedOld = render(React.createElement(entries[0].component, { startTime: Date.now() - 15_000 }))
+  expect(RUNNING_PHRASES.zh.playful).toContain(renderedOld.container.querySelector('.tpcowork-running-phrase')?.textContent)
+  expect(renderedOld.container.querySelector('.tpcowork-running-duration')?.textContent).toBe('，用时 15秒 ···')
 
   // Unload @tpcowork/dsh-ui and verify the DSH default slot entry is restored.
   await modules.entries.sync(graph(layoutId))

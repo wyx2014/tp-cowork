@@ -2670,9 +2670,83 @@ body[data-tpcowork-ui] .tpcowork-force-update-notes-body {
   body[data-tpcowork-ui] .tpcowork-force-update-progress-fill,
   body[data-tpcowork-ui] .tpcowork-force-update-chevron,
   body[data-tpcowork-ui] .tpcowork-running-phrase,
-  body[data-tpcowork-ui] .tpcowork-running-phrase--entering {
+  body[data-tpcowork-ui] .tpcowork-running-phrase--entering,
+  body[data-tpcowork-ui] .tpcowork-running-bot-head,
+  body[data-tpcowork-ui] .tpcowork-running-bot-antenna,
+  body[data-tpcowork-ui] .tpcowork-running-bot-eye {
     animation: none;
     transition: none;
+  }
+}
+
+body[data-tpcowork-ui] .tpcowork-running-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  flex: none;
+  width: calc(18px + var(--dsh-content-font-delta, 0px));
+  height: calc(18px + var(--dsh-content-font-delta, 0px));
+  margin-top: 2px;
+}
+
+body[data-tpcowork-ui] .tpcowork-running-icon > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+body[data-tpcowork-ui] .tpcowork-running-bot-head {
+  transform-origin: 9px 10px;
+  animation: tpcowork-running-bot-head 3s ease-in-out infinite;
+}
+
+body[data-tpcowork-ui] .tpcowork-running-bot-antenna {
+  transform-origin: 9px 4.8px;
+  animation: tpcowork-running-bot-antenna 3s ease-in-out infinite;
+}
+
+body[data-tpcowork-ui] .tpcowork-running-bot-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tpcowork-running-bot-eye 3s ease-in-out infinite;
+}
+
+@keyframes tpcowork-running-bot-head {
+  0%, 18%, 74%, 100% {
+    transform: rotate(0deg) translateY(0);
+  }
+  30%, 48% {
+    transform: rotate(8deg) translateY(-0.4px);
+  }
+  62% {
+    transform: rotate(-4deg) translateY(0);
+  }
+}
+
+@keyframes tpcowork-running-bot-antenna {
+  0%, 18%, 78%, 100% {
+    transform: rotate(0deg);
+  }
+  32%, 48% {
+    transform: rotate(10deg);
+  }
+  62% {
+    transform: rotate(-6deg);
+  }
+  70% {
+    transform: rotate(3deg);
+  }
+}
+
+@keyframes tpcowork-running-bot-eye {
+  0%, 35%, 45%, 100% {
+    transform: scaleY(1);
+  }
+  40% {
+    transform: scaleY(0.12);
   }
 }
 
