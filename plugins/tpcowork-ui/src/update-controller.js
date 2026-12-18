@@ -1,6 +1,4 @@
 /** Renderer-side client update store bridging Host update RPC/stream with desktop native installation. */
-const WAKE_CHECK_MIN_INTERVAL_MS = 15 * 60_000;
-const FOCUS_NUDGE_COOLDOWN_MS = 30_000;
 const RECONNECT_FIRST_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 const FALLBACK_POLL_MS = 300;
@@ -8,14 +6,6 @@ const TOAST_DURATION_MS = 3_500;
 const FORCE_AUTO_RESTART_SECONDS = 3;
 const FORCE_AUTO_RESTART_TICK_MS = 1_000;
 const DEFERRED_TASK_POLL_MS = 500;
-
-function formatLocalCalendarDate(timestampMs) {
-  const date = new Date(timestampMs);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
 
 function emptyHostState(currentVersion = '') {
   return {
@@ -34,6 +24,7 @@ function emptyHostState(currentVersion = '') {
     forceUpdate: false,
     versionsBehind: 0,
     pendingForceOnNextOpen: false,
+    forceWarningAcknowledged: false,
   };
 }
 
@@ -53,15 +44,12 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
   const defaultVersion = typeof options.appVersion === 'string' ? options.appVersion : '';
   const hasRunningTask = typeof options.hasRunningTask === 'function' ? options.hasRunningTask : () => false;
   const subscribeRunningTask = typeof options.subscribeRunningTask === 'function' ? options.subscribeRunningTask : null;
-  const now = typeof options.now === 'function' ? options.now : () => Date.now();
-  const localDate = typeof options.localDate === 'function' ? options.localDate : formatLocalCalendarDate;
   const autoRestartInitialSeconds = typeof options.autoRestartSeconds === 'number' && options.autoRestartSeconds > 0
     ? Math.floor(options.autoRestartSeconds)
     : FORCE_AUTO_RESTART_SECONDS;
   const autoRestartTickMs = typeof options.autoRestartTickMs === 'number' && options.autoRestartTickMs > 0
     ? options.autoRestartTickMs
     : FORCE_AUTO_RESTART_TICK_MS;
-  const targetWindow = options.win ?? (typeof window !== 'undefined' ? window : undefined);
   const targetDocument = options.doc ?? (typeof document !== 'undefined' ? document : undefined);
 
   let hostState = emptyHostState(defaultVersion);
@@ -74,8 +62,9 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
   let autoInstallAttemptedVersion = null;
   let deferredTaskPollTimer = null;
   let forceLockEngaged = false;
-  let lastWakeNudgeAt = 0;
-  let lastWakeNudgeDate = null;
+  let acknowledgedWarningVersion = null;
+  let acknowledgingWarningVersion = null;
+  let warningCardRendered = false;
   let disposed = false;
   let activeRpc = null;
   let streamCleanup = null;
@@ -330,6 +319,9 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     if (disposed || !rawNext || typeof rawNext !== 'object') return;
     const prevPhase = hostState.phase;
     const prevVersion = hostState.release?.version ?? null;
+    const prevPendingForce = Boolean(hostState.pendingForceOnNextOpen);
+    const prevCurrentVersion = hostState.currentVersion || defaultVersion;
+    const prevAcknowledged = hostState.forceWarningAcknowledged;
     const next = {
       ...rawNext,
       forceUpdate: Boolean(rawNext.forceUpdate),
@@ -337,10 +329,22 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
         ? Math.floor(rawNext.versionsBehind)
         : 0,
       pendingForceOnNextOpen: Boolean(rawNext.pendingForceOnNextOpen),
+      forceWarningAcknowledged: rawNext.forceWarningAcknowledged === undefined
+        ? undefined
+        : Boolean(rawNext.forceWarningAcknowledged),
     };
     hostState = next;
+    const nextCurrentVersion = next.currentVersion || defaultVersion;
+    if (!next.pendingForceOnNextOpen
+      || next.forceUpdate
+      || nextCurrentVersion !== prevCurrentVersion
+      || (prevAcknowledged === true && next.forceWarningAcknowledged === false)) {
+      acknowledgedWarningVersion = null;
+      acknowledgingWarningVersion = null;
+    }
     const nextVersion = next.release?.version ?? null;
     const nextUi = { ...ui };
+    const enteredPendingForce = next.pendingForceOnNextOpen && !prevPendingForce && !next.forceUpdate;
 
     if (next.phase === 'idle') {
       lastReleaseVersion = null;
@@ -370,7 +374,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
         nextUi.installing = false;
         nextUi.confirmRestartOpen = false;
         nextUi.errorDismissed = false;
-        nextUi.minimized = !next.forceUpdate && next.dismissedVersion === nextVersion;
+        nextUi.minimized = !next.forceUpdate && !enteredPendingForce && next.dismissedVersion === nextVersion;
       }
       if (next.phase === 'downloading' || next.phase === 'verifying') {
         autoInstallAttemptedVersion = null;
@@ -391,7 +395,10 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
         stopDeferredTaskPoll();
         nextUi.forceLockDeferred = false;
         nextUi.autoRestartSeconds = null;
-        if (next.phase === 'available' && next.dismissedVersion === nextVersion && nextVersion) {
+        if (enteredPendingForce) {
+          nextUi.minimized = false;
+          nextUi.errorDismissed = false;
+        } else if (next.phase === 'available' && next.dismissedVersion === nextVersion && nextVersion) {
           nextUi.minimized = true;
         }
       } else if (isAuthenticated()) {
@@ -501,6 +508,9 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
       lastReleaseVersion = null;
       forceLockEngaged = false;
       autoInstallAttemptedVersion = null;
+      acknowledgedWarningVersion = null;
+      acknowledgingWarningVersion = null;
+      warningCardRendered = false;
       hostState = emptyHostState(hostState.currentVersion || defaultVersion);
       ui = {
         minimized: false,
@@ -523,33 +533,43 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     }
   });
 
-  const nudgeCheckOnWake = () => {
-    if (disposed) return;
-    if (!isAuthenticated()) return;
-    if (hostState.phase === 'downloading' || hostState.phase === 'verifying' || hostState.phase === 'installing') return;
-    const current = now();
-    const today = localDate(current);
-    const isCrossDay = hostState.checkedAt !== null && today > localDate(hostState.checkedAt);
-    if (hostState.phase === 'ready' && (hostState.forceUpdate || !isCrossDay)) return;
-    if (lastWakeNudgeDate === today && current - lastWakeNudgeAt < FOCUS_NUDGE_COOLDOWN_MS) return;
-    if (!isCrossDay && hostState.checkedAt !== null && current - hostState.checkedAt < WAKE_CHECK_MIN_INTERVAL_MS) return;
+  const acknowledgeForceWarning = async () => {
+    if (disposed || !isAuthenticated()) return;
+    if (hostState.forceUpdate || !hostState.pendingForceOnNextOpen || hostState.phase !== 'available' || !hostState.release || ui.minimized) {
+      return;
+    }
+    if (targetDocument && targetDocument.visibilityState !== 'visible') return;
+    const versionKey = hostState.currentVersion || defaultVersion || '__current__';
+    if (acknowledgedWarningVersion === versionKey || acknowledgingWarningVersion === versionKey) return;
+    if (hostState.forceWarningAcknowledged === true) {
+      acknowledgedWarningVersion = versionKey;
+      return;
+    }
     const rpc = activeRpc ?? ctx?.get?.('remote.toolboxTpcoworkHub');
-    if (!rpc || typeof rpc.checkForUpdates !== 'function') return;
-    lastWakeNudgeAt = current;
-    lastWakeNudgeDate = today;
-    void Promise.resolve(rpc.checkForUpdates({
-      manual: false,
-      ...(isCrossDay ? {} : { minIntervalMs: WAKE_CHECK_MIN_INTERVAL_MS }),
-    }))
-      .then(result => { applyHostState(unwrapRemoteResult(result)); })
-      .catch(() => undefined);
+    if (!rpc || typeof rpc.acknowledgeForceUpdateWarning !== 'function') return;
+    acknowledgingWarningVersion = versionKey;
+    try {
+      const request = hostState.currentVersion ? { currentVersion: hostState.currentVersion } : {};
+      const value = unwrapRemoteResult(await rpc.acknowledgeForceUpdateWarning(request));
+      if (disposed) return;
+      acknowledgedWarningVersion = versionKey;
+      if (value && typeof value === 'object') {
+        applyHostState(value);
+      }
+    } catch {
+      // Allow retry on subsequent visible render if Host acknowledgement failed transiently.
+    } finally {
+      if (acknowledgingWarningVersion === versionKey) {
+        acknowledgingWarningVersion = null;
+      }
+    }
   };
 
   const onVisibilityChange = () => {
-    if (targetDocument?.visibilityState === 'visible') nudgeCheckOnWake();
+    if (targetDocument?.visibilityState === 'visible' && warningCardRendered) {
+      void acknowledgeForceWarning();
+    }
   };
-  targetWindow?.addEventListener?.('focus', nudgeCheckOnWake);
-  targetWindow?.addEventListener?.('online', nudgeCheckOnWake);
   targetDocument?.addEventListener?.('visibilitychange', onVisibilityChange);
 
   const attachRemote = (remote, rpc) => {
@@ -727,6 +747,10 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
       }
       emit();
     },
+    acknowledgeForceWarning,
+    setWarningCardVisible(visible) {
+      warningCardRendered = Boolean(visible);
+    },
     dismissUpToDateToast() {
       clearToastTimer();
       ui = { ...ui, upToDateToast: null };
@@ -734,6 +758,7 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
     },
     dispose() {
       disposed = true;
+      warningCardRendered = false;
       clearToastTimer();
       clearAutoRestartTimer();
       stopDeferredTaskPoll();
@@ -742,8 +767,6 @@ export function createUpdateController(ctx, account, desktop, options = {}) {
       disposeInject?.();
       disposeAccountSub?.();
       disposeRunningTaskSub?.();
-      targetWindow?.removeEventListener?.('focus', nudgeCheckOnWake);
-      targetWindow?.removeEventListener?.('online', nudgeCheckOnWake);
       targetDocument?.removeEventListener?.('visibilitychange', onVisibilityChange);
       listeners.clear();
     },

@@ -337,12 +337,49 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
   return function UpdateCard({ account, controller, t }) {
     const accountState = React.useSyncExternalStore(account.subscribe, account.getSnapshot, account.getSnapshot);
     const { host, ui } = React.useSyncExternalStore(controller.source.subscribe, controller.source.getSnapshot, controller.source.getSnapshot);
+    const [docVisible, setDocVisible] = React.useState(() => (typeof document === 'undefined' ? true : document.visibilityState === 'visible'));
+
+    React.useEffect(() => {
+      if (typeof document === 'undefined') return undefined;
+      const syncVisibility = () => {
+        setDocVisible(document.visibilityState === 'visible');
+      };
+      syncVisibility();
+      document.addEventListener('visibilitychange', syncVisibility);
+      return () => { document.removeEventListener('visibilitychange', syncVisibility); };
+    }, []);
 
     const authenticated = accountState.status === 'signed_in' && (accountState.phase === undefined || accountState.phase === 'idle');
-    if (!authenticated) return null;
-
     const release = host.release;
     const isForceActive = Boolean(host.forceUpdate && release && host.phase !== 'idle' && host.phase !== 'checking');
+
+    let effectivePhase = host.phase;
+    if (ui.installing) effectivePhase = 'installing';
+    else if (ui.revealed) effectivePhase = 'revealed';
+    else if (ui.installError) effectivePhase = 'error';
+
+    const isPendingForceAvailable = Boolean(
+      authenticated
+      && !isForceActive
+      && !host.forceUpdate
+      && host.pendingForceOnNextOpen
+      && effectivePhase === 'available'
+      && release,
+    );
+    const isPendingForceCardMounted = isPendingForceAvailable && !ui.minimized;
+
+    React.useEffect(() => {
+      controller.setWarningCardVisible?.(isPendingForceCardMounted);
+      if (isPendingForceCardMounted && docVisible) {
+        void controller.acknowledgeForceWarning?.();
+      }
+      return () => {
+        controller.setWarningCardVisible?.(false);
+      };
+    }, [controller, isPendingForceCardMounted, docVisible, host.currentVersion]);
+
+    if (!authenticated) return null;
+
     if (isForceActive) {
       // Wait for an active AI conversation turn to finish before engaging the blocking force-update modal.
       if (ui.forceLockDeferred) return null;
@@ -352,11 +389,7 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
     const version = release?.version ?? '';
     const isMac = host.platform === 'macos';
     const isLinux = host.platform === 'linux';
-
-    let effectivePhase = host.phase;
-    if (ui.installing) effectivePhase = 'installing';
-    else if (ui.revealed) effectivePhase = 'revealed';
-    else if (ui.installError) effectivePhase = 'error';
+    const surfacePhase = isPendingForceAvailable ? 'pending-force' : effectivePhase;
 
     const hasSurface = effectivePhase !== 'idle'
       && effectivePhase !== 'checking'
@@ -378,7 +411,7 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
       : [];
 
     const titleKey = effectivePhase === 'available'
-      ? 'updateTitleAvailable'
+      ? (isPendingForceAvailable ? 'updateTitlePendingForce' : 'updateTitleAvailable')
       : effectivePhase === 'downloading' || effectivePhase === 'verifying'
         ? 'updateTitleDownloading'
         : effectivePhase === 'ready' || effectivePhase === 'installing'
@@ -391,7 +424,7 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
     const errorMessage = t(resolveUpdateErrorKey(errorCode));
 
     const pillLabel = effectivePhase === 'available'
-      ? t('updatePillAvailable')
+      ? t(isPendingForceAvailable ? 'updatePillPendingForce' : 'updatePillAvailable')
       : effectivePhase === 'downloading'
         ? t('updatePillDownloading', { percent: String(host.percent) })
         : effectivePhase === 'verifying'
@@ -425,7 +458,7 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
       }
 
       const bodyKey = effectivePhase === 'available'
-        ? 'updateBodyAvailable'
+        ? (isPendingForceAvailable ? 'updateBodyPendingForce' : 'updateBodyAvailable')
         : effectivePhase === 'downloading' || effectivePhase === 'verifying'
           ? 'updateBodyDownloading'
           : 'updateBodyReady';
@@ -484,7 +517,7 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
             className: 'tpcowork-update-btn tpcowork-update-btn-secondary',
             'data-testid': 'update-later',
             onClick: () => { void controller.dismissForLater(); },
-          }, t('updateLater')));
+          }, t(isPendingForceAvailable ? 'updateGotIt' : 'updateLater')));
       }
 
       if (effectivePhase === 'ready') {
@@ -555,22 +588,22 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
                 type: 'button',
                 className: 'tpcowork-update-pill',
                 'data-testid': 'update-pill',
-                'data-phase': effectivePhase,
+                'data-phase': surfacePhase,
                 'aria-label': `${t(titleKey)} · ${pillLabel}`,
                 onClick: () => controller.expand(),
               },
-              h('span', { className: 'tpcowork-update-dot', 'data-phase': effectivePhase, 'aria-hidden': true }),
+              h('span', { className: 'tpcowork-update-dot', 'data-phase': surfacePhase, 'aria-hidden': true }),
               h('span', { className: 'tpcowork-update-pill-label' }, pillLabel))
             : h('section', {
                 className: 'tpcowork-update-card',
                 'data-testid': 'update-card',
-                'data-phase': effectivePhase,
+                'data-phase': surfacePhase,
                 role: 'region',
                 'aria-label': t(titleKey),
               },
               h('header', { className: 'tpcowork-update-header' },
                 h('div', { className: 'tpcowork-update-heading' },
-                  h('span', { className: 'tpcowork-update-dot', 'data-phase': effectivePhase, 'aria-hidden': true }),
+                  h('span', { className: 'tpcowork-update-dot', 'data-phase': surfacePhase, 'aria-hidden': true }),
                   h('h3', { className: 'tpcowork-update-title' }, t(titleKey))),
                 effectivePhase !== 'installing'
                   ? h('button', {

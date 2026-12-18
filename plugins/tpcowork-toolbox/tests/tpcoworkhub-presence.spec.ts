@@ -325,4 +325,44 @@ describe('tpcoworkhub presence lifecycle', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(heartbeats).toHaveLength(countAfterOffline)
   })
+
+  it('invokes onHeartbeatAck only on successful heartbeats and isolates callback errors from scheduling', async () => {
+    vi.useFakeTimers()
+    const acks: Array<{ result: unknown; session: PresenceSession }> = []
+    let fail = false
+    let throwInAck = true
+
+    const controller = new PresenceController({
+      sendHeartbeat: async () => {
+        if (fail) throw Object.assign(new Error('network down'), { code: 'tpcoworkhub/network' })
+        return { serverTime: 1766044800000, nextIntervalSec: 60, updateSignal: { hasUpdate: true, version: '0.1.0-rc.86', forceUpdate: false, isGray: false } }
+      },
+      sendOffline: async () => {},
+      onHeartbeatAck: (result, session) => {
+        acks.push({ result, session })
+        if (throwInAck) throw new Error('ack listener failure')
+      },
+      random: () => 0.5,
+    })
+
+    const session: PresenceSession = { endpoint: 'https://hub.example.com', token: 'tok-1', userId: 'u1' }
+    controller.sync(session)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(acks).toHaveLength(1)
+    expect(acks[0]?.session).toEqual(session)
+    expect(acks[0]?.result).toMatchObject({ updateSignal: { hasUpdate: true, version: '0.1.0-rc.86' } })
+
+    // Failed heartbeat does not fire onHeartbeatAck, but keeps scheduling.
+    fail = true
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(acks).toHaveLength(1)
+
+    // Subsequent success fires onHeartbeatAck again even though first callback threw.
+    fail = false
+    throwInAck = false
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(acks).toHaveLength(2)
+
+    await controller.dispose()
+  })
 })

@@ -1,6 +1,6 @@
 /** Host-side TP Cowork client update state machine, resumable downloader, and SHA-256 verifier. */
-import { lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { z } from 'zod'
 import type { ClientReleaseInfo, ClientUpdateState, PreparedClientUpdate } from '../../contracts/tpcoworkhub.ts'
 import { buildClientHeaders, type ClientMetadata } from './client-metadata.ts'
@@ -18,9 +18,6 @@ import {
   verifyPreparedInstaller,
 } from './update-paths.ts'
 
-export const INITIAL_UPDATE_CHECK_DELAY_MS = 2_000
-export const PERIODIC_UPDATE_CHECK_INTERVAL_MS = 30 * 60_000
-export const WAKE_UPDATE_CHECK_MIN_INTERVAL_MS = 15 * 60_000
 export const PROGRESS_THROTTLE_MS = 200
 export const CHECK_TIMEOUT_MS = 15_000
 export const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000
@@ -50,17 +47,34 @@ export interface ClientUpdateManagerOptions {
   readonly onUnauthorized: (token: string, endpoint: string) => Promise<void>
   readonly clientMetadata: ClientMetadata
   readonly pendingDir: () => string
+  readonly warningStatePath?: () => string
   readonly fetchImpl?: typeof fetch
   readonly now?: () => number
   readonly localDate?: (timestampMs: number) => string
   readonly log?: UpdateLogger
-  readonly initialDelayMs?: number
-  readonly periodicIntervalMs?: number
-  readonly wakeMinIntervalMs?: number
   readonly progressThrottleMs?: number
   readonly checkTimeoutMs?: number
   readonly downloadIdleTimeoutMs?: number
 }
+
+interface PersistedForceWarning {
+  readonly warnedCurrentVersion: string
+  readonly warnedAt: number
+  readonly warnedDate: string
+}
+
+const persistedWarningSchema = z.object({
+  warnedCurrentVersion: z.string().trim().min(1).max(64),
+  warnedAt: z.number().finite().nonnegative(),
+  warnedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
+})
+
+const heartbeatUpdateSignalSchema = z.object({
+  hasUpdate: z.boolean(),
+  version: z.string().trim().max(64).nullish().transform(value => value ?? ''),
+  forceUpdate: z.boolean().nullish().transform(value => Boolean(value)),
+  isGray: z.boolean().nullish().transform(value => Boolean(value)),
+})
 
 const releaseIdSchema = z.union([
   z.string().trim().min(1).max(200),
@@ -117,26 +131,27 @@ function cloneState(state: ClientUpdateState): ClientUpdateState {
   }
 }
 
-/** Own background checks, resumable Range downloads, SHA-256 verification, and session cleanup. */
+/** Own heartbeat-driven update checks, Rhythm A warning persistence, resumable Range downloads, and SHA-256 verification. */
 export class ClientUpdateManager {
   private state: ClientUpdateState
   private readonly listeners = new Set<(state: ClientUpdateState) => void>()
   private readonly fetchImpl: typeof fetch
   private readonly now: () => number
   private readonly localDate: (timestampMs: number) => string
-  private readonly initialDelayMs: number
-  private readonly periodicIntervalMs: number
-  private readonly wakeMinIntervalMs: number
   private readonly progressThrottleMs: number
   private readonly checkTimeoutMs: number
   private readonly downloadIdleTimeoutMs: number
 
   private activeSessionKey: string | undefined
   private disposed = false
-  private initialTimer: ReturnType<typeof setTimeout> | undefined
-  private periodicTimer: ReturnType<typeof setInterval> | undefined
   private lastActiveDate: string | null = null
-  private initialCheckCompleted = false
+  private firstSignalProcessed = false
+  private lastSignalForceEligible: boolean | null = null
+  private warnedInCurrentRunDay: string | null = null
+  private warningLoaded = false
+  private warningLoadPromise: Promise<void> | undefined
+  private warningRecord: PersistedForceWarning | null = null
+  private warningIoTail: Promise<void> = Promise.resolve()
 
   private checkInFlight: { promise: Promise<ClientUpdateState>; manual: boolean } | undefined
   private checkAbort: AbortController | undefined
@@ -150,9 +165,6 @@ export class ClientUpdateManager {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
     this.now = options.now ?? (() => Date.now())
     this.localDate = options.localDate ?? formatLocalCalendarDate
-    this.initialDelayMs = options.initialDelayMs ?? INITIAL_UPDATE_CHECK_DELAY_MS
-    this.periodicIntervalMs = options.periodicIntervalMs ?? PERIODIC_UPDATE_CHECK_INTERVAL_MS
-    this.wakeMinIntervalMs = options.wakeMinIntervalMs ?? WAKE_UPDATE_CHECK_MIN_INTERVAL_MS
     this.progressThrottleMs = options.progressThrottleMs ?? PROGRESS_THROTTLE_MS
     this.checkTimeoutMs = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS
     this.downloadIdleTimeoutMs = options.downloadIdleTimeoutMs ?? DOWNLOAD_IDLE_TIMEOUT_MS
@@ -176,6 +188,7 @@ export class ClientUpdateManager {
       forceUpdate: false,
       versionsBehind: 0,
       pendingForceOnNextOpen: false,
+      forceWarningAcknowledged: false,
     }
   }
 
@@ -183,12 +196,102 @@ export class ClientUpdateManager {
     return this.lastActiveDate !== null && this.localDate(timestampMs) > this.lastActiveDate
   }
 
-  private recordCompletedCheckDay(timestampMs: number): void {
-    this.initialCheckCompleted = true
+  private recordActiveDay(timestampMs: number): void {
     const day = this.localDate(timestampMs)
     if (this.lastActiveDate === null || day > this.lastActiveDate) {
       this.lastActiveDate = day
     }
+  }
+
+  private async ensureWarningLoaded(currentVersion: string): Promise<void> {
+    if (!this.warningLoaded) {
+      if (!this.warningLoadPromise) {
+        this.warningLoadPromise = this.loadPersistedWarningFromDisk().finally(() => {
+          this.warningLoadPromise = undefined
+        })
+      }
+      await this.warningLoadPromise
+    }
+    if (currentVersion && this.warningRecord && this.warningRecord.warnedCurrentVersion !== currentVersion) {
+      await this.clearPersistedWarning()
+    }
+  }
+
+  private async loadPersistedWarningFromDisk(): Promise<void> {
+    const filePath = this.options.warningStatePath?.()
+    if (!filePath) {
+      this.warningLoaded = true
+      return
+    }
+    try {
+      const stat = await lstat(filePath)
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        this.warningRecord = null
+        this.warningLoaded = true
+        await rm(filePath, { force: true }).catch(() => undefined)
+        return
+      }
+      const rawText = await readFile(filePath, 'utf8')
+      const parsed = persistedWarningSchema.safeParse(JSON.parse(rawText))
+      if (parsed.success) {
+        if (!this.warningLoaded) this.warningRecord = parsed.data
+      } else {
+        this.warningRecord = null
+        await rm(filePath, { force: true }).catch(() => undefined)
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+        this.options.log?.('debug', 'update.warning.read_failed', 'Failed to read client update warning state; treating as unwarned', undefined, error)
+        await rm(filePath, { force: true }).catch(() => undefined)
+      }
+      if (!this.warningLoaded) this.warningRecord = null
+    } finally {
+      this.warningLoaded = true
+    }
+  }
+
+  private async persistWarning(record: PersistedForceWarning): Promise<void> {
+    this.warningRecord = record
+    this.warningLoaded = true
+    const filePath = this.options.warningStatePath?.()
+    if (!filePath) return
+    const task = this.warningIoTail.then(async () => {
+      const dir = dirname(filePath)
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      const dirStat = await lstat(dir)
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return
+      try {
+        const existing = await lstat(filePath)
+        if (existing.isSymbolicLink()) await rm(filePath, { force: true })
+      } catch { /* ENOENT or inaccessible. */ }
+      const tmpPath = `${filePath}.tmp-${String(process.pid)}-${String(this.now())}`
+      try {
+        await writeFile(tmpPath, JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
+        await rename(tmpPath, filePath)
+      } catch (error) {
+        await rm(tmpPath, { force: true }).catch(() => undefined)
+        throw error
+      }
+    }).catch(error => {
+      this.options.log?.('warn', 'update.warning.persist_failed', 'Failed to persist client update warning state', undefined, error)
+    })
+    this.warningIoTail = task
+    await task
+  }
+
+  private async clearPersistedWarning(): Promise<void> {
+    this.warningRecord = null
+    this.warningLoaded = true
+    this.warnedInCurrentRunDay = null
+    const filePath = this.options.warningStatePath?.()
+    if (!filePath) return
+    const task = this.warningIoTail.then(async () => {
+      await rm(filePath, { force: true })
+    }).catch(error => {
+      this.options.log?.('debug', 'update.warning.clear_failed', 'Failed to clear client update warning state', undefined, error)
+    })
+    this.warningIoTail = task
+    await task
   }
 
   getState(): ClientUpdateState {
@@ -262,43 +365,18 @@ export class ClientUpdateManager {
     }
   }
 
-  private clearTimers(): void {
-    if (this.initialTimer !== undefined) {
-      clearTimeout(this.initialTimer)
-      this.initialTimer = undefined
-    }
-    if (this.periodicTimer !== undefined) {
-      clearInterval(this.periodicTimer)
-      this.periodicTimer = undefined
-    }
-  }
-
-  private scheduleTimers(): void {
-    this.clearTimers()
-    if (!this.activeSessionKey || this.disposed) return
-    this.initialTimer = setTimeout(() => {
-      this.initialTimer = undefined
-      if (!this.activeSessionKey || this.disposed) return
-      void this.checkForUpdates({ manual: false }).catch(() => undefined)
-    }, this.initialDelayMs)
-    this.initialTimer.unref?.()
-
-    this.periodicTimer = setInterval(() => {
-      if (!this.activeSessionKey || this.disposed) return
-      void this.checkForUpdates({ manual: false }).catch(() => undefined)
-    }, this.periodicIntervalMs)
-    this.periodicTimer.unref?.()
-  }
-
-  /** Synchronize the active account session; logout, 401, or account switch aborts downloads and resets state. */
+  /** Synchronize the active account session; logout, 401, or account switch aborts downloads and resets session boundaries. */
   syncSession(sessionKey: string | undefined): void {
     if (this.disposed) return
     if (!sessionKey) {
-      if (this.activeSessionKey === undefined && this.state.phase === 'idle' && !this.state.release) return
+      const hadSession = this.activeSessionKey !== undefined
+      const hasNonIdleState = this.state.phase !== 'idle' || this.state.release !== null
       this.activeSessionKey = undefined
       this.lastActiveDate = null
-      this.initialCheckCompleted = false
-      this.clearTimers()
+      this.firstSignalProcessed = false
+      this.lastSignalForceEligible = null
+      this.warnedInCurrentRunDay = null
+      if (!hadSession && !hasNonIdleState) return
       this.abortActiveOperations()
       this.publish(this.createIdleState(), true)
       return
@@ -307,13 +385,13 @@ export class ClientUpdateManager {
     const hadPrevious = this.activeSessionKey !== undefined
     this.activeSessionKey = sessionKey
     this.lastActiveDate = null
-    this.initialCheckCompleted = false
-    this.clearTimers()
+    this.firstSignalProcessed = false
+    this.lastSignalForceEligible = null
+    this.warnedInCurrentRunDay = null
     this.abortActiveOperations()
     if (hadPrevious || this.state.phase !== 'idle' || this.state.release !== null) {
       this.publish(this.createIdleState(), true)
     }
-    this.scheduleTimers()
   }
 
   /** Convenience wrapper for boolean signed-in transitions. */
@@ -321,23 +399,124 @@ export class ClientUpdateManager {
     this.syncSession(signedIn ? (this.activeSessionKey ?? 'signed-in') : undefined)
   }
 
-  /** Trigger a quiet background check on system wake/unlock; cross-day checks bypass the 15-minute cooldown. */
-  onWakeOrAccountVerified(sessionKey?: string): void {
+  private handleNoUpdateSignal(): void {
+    this.lastSignalForceEligible = false
+    if (this.state.phase === 'available' || this.state.phase === 'ready' || this.state.phase === 'error') {
+      const currentVersion = this.options.clientMetadata.appVersion?.trim() ?? ''
+      const hasPersistedWarning = Boolean(currentVersion && this.warningRecord?.warnedCurrentVersion === currentVersion)
+      this.publish({
+        phase: 'idle',
+        release: null,
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        error: null,
+        dismissedVersion: null,
+        upToDateNotice: false,
+        forceUpdate: false,
+        versionsBehind: 0,
+        pendingForceOnNextOpen: false,
+        forceWarningAcknowledged: hasPersistedWarning,
+      })
+    }
+  }
+
+  /** Process SkillHub's heartbeat `updateSignal` piggyback without triggering redundant `/check` requests. */
+  async onHeartbeatAck(ackPayload: unknown, sessionKey?: string): Promise<void> {
     if (this.disposed) return
-    const key = sessionKey ?? this.activeSessionKey ?? 'signed-in'
-    if (this.activeSessionKey !== key) {
-      this.syncSession(key)
+    const resolvedKey = sessionKey ?? this.activeSessionKey
+    if (!resolvedKey) return
+    if (this.activeSessionKey !== resolvedKey) {
+      this.syncSession(resolvedKey)
+    }
+
+    const currentVersion = this.options.clientMetadata.appVersion?.trim() ?? ''
+    await this.ensureWarningLoaded(currentVersion)
+    if (this.disposed || this.activeSessionKey !== resolvedKey) return
+
+    if (!ackPayload || typeof ackPayload !== 'object' || Array.isArray(ackPayload)) {
       return
     }
-    const crossDay = this.isNewCalendarDay()
-    const cooldownElapsed = this.state.checkedAt !== null && this.now() - this.state.checkedAt >= this.wakeMinIntervalMs
-    const startupRetryDue = !this.initialCheckCompleted && this.initialTimer === undefined
-    if (crossDay || cooldownElapsed || startupRetryDue) {
-      void this.checkForUpdates({
-        manual: false,
-        ...(crossDay ? {} : { minIntervalMs: this.wakeMinIntervalMs }),
-      }).catch(() => undefined)
+
+    const timestamp = this.now()
+    const prevFirstSignalProcessed = this.firstSignalProcessed
+    const prevLastActiveDate = this.lastActiveDate
+    const isFirstSignalOfSession = !this.firstSignalProcessed
+    const isNewDay = this.isNewCalendarDay(timestamp)
+    const entryBoundary = isFirstSignalOfSession || isNewDay
+
+    if (!('updateSignal' in ackPayload) || (ackPayload as { updateSignal?: unknown }).updateSignal === undefined) {
+      this.firstSignalProcessed = true
+      this.recordActiveDay(timestamp)
+      if (isFirstSignalOfSession) {
+        await this.checkForUpdates({ manual: false, entryBoundary: true })
+      }
+      return
     }
+
+    const rawSignal = (ackPayload as { updateSignal?: unknown }).updateSignal
+    if (rawSignal === null) {
+      return
+    }
+
+    const parsedSignal = heartbeatUpdateSignalSchema.safeParse(rawSignal)
+    if (!parsedSignal.success) {
+      return
+    }
+
+    this.firstSignalProcessed = true
+    this.recordActiveDay(timestamp)
+
+    const signal = parsedSignal.data
+    if (!signal.hasUpdate || !currentVersion || !signal.version || !isNewerVersion(signal.version, currentVersion)) {
+      this.handleNoUpdateSignal()
+      return
+    }
+
+    const signalForceEligible = signal.forceUpdate && !signal.isGray
+    const shouldCheck = this.state.phase === 'idle'
+      || this.state.release?.version !== signal.version
+      || Boolean(this.state.release?.isGray) !== signal.isGray
+      || this.lastSignalForceEligible !== signalForceEligible
+      || (entryBoundary && signalForceEligible && !this.state.forceUpdate)
+
+    if (!shouldCheck) {
+      return
+    }
+
+    const prevCheckedAt = this.state.checkedAt
+    await this.checkForUpdates({ manual: false, entryBoundary })
+    // Preserve entryBoundary across the next heartbeat if the follow-up /check failed transiently before completing.
+    if (entryBoundary && this.state.checkedAt === prevCheckedAt && this.state.phase === 'idle') {
+      this.firstSignalProcessed = prevFirstSignalProcessed
+      this.lastActiveDate = prevLastActiveDate
+    }
+  }
+
+  /** Persist that the user visibly saw the upcoming-auto-update warning card in this run. */
+  async acknowledgeForceUpdateWarning(currentVersion?: string): Promise<ClientUpdateState> {
+    if (this.disposed) return this.getState()
+    const appVersion = this.options.clientMetadata.appVersion?.trim() ?? ''
+    const requested = currentVersion?.trim() ?? ''
+    if (appVersion && requested && requested !== appVersion) {
+      return this.getState()
+    }
+    const effectiveCurrentVersion = appVersion || requested || this.state.currentVersion.trim()
+    if (!effectiveCurrentVersion) return this.getState()
+    await this.ensureWarningLoaded(effectiveCurrentVersion)
+    if (this.disposed) return this.getState()
+    if (!this.state.pendingForceOnNextOpen || this.state.forceUpdate || this.state.release?.isGray) {
+      return this.getState()
+    }
+    const timestamp = this.now()
+    const dateStr = this.localDate(timestamp)
+    this.warnedInCurrentRunDay = dateStr
+    await this.persistWarning({
+      warnedCurrentVersion: effectiveCurrentVersion,
+      warnedAt: timestamp,
+      warnedDate: dateStr,
+    })
+    return this.publish({ forceWarningAcknowledged: true })
   }
 
   private abortActiveOperations(): void {
@@ -350,24 +529,14 @@ export class ClientUpdateManager {
 
   /** Check SkillHub for a newer client release; silent checks never surface transient error cards. */
   async checkForUpdates(
-    request: { readonly manual?: boolean | undefined; readonly minIntervalMs?: number | undefined } = {},
+    request: { readonly manual?: boolean | undefined; readonly entryBoundary?: boolean | undefined } = {},
     signal?: AbortSignal,
   ): Promise<ClientUpdateState> {
     if (this.disposed) return this.getState()
     const manual = Boolean(request.manual)
-    const isCrossDay = this.isNewCalendarDay()
-    const startupOrNewDay = !this.initialCheckCompleted || isCrossDay
-
-    if (!manual && !isCrossDay && request.minIntervalMs !== undefined && this.state.checkedAt !== null) {
-      if (this.now() - this.state.checkedAt < request.minIntervalMs) {
-        return this.getState()
-      }
-    }
+    const entryBoundary = manual ? false : Boolean(request.entryBoundary)
 
     if (this.state.phase === 'downloading' || this.state.phase === 'verifying' || this.state.phase === 'installing') {
-      return this.getState()
-    }
-    if (!manual && !isCrossDay && this.state.phase === 'ready') {
       return this.getState()
     }
 
@@ -493,10 +662,12 @@ export class ClientUpdateManager {
         }
 
         const checkedAt = this.now()
-        const effectiveStartupOrNewDay = startupOrNewDay || this.isNewCalendarDay(checkedAt)
-        this.recordCompletedCheckDay(checkedAt)
+        this.recordActiveDay(checkedAt)
+        await this.ensureWarningLoaded(currentVersion)
         const candidate = parsed.data.hasUpdate ? parsed.data.release ?? null : null
         if (!candidate || candidate.platform !== platform || !isNewerVersion(candidate.version, currentVersion)) {
+          this.lastSignalForceEligible = false
+          const hasPersistedWarning = this.warningRecord?.warnedCurrentVersion === currentVersion
           return this.publish({
             phase: 'idle',
             currentVersion,
@@ -512,6 +683,7 @@ export class ClientUpdateManager {
             forceUpdate: false,
             versionsBehind: 0,
             pendingForceOnNextOpen: false,
+            forceWarningAcknowledged: hasPersistedWarning,
           })
         }
 
@@ -529,12 +701,21 @@ export class ClientUpdateManager {
         }
 
         const versionsBehind = parsed.data.versionsBehind
-        // Gray releases must never trigger blocking force updates on the client.
+        // Gray releases must never trigger blocking force updates or overwrite formal warning records.
         const serverForceEligible = parsed.data.forceUpdate && !release.isGray
-        const shouldActivateForce = serverForceEligible && (effectiveStartupOrNewDay || previous.forceUpdate)
+        this.lastSignalForceEligible = serverForceEligible
+        if (!serverForceEligible && !release.isGray) {
+          await this.clearPersistedWarning()
+        }
+        const hasPersistedWarning = this.warningRecord?.warnedCurrentVersion === currentVersion
+        const warnedSameRunToday = this.warnedInCurrentRunDay !== null && this.warnedInCurrentRunDay === this.localDate(checkedAt)
+        const shouldActivateForce = serverForceEligible && (previous.forceUpdate || (entryBoundary && hasPersistedWarning && !warnedSameRunToday))
         const pendingForceOnNextOpen = serverForceEligible && !shouldActivateForce
+        const forceWarningAcknowledged = hasPersistedWarning
 
-        const dismissedVersion = shouldActivateForce
+        const transitionedToPendingForce = pendingForceOnNextOpen
+          && (!previous.pendingForceOnNextOpen || previous.release?.version !== release.version)
+        const dismissedVersion = shouldActivateForce || transitionedToPendingForce
           ? null
           : holder.manual && this.state.dismissedVersion === release.version
             ? null
@@ -568,6 +749,7 @@ export class ClientUpdateManager {
               forceUpdate: shouldActivateForce,
               versionsBehind,
               pendingForceOnNextOpen,
+              forceWarningAcknowledged,
             })
           }
         }
@@ -588,13 +770,14 @@ export class ClientUpdateManager {
           forceUpdate: shouldActivateForce,
           versionsBehind,
           pendingForceOnNextOpen,
+          forceWarningAcknowledged,
         })
 
         if (shouldActivateForce && !this.disposed) {
           this.options.log?.('info', 'update.force.activated', `Force update activated for v${release.version}; starting automatic download`, {
             version: release.version,
             versionsBehind,
-            startupOrNewDay: effectiveStartupOrNewDay,
+            entryBoundary,
           })
           try {
             return await this.startUpdateDownload()
@@ -1116,13 +1299,16 @@ export class ClientUpdateManager {
   async dispose(): Promise<void> {
     this.disposed = true
     this.activeSessionKey = undefined
-    this.clearTimers()
     this.abortActiveOperations()
     const finalSnapshot = this.getState()
     for (const listener of [...this.listeners]) {
       try { listener(finalSnapshot) } catch { /* Ignore teardown listener errors. */ }
     }
     this.listeners.clear()
+    await Promise.race([
+      this.warningIoTail.catch(() => undefined),
+      new Promise<void>(resolve => { setTimeout(resolve, 1500).unref?.() }),
+    ])
     if (this.downloadTask) {
       await Promise.race([
         this.downloadTask.catch(() => undefined),

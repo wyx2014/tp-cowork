@@ -90,16 +90,19 @@ export const clientUpdateStateSchema = z.object({
   forceUpdate: z.boolean(),
   versionsBehind: z.number().int().nonnegative(),
   pendingForceOnNextOpen: z.boolean().optional(),
+  forceWarningAcknowledged: z.boolean().optional(),
 }).strict()
 export const checkForUpdatesSchema = z.object({
   manual: z.boolean().optional(),
-  minIntervalMs: z.number().int().nonnegative().max(86_400_000).optional(),
 }).strict()
 export const cancelUpdateDownloadSchema = z.object({
   discard: z.boolean().optional(),
 }).strict()
 export const dismissUpdateSchema = z.object({
   version: z.string().min(1).max(64),
+}).strict()
+export const acknowledgeForceUpdateWarningSchema = z.object({
+  currentVersion: z.string().trim().min(1).max(64).optional(),
 }).strict()
 export const preparedUpdateRequestSchema = z.object({
   version: z.string().min(1).max(64),
@@ -138,6 +141,7 @@ export const descriptors: InvocationDescriptor[] = [
   descriptor('startUpdateDownload', undefined, clientUpdateStateSchema),
   descriptor('cancelUpdateDownload', cancelUpdateDownloadSchema, clientUpdateStateSchema),
   descriptor('dismissUpdate', dismissUpdateSchema, clientUpdateStateSchema),
+  descriptor('acknowledgeForceUpdateWarning', acknowledgeForceUpdateWarningSchema, clientUpdateStateSchema),
   descriptor('preparedUpdate', preparedUpdateRequestSchema, preparedUpdateResultSchema),
   {
     id: `${packageName}#toolboxTpcoworkHub/watchUpdateState`,

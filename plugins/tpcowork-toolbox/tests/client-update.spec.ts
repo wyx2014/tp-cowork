@@ -372,68 +372,166 @@ describe('ClientUpdateManager', () => {
     expect(after401.release).toBeNull()
   })
 
-  it('schedules 2s initial check, 30m periodic checks, and enforces 15m wake cooldown', async () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date(2026, 11, 17, 9, 0, 0))
+  it('drives checks exclusively from heartbeat updateSignal, avoids redundant /check calls, handles legacy servers & null signals, and resets idle on hasUpdate=false without erasing persisted warnings', async () => {
     const dir = await makeTempDir()
+    const warningPath = join(dir, 'client-update-warning.json')
+    const payload = Buffer.from('heartbeat-update-payload')
     let checkCalls = 0
-    const mockFetch = vi.fn(async () => {
-      checkCalls++
-      return new Response(JSON.stringify({ hasUpdate: false, forceUpdate: false, versionsBehind: 0, release: null }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
+    let serverForceUpdate = false
+    let serverIsGray = false
+    let serverVersion = '0.1.0-rc.85'
+
+    const endpoint = await startMockUpdateServer((req, res) => {
+      if (req.url?.startsWith('/tpcoworkapi/client-releases/check')) {
+        checkCalls++
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({
+          code: 200,
+          data: {
+            hasUpdate: true,
+            forceUpdate: serverForceUpdate,
+            versionsBehind: serverForceUpdate ? 4 : 1,
+            release: {
+              id: `rel-${serverVersion}`,
+              version: serverVersion,
+              platform: 'windows',
+              arch: 'x64',
+              fileName: `tpcowork-${serverVersion}.exe`,
+              fileSize: payload.byteLength,
+              sha256: sha256Hex(payload),
+              releaseNotes: 'Heartbeat driven release',
+              publishedAt: '2026-12-18T08:00:00Z',
+              isGray: serverIsGray,
+            },
+          },
+        }))
+        return
+      }
+      res.statusCode = 404
+      res.end()
     })
+
+    const sessionKey = `${endpoint}\0u1`
     const manager = new ClientUpdateManager({
-      getSession: async () => ({ endpoint: 'https://hub.example.com', token: 'tok-1', userId: 'u1' }),
+      getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
       onUnauthorized: async () => {},
       clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
-      pendingDir: () => dir,
-      fetchImpl: mockFetch as unknown as typeof fetch,
-      now: () => Date.now(),
+      pendingDir: () => join(dir, 'pending-updates'),
+      warningStatePath: () => warningPath,
     })
     managers.push(manager)
+    manager.syncSession(sessionKey)
 
-    manager.syncSession('https://hub.example.com\0u1')
+    // 1. updateSignal === null is silently ignored and does not trigger /check or change state.
+    await manager.onHeartbeatAck({ serverTime: 1, nextIntervalSec: 60, updateSignal: null }, sessionKey)
     expect(checkCalls).toBe(0)
+    expect(manager.getState().phase).toBe('idle')
 
-    await vi.advanceTimersByTimeAsync(1_999)
-    expect(checkCalls).toBe(0)
-    await vi.advanceTimersByTimeAsync(1)
+    // 2. First real updateSignal with hasUpdate=true triggers /check once; identical subsequent heartbeats do 0 /check requests.
+    await manager.onHeartbeatAck({
+      serverTime: 2,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: '0.1.0-rc.85', forceUpdate: false, isGray: false },
+    }, sessionKey)
+    expect(checkCalls).toBe(1)
+    expect(manager.getState().phase).toBe('available')
+    expect(manager.getState().pendingForceOnNextOpen).toBe(false)
+
+    // User dismisses normal update card; repeated identical heartbeat sends 0 HTTP /check requests.
+    expect(manager.dismissUpdate('0.1.0-rc.85').dismissedVersion).toBe('0.1.0-rc.85')
+    await manager.onHeartbeatAck({
+      serverTime: 3,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: '0.1.0-rc.85', forceUpdate: false, isGray: false },
+    }, sessionKey)
     expect(checkCalls).toBe(1)
 
-    // Wake within 15m on the same calendar day does NOT re-check.
-    await vi.advanceTimersByTimeAsync(10 * 60_000)
-    manager.onWakeOrAccountVerified('https://hub.example.com\0u1')
-    await vi.advanceTimersByTimeAsync(0)
-    expect(checkCalls).toBe(1)
-
-    // Wake after 15m DOES re-check.
-    await vi.advanceTimersByTimeAsync(6 * 60_000)
-    manager.onWakeOrAccountVerified('https://hub.example.com\0u1')
-    await vi.advanceTimersByTimeAsync(0)
+    // 3. When forceUpdate eligibility flips false -> true, /check runs, switches to pendingForceOnNextOpen, and clears dismissedVersion.
+    serverForceUpdate = true
+    await manager.onHeartbeatAck({
+      serverTime: 4,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: '0.1.0-rc.85', forceUpdate: true, isGray: false },
+    }, sessionKey)
     expect(checkCalls).toBe(2)
+    expect(manager.getState().forceUpdate).toBe(false)
+    expect(manager.getState().pendingForceOnNextOpen).toBe(true)
+    expect(manager.getState().dismissedVersion).toBeNull()
 
-    // Periodic 30m check fires on schedule.
-    await vi.advanceTimersByTimeAsync(15 * 60_000)
-    expect(checkCalls).toBeGreaterThanOrEqual(3)
+    // Visible UI acknowledges warning -> persisted on disk.
+    await manager.acknowledgeForceUpdateWarning('0.1.0-rc.84')
+    expect(JSON.parse(await readFile(warningPath, 'utf8')).warnedCurrentVersion).toBe('0.1.0-rc.84')
+
+    // 4. Null updateSignal preserves state and does NOT clear persisted warning.
+    await manager.onHeartbeatAck({ serverTime: 5, nextIntervalSec: 60, updateSignal: null }, sessionKey)
+    expect(manager.getState().phase).toBe('available')
+    expect(manager.getState().pendingForceOnNextOpen).toBe(true)
+    expect(JSON.parse(await readFile(warningPath, 'utf8')).warnedCurrentVersion).toBe('0.1.0-rc.84')
+
+    // 5. hasUpdate=false resets available/ready/error to idle within 1 heartbeat, but MUST NOT erase persisted warning.
+    await manager.onHeartbeatAck({
+      serverTime: 6,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: false, version: '', forceUpdate: false, isGray: false },
+    }, sessionKey)
+    expect(checkCalls).toBe(2)
+    expect(manager.getState().phase).toBe('idle')
+    expect(manager.getState().release).toBeNull()
+    expect(JSON.parse(await readFile(warningPath, 'utf8')).warnedCurrentVersion).toBe('0.1.0-rc.84')
+
+    // 6. Version/isGray change triggers /check again.
+    serverVersion = '0.1.0-rc.86'
+    serverIsGray = true
+    serverForceUpdate = false
+    await manager.onHeartbeatAck({
+      serverTime: 7,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: '0.1.0-rc.86', forceUpdate: false, isGray: true },
+    }, sessionKey)
+    expect(checkCalls).toBe(3)
+    expect(manager.getState().phase).toBe('available')
+    expect(manager.getState().release?.isGray).toBe(true)
+
+    // 7. Legacy SkillHub omitting updateSignal key falls back exactly once on the first heartbeat of a session.
+    const legacyManager = new ClientUpdateManager({
+      getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
+      pendingDir: () => join(dir, 'pending-updates'),
+      warningStatePath: () => join(dir, 'legacy-warning.json'),
+    })
+    managers.push(legacyManager)
+    legacyManager.syncSession(sessionKey)
+    const callsBeforeLegacy = checkCalls
+    await legacyManager.onHeartbeatAck({ serverTime: 10, nextIntervalSec: 60 }, sessionKey)
+    expect(checkCalls).toBe(callsBeforeLegacy + 1)
+    expect(legacyManager.getState().phase).toBe('available')
+    await legacyManager.onHeartbeatAck({ serverTime: 11, nextIntervalSec: 60 }, sessionKey)
+    expect(checkCalls).toBe(callsBeforeLegacy + 1)
   })
 
-  it('activates forceUpdate on 2s cold startup check, auto-downloads, and refuses dismiss/cancel', async () => {
+  it('implements Rhythm A across all boundaries: warns on first hit, stays unlocked same-day/manual, locks on reopen/relogin/cross-day, tracks currentVersion, and clears on upgrade or revocation', async () => {
     const dir = await makeTempDir()
+    const pendingDir = join(dir, 'pending-updates')
+    const warningPath = join(dir, 'client-update-warning.json')
     const payload = Buffer.alloc(32 * 1024, 0x5a)
-    const release = {
-      id: 'rel-force-1',
-      version: '0.1.0-rc.88',
+    let releaseVersion = '0.1.0-rc.85'
+    let serverForceUpdate = true
+    let downloadCalls = 0
+
+    const makeRelease = (version: string) => ({
+      id: `rel-${version}`,
+      version,
       platform: 'windows' as const,
       arch: 'x64',
-      fileName: 'tpcowork-0.1.0-rc.88-win-x64.exe',
+      fileName: `tpcowork-${version}-win-x64.exe`,
       fileSize: payload.byteLength,
       sha256: sha256Hex(payload),
-      releaseNotes: '关键安全更新与稳定性修复',
-      publishedAt: '2026-12-17T08:00:00Z',
+      releaseNotes: `Release ${version}`,
+      publishedAt: '2026-12-18T08:00:00Z',
       isGray: false,
-    }
+    })
+
     let downloadEntered!: () => void
     const enteredPromise = new Promise<void>(resolve => { downloadEntered = resolve })
     let releaseDownload!: () => void
@@ -444,11 +542,17 @@ describe('ClientUpdateManager', () => {
         res.setHeader('Content-Type', 'application/json')
         res.end(JSON.stringify({
           code: 200,
-          data: { hasUpdate: true, forceUpdate: true, versionsBehind: 4, release },
+          data: {
+            hasUpdate: true,
+            forceUpdate: serverForceUpdate,
+            versionsBehind: serverForceUpdate ? 5 : 2,
+            release: makeRelease(releaseVersion),
+          },
         }))
         return
       }
-      if (req.url === `/tpcoworkapi/client-releases/${release.id}/download`) {
+      if (req.url?.endsWith('/download')) {
+        downloadCalls++
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(payload.byteLength) })
         res.write(payload.subarray(0, 8192))
         downloadEntered()
@@ -460,41 +564,116 @@ describe('ClientUpdateManager', () => {
       res.end()
     })
 
-    const manager = new ClientUpdateManager({
+    let currentTime = new Date(2026, 11, 18, 10, 0, 0).getTime()
+    const sessionKey = `${endpoint}\0u1`
+
+    // 1. First cold start on rc.80 with no warning file: lets user in with pendingForceOnNextOpen=true, 0 auto-downloads.
+    const day1Manager = new ClientUpdateManager({
       getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
       onUnauthorized: async () => {},
-      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
-      pendingDir: () => dir,
-      initialDelayMs: 30,
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.80', platform: 'windows', arch: 'x64' },
+      pendingDir: () => pendingDir,
+      warningStatePath: () => warningPath,
+      now: () => currentTime,
       progressThrottleMs: 0,
     })
-    managers.push(manager)
+    managers.push(day1Manager)
+    day1Manager.syncSession(sessionKey)
+    await day1Manager.onHeartbeatAck({
+      serverTime: currentTime,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: '0.1.0-rc.85', forceUpdate: true, isGray: false },
+    }, sessionKey)
 
-    manager.syncSession(`${endpoint}\0u1`)
+    expect(day1Manager.getState().phase).toBe('available')
+    expect(day1Manager.getState().forceUpdate).toBe(false)
+    expect(day1Manager.getState().pendingForceOnNextOpen).toBe(true)
+    expect(day1Manager.getState().forceWarningAcknowledged).toBe(false)
+    expect(downloadCalls).toBe(0)
+
+    // Acknowledge visible warning -> writes client-update-warning.json & sets warnedInCurrentRunDay.
+    const acked = await day1Manager.acknowledgeForceUpdateWarning('0.1.0-rc.80')
+    expect(acked.forceWarningAcknowledged).toBe(true)
+    const persisted = JSON.parse(await readFile(warningPath, 'utf8')) as { warnedCurrentVersion: string; warnedDate: string }
+    expect(persisted.warnedCurrentVersion).toBe('0.1.0-rc.80')
+    expect(persisted.warnedDate).toBe('2026-12-18')
+
+    // User clicks "知道了" -> collapses card locally for this session.
+    expect(day1Manager.dismissUpdate('0.1.0-rc.85').dismissedVersion).toBe('0.1.0-rc.85')
+
+    // Boundary 2: same-day subsequent heartbeat (even with newer target rc.86) and manual check MUST NOT lock in same run.
+    currentTime = new Date(2026, 11, 18, 15, 0, 0).getTime()
+    releaseVersion = '0.1.0-rc.86'
+    await day1Manager.onHeartbeatAck({
+      serverTime: currentTime,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: '0.1.0-rc.86', forceUpdate: true, isGray: false },
+    }, sessionKey)
+    expect(day1Manager.getState().forceUpdate).toBe(false)
+    expect(day1Manager.getState().pendingForceOnNextOpen).toBe(true)
+
+    const manualSameDay = await day1Manager.checkForUpdates({ manual: true })
+    expect(manualSameDay.forceUpdate).toBe(false)
+    expect(manualSameDay.pendingForceOnNextOpen).toBe(true)
+    expect(manualSameDay.dismissedVersion).toBeNull()
+    expect(downloadCalls).toBe(0)
+
+    // Re-login on same day resets session boundary and immediately locks (Boundary 2 relogin).
+    day1Manager.syncSession(undefined)
+    day1Manager.syncSession(sessionKey)
+    await day1Manager.onHeartbeatAck({
+      serverTime: currentTime,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: '0.1.0-rc.86', forceUpdate: true, isGray: false },
+    }, sessionKey)
     await enteredPromise
-    await vi.waitFor(() => expect(manager.getState().phase).toBe('downloading'))
-    expect(manager.getState().forceUpdate).toBe(true)
-    expect(manager.getState().versionsBehind).toBe(4)
-    expect(manager.getState().pendingForceOnNextOpen).toBe(false)
-    expect(manager.getState().dismissedVersion).toBeNull()
-
-    // Under forceUpdate, dismissUpdate and cancelUpdateDownload(discard: true) are refused.
-    const afterDismiss = manager.dismissUpdate(release.version)
-    expect(afterDismiss.dismissedVersion).toBeNull()
-    expect(afterDismiss.forceUpdate).toBe(true)
-
-    const afterCancel = await manager.cancelUpdateDownload({ discard: true })
-    expect(afterCancel.phase).toBe('downloading')
-    expect(afterCancel.forceUpdate).toBe(true)
-
+    await vi.waitFor(() => expect(day1Manager.getState().phase).toBe('downloading'))
+    expect(day1Manager.getState().forceUpdate).toBe(true)
+    expect(day1Manager.getState().pendingForceOnNextOpen).toBe(false)
+    expect(day1Manager.dismissUpdate('0.1.0-rc.86').dismissedVersion).toBeNull()
+    expect((await day1Manager.cancelUpdateDownload({ discard: true })).phase).toBe('downloading')
     releaseDownload()
-    await vi.waitFor(() => expect(manager.getState().phase).toBe('ready'))
-    expect(manager.getState().forceUpdate).toBe(true)
-    expect(manager.getState().versionsBehind).toBe(4)
+    await vi.waitFor(() => expect(day1Manager.getState().phase).toBe('ready'))
+
+    // Boundary 5: if admin withdraws forceUpdate (server returns forceUpdate=false for formal release), warning file is cleared and lock releases.
+    serverForceUpdate = false
+    await day1Manager.onHeartbeatAck({
+      serverTime: currentTime,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: '0.1.0-rc.86', forceUpdate: false, isGray: false },
+    }, sessionKey)
+    expect(day1Manager.getState().forceUpdate).toBe(false)
+    expect(day1Manager.getState().pendingForceOnNextOpen).toBe(false)
+    await expect(readFile(warningPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+
+    // Re-seed warning on rc.80 and verify Boundary 1: upgrading to rc.85 automatically clears old rc.80 warning record.
+    await writeFile(warningPath, JSON.stringify({ warnedCurrentVersion: '0.1.0-rc.80', warnedAt: currentTime, warnedDate: '2026-12-18' }))
+    serverForceUpdate = true
+    releaseVersion = '0.1.0-rc.87'
+    const upgradedManager = new ClientUpdateManager({
+      getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.85', platform: 'windows', arch: 'x64' },
+      pendingDir: () => pendingDir,
+      warningStatePath: () => warningPath,
+      now: () => currentTime,
+    })
+    managers.push(upgradedManager)
+    upgradedManager.syncSession(sessionKey)
+    await upgradedManager.onHeartbeatAck({
+      serverTime: currentTime,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: '0.1.0-rc.87', forceUpdate: true, isGray: false },
+    }, sessionKey)
+    expect(upgradedManager.getState().forceUpdate).toBe(false)
+    expect(upgradedManager.getState().pendingForceOnNextOpen).toBe(true)
+    await expect(readFile(warningPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('defers forceUpdate on same-day regular checks and activates on cross-day wake even within 15m cooldown', async () => {
+  it('activates forceUpdate on cross-day heartbeat when app stays open overnight after Day 1 warning', async () => {
     const dir = await makeTempDir()
+    const pendingDir = join(dir, 'pending-updates')
+    const warningPath = join(dir, 'client-update-warning.json')
     const payload = Buffer.from('overnight-force-installer-bytes')
     const release = {
       id: 'rel-force-day2',
@@ -504,21 +683,17 @@ describe('ClientUpdateManager', () => {
       fileName: 'tpcowork-0.1.0-rc.89-win-x64.exe',
       fileSize: payload.byteLength,
       sha256: sha256Hex(payload),
-      releaseNotes: '跨日强更版本',
+      releaseNotes: '跨日自动更新版本',
       publishedAt: '2026-12-17T23:56:00Z',
       isGray: false,
     }
     let currentTime = new Date(2026, 11, 17, 23, 50, 0).getTime()
-    let checkMode: 'none' | 'force' = 'none'
+    let signalUpdate = false
     let downloadCalls = 0
     const endpoint = await startMockUpdateServer((req, res) => {
       if (req.url?.startsWith('/tpcoworkapi/client-releases/check')) {
         res.setHeader('Content-Type', 'application/json')
-        if (checkMode === 'none') {
-          res.end(JSON.stringify({ hasUpdate: false, forceUpdate: false, versionsBehind: 0, release: null }))
-        } else {
-          res.end(JSON.stringify({ hasUpdate: true, forceUpdate: true, versionsBehind: 5, release }))
-        }
+        res.end(JSON.stringify({ hasUpdate: signalUpdate, forceUpdate: signalUpdate, versionsBehind: signalUpdate ? 5 : 0, release: signalUpdate ? release : null }))
         return
       }
       if (req.url === `/tpcoworkapi/client-releases/${release.id}/download`) {
@@ -531,50 +706,60 @@ describe('ClientUpdateManager', () => {
       res.end()
     })
 
+    const sessionKey = `${endpoint}\0u1`
     const manager = new ClientUpdateManager({
       getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
       onUnauthorized: async () => {},
       clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
-      pendingDir: () => dir,
+      pendingDir: () => pendingDir,
+      warningStatePath: () => warningPath,
       now: () => currentTime,
-      initialDelayMs: 60_000,
     })
     managers.push(manager)
-    manager.syncSession(`${endpoint}\0u1`)
+    manager.syncSession(sessionKey)
 
-    // 1. Cold start check on Day 1 (23:50) completes with no update.
-    const day1Startup = await manager.checkForUpdates({ manual: false })
-    expect(day1Startup.phase).toBe('idle')
-    expect(day1Startup.forceUpdate).toBe(false)
+    // 1. Day 1 (23:50) initial heartbeat has no update.
+    await manager.onHeartbeatAck({
+      serverTime: currentTime,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: false, version: '', forceUpdate: false, isGray: false },
+    }, sessionKey)
+    expect(manager.getState().phase).toBe('idle')
 
-    // 2. Later on the SAME calendar day (23:56), server starts returning forceUpdate: true.
-    // Daytime/same-day check keeps forceUpdate: false (normal card) without auto-downloading.
+    // 2. Day 1 (23:56) update arrives -> shows warning card, user sees it and dismisses for Day 1.
     currentTime = new Date(2026, 11, 17, 23, 56, 0).getTime()
-    checkMode = 'force'
-    const sameDay = await manager.checkForUpdates({ manual: false })
-    expect(sameDay.phase).toBe('available')
-    expect(sameDay.forceUpdate).toBe(false)
-    expect(sameDay.versionsBehind).toBe(5)
-    expect(sameDay.pendingForceOnNextOpen).toBe(true)
+    signalUpdate = true
+    await manager.onHeartbeatAck({
+      serverTime: currentTime,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: release.version, forceUpdate: true, isGray: false },
+    }, sessionKey)
+    expect(manager.getState().phase).toBe('available')
+    expect(manager.getState().forceUpdate).toBe(false)
+    expect(manager.getState().pendingForceOnNextOpen).toBe(true)
     expect(downloadCalls).toBe(0)
 
-    // User defers the normal update card on Day 1.
+    await manager.acknowledgeForceUpdateWarning('0.1.0-rc.84')
     expect(manager.dismissUpdate(release.version).dismissedVersion).toBe(release.version)
 
-    // 3. Cross midnight to Day 2 (00:02 — only 6 minutes after 23:56, < 15m cooldown!).
-    // Wake immediately bypasses 15m cooldown, clears dismissedVersion, activates forceUpdate, and auto-downloads.
+    // 3. Cross midnight to Day 2 (00:02) while app stayed open -> next heartbeat crosses day, locks & downloads!
     currentTime = new Date(2026, 11, 18, 0, 2, 0).getTime()
-    manager.onWakeOrAccountVerified(`${endpoint}\0u1`)
+    await manager.onHeartbeatAck({
+      serverTime: currentTime,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: release.version, forceUpdate: true, isGray: false },
+    }, sessionKey)
     await vi.waitFor(() => expect(manager.getState().phase).toBe('ready'))
     expect(manager.getState().forceUpdate).toBe(true)
-    expect(manager.getState().versionsBehind).toBe(5)
     expect(manager.getState().pendingForceOnNextOpen).toBe(false)
     expect(manager.getState().dismissedVersion).toBeNull()
     expect(downloadCalls).toBe(1)
   })
 
-  it('never activates forceUpdate for gray releases even on cold startup', async () => {
+  it('never activates forceUpdate for gray releases and never deletes existing formal warning records', async () => {
     const dir = await makeTempDir()
+    const warningPath = join(dir, 'client-update-warning.json')
+    await writeFile(warningPath, JSON.stringify({ warnedCurrentVersion: '0.1.0-rc.84', warnedAt: 1766000000000, warnedDate: '2026-12-17' }))
     const payload = Buffer.from('gray-release-bytes')
     let downloadCalls = 0
     const endpoint = await startMockUpdateServer((req, res) => {
@@ -608,21 +793,27 @@ describe('ClientUpdateManager', () => {
       getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
       onUnauthorized: async () => {},
       clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
-      pendingDir: () => dir,
+      pendingDir: () => join(dir, 'pending-updates'),
+      warningStatePath: () => warningPath,
     })
     managers.push(manager)
 
-    const checked = await manager.checkForUpdates({ manual: false })
+    const checked = await manager.checkForUpdates({ manual: false, entryBoundary: true })
     expect(checked.phase).toBe('available')
     expect(checked.forceUpdate).toBe(false)
     expect(checked.pendingForceOnNextOpen).toBe(false)
     expect(checked.versionsBehind).toBe(6)
     expect(checked.release?.isGray).toBe(true)
     expect(downloadCalls).toBe(0)
+    // Formal warning record must remain untouched after gray check.
+    expect(JSON.parse(await readFile(warningPath, 'utf8')).warnedCurrentVersion).toBe('0.1.0-rc.84')
   })
 
-  it('keeps forceUpdate active on download failure with resumable retry, and jumps to ready when installer is cached', async () => {
+  it('skips download in 0s when warning-day downloaded installer is cached, supports Range resume on reopen, and degrades safely on corrupt warning files', async () => {
     const dir = await makeTempDir()
+    const pendingDir = join(dir, 'pending-updates')
+    const warningPath = join(dir, 'client-update-warning.json')
+    await writeFile(warningPath, '{corrupted-json')
     const payload = Buffer.alloc(48 * 1024, 0x33)
     const digest = sha256Hex(payload)
     const release = {
@@ -654,7 +845,6 @@ describe('ClientUpdateManager', () => {
           res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(payload.byteLength) })
           res.write(payload.subarray(0, 16 * 1024))
           await waitToDrop
-          // Abruptly sever connection mid-download after first chunk is written to `.part`.
           res.socket?.destroy()
           return
         }
@@ -673,44 +863,75 @@ describe('ClientUpdateManager', () => {
       res.end()
     })
 
-    const manager = new ClientUpdateManager({
+    const sessionKey = `${endpoint}\0u1`
+    // 1. Corrupt warning file is treated safely as unwarned (pendingForceOnNextOpen=true).
+    const firstManager = new ClientUpdateManager({
       getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
       onUnauthorized: async () => {},
       clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
-      pendingDir: () => dir,
+      pendingDir: () => pendingDir,
+      warningStatePath: () => warningPath,
       progressThrottleMs: 0,
     })
-    managers.push(manager)
-    const unsubDrop = manager.subscribe(state => {
+    managers.push(firstManager)
+    firstManager.syncSession(sessionKey)
+    await firstManager.onHeartbeatAck({
+      serverTime: 1,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: release.version, forceUpdate: true, isGray: false },
+    }, sessionKey)
+    expect(firstManager.getState().forceUpdate).toBe(false)
+    expect(firstManager.getState().pendingForceOnNextOpen).toBe(true)
+
+    // User acknowledges warning and starts download on Day 1, which drops mid-stream.
+    await firstManager.acknowledgeForceUpdateWarning('0.1.0-rc.84')
+    const unsubDrop = firstManager.subscribe(state => {
       if (state.phase === 'downloading' && state.downloadedBytes >= 16 * 1024) {
         dropConnection()
         unsubDrop()
       }
     })
+    await firstManager.startUpdateDownload()
+    await vi.waitFor(() => expect(firstManager.getState().phase).toBe('error'))
+    expect(firstManager.getState().downloadedBytes).toBe(16 * 1024)
 
-    // 1. Cold start auto-downloads, fails mid-stream, keeps forceUpdate: true and retained bytes.
-    await manager.checkForUpdates({ manual: false })
-    await vi.waitFor(() => expect(manager.getState().phase).toBe('error'))
-    expect(manager.getState().forceUpdate).toBe(true)
-    expect(manager.getState().versionsBehind).toBe(4)
-    expect(manager.getState().downloadedBytes).toBe(16 * 1024)
-
-    // 2. Retry resumes via Range 206 and reaches ready with forceUpdate: true.
-    await manager.startUpdateDownload()
-    await vi.waitFor(() => expect(manager.getState().phase).toBe('ready'))
-    expect(manager.getState().forceUpdate).toBe(true)
+    // 2. User reopens app -> hits entryBoundary + persisted warning -> auto-resumes via Range 206 and finishes!
+    const reopenResumeManager = new ClientUpdateManager({
+      getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
+      pendingDir: () => pendingDir,
+      warningStatePath: () => warningPath,
+      progressThrottleMs: 0,
+    })
+    managers.push(reopenResumeManager)
+    reopenResumeManager.syncSession(sessionKey)
+    await reopenResumeManager.onHeartbeatAck({
+      serverTime: 2,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: release.version, forceUpdate: true, isGray: false },
+    }, sessionKey)
+    await vi.waitFor(() => expect(reopenResumeManager.getState().phase).toBe('ready'))
+    expect(reopenResumeManager.getState().forceUpdate).toBe(true)
     expect(rangeHeaders).toEqual([undefined, `bytes=${String(16 * 1024)}-`])
 
-    // 3. New startup with verified installer already cached jumps straight to ready without downloading again.
+    // 3. Reopening again when installer is already verified jumps straight to ready with 0 downloads!
     const cachedDownloadsBefore = attempt
     const cachedManager = new ClientUpdateManager({
       getSession: async () => ({ endpoint, token: 'tok-1', userId: 'u1' }),
       onUnauthorized: async () => {},
       clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.84', platform: 'windows', arch: 'x64' },
-      pendingDir: () => dir,
+      pendingDir: () => pendingDir,
+      warningStatePath: () => warningPath,
     })
     managers.push(cachedManager)
-    const cachedReady = await cachedManager.checkForUpdates({ manual: false })
+    cachedManager.syncSession(sessionKey)
+    await cachedManager.onHeartbeatAck({
+      serverTime: 3,
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: true, version: release.version, forceUpdate: true, isGray: false },
+    }, sessionKey)
+    const cachedReady = cachedManager.getState()
     expect(cachedReady.phase).toBe('ready')
     expect(cachedReady.forceUpdate).toBe(true)
     expect(cachedReady.versionsBehind).toBe(4)
@@ -781,10 +1002,22 @@ describe('ClientUpdateManager', () => {
       isGray: false,
     }
     state.override = (req, res) => {
+      if (req.url === '/tpcoworkapi/client/heartbeat') {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({
+          code: 200,
+          data: {
+            serverTime: Date.now(),
+            nextIntervalSec: 60,
+            updateSignal: { hasUpdate: true, version: release.version, forceUpdate: true, isGray: false },
+          },
+        }))
+        return true
+      }
       if (req.url?.startsWith('/tpcoworkapi/client-releases/check')) {
         if (req.headers.authorization !== `Bearer ${secret}`) { res.statusCode = 401; res.end(); return true }
         res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ code: 200, data: { hasUpdate: true, forceUpdate: false, versionsBehind: 2, release } }))
+        res.end(JSON.stringify({ code: 200, data: { hasUpdate: true, forceUpdate: true, versionsBehind: 4, release } }))
         return true
       }
       if (req.url === `/tpcoworkapi/client-releases/${release.id}/download`) {
@@ -805,15 +1038,31 @@ describe('ClientUpdateManager', () => {
       }
     })()
 
+    // Heartbeat piggyback drives initial check into Rhythm A warning state (pendingForceOnNextOpen=true, forceUpdate=false).
+    await vi.waitFor(async () => {
+      const s = await service.updateState()
+      expect(s.phase).toBe('available')
+      expect(s.pendingForceOnNextOpen).toBe(true)
+    })
+
+    const acked = await ctx.typertGateway.invoke({
+      peer: ownerPeer(ctx),
+      namespace: 'toolboxTpcoworkHub',
+      method: 'acknowledgeForceUpdateWarning',
+      args: { request: {} },
+    }) as { forceWarningAcknowledged?: boolean }
+    expect(acked.forceWarningAcknowledged).toBe(true)
+
     const checked = await ctx.typertGateway.invoke({
       peer: ownerPeer(ctx),
       namespace: 'toolboxTpcoworkHub',
       method: 'checkForUpdates',
       args: { request: { manual: true } },
-    }) as { phase: string; forceUpdate: boolean; versionsBehind: number; release: { version: string } | null }
+    }) as { phase: string; forceUpdate: boolean; versionsBehind: number; pendingForceOnNextOpen?: boolean; release: { version: string } | null }
     expect(checked.phase).toBe('available')
     expect(checked.forceUpdate).toBe(false)
-    expect(checked.versionsBehind).toBe(2)
+    expect(checked.pendingForceOnNextOpen).toBe(true)
+    expect(checked.versionsBehind).toBe(4)
     expect(checked.release?.version).toBe('9.9.9')
 
     await ctx.typertGateway.invoke({

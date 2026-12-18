@@ -2026,6 +2026,10 @@ body[data-tpcowork-ui] .tpcowork-update-dot {
   background: var(--tpcowork-update-accent, #2563eb);
 }
 
+body[data-tpcowork-ui] .tpcowork-update-dot[data-phase='pending-force'] {
+  background: var(--tpcowork-update-pending-force, #d97706);
+}
+
 body[data-tpcowork-ui] .tpcowork-update-dot[data-phase='downloading'],
 body[data-tpcowork-ui] .tpcowork-update-dot[data-phase='verifying'] {
   background: var(--tpcowork-update-accent, #2563eb);
