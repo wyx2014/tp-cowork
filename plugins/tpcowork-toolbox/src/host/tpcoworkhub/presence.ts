@@ -16,6 +16,7 @@ export interface PresenceSession {
 export interface PresenceControllerOptions {
   sendHeartbeat(session: PresenceSession, signal: AbortSignal): Promise<unknown>
   sendOffline(session: PresenceSession, signal: AbortSignal): Promise<void>
+  onHeartbeatAck?: (result: unknown, session: PresenceSession) => void
   isAuthExpiredError?: (error: unknown) => boolean
   random?: () => number
   heartbeatTimeoutMs?: number
@@ -149,6 +150,14 @@ export class PresenceController {
         const nextInterval = parseHeartbeatIntervalSec(result)
         if (nextInterval !== undefined) this.intervalSec = nextInterval
         this.schedule(session, gen)
+        try {
+          const maybePromise = this.options.onHeartbeatAck?.(result, session) as unknown
+          if (maybePromise && typeof (maybePromise as PromiseLike<unknown>).then === 'function') {
+            Promise.resolve(maybePromise).catch(() => undefined)
+          }
+        } catch {
+          // Callback isolation: heartbeat ack handlers must never affect scheduling.
+        }
       } catch (error) {
         if (this.disposed || gen !== this.generation || controller.signal.aborted) return
         if (this.options.isAuthExpiredError?.(error)) {

@@ -52,6 +52,7 @@ export interface ClientUpdateState {
   forceUpdate: boolean
   versionsBehind: number
   pendingForceOnNextOpen?: boolean
+  forceWarningAcknowledged?: boolean
 }
 export interface PreparedClientUpdate {
   version: string
@@ -89,13 +90,15 @@ export interface TpcoworkHubApi {
   /** Read the current client update snapshot without triggering a network request. */
   updateState(): Promise<ClientUpdateState>
   /** Check SkillHub for a newer desktop release (`manual: true` surfaces up-to-date/error notices). */
-  checkForUpdates(request: { manual?: boolean; minIntervalMs?: number }, signal?: AbortSignal): Promise<ClientUpdateState>
+  checkForUpdates(request: { manual?: boolean }, signal?: AbortSignal): Promise<ClientUpdateState>
   /** Begin or resume downloading the available release in the background with Range + SHA-256 verification. */
   startUpdateDownload(): Promise<ClientUpdateState>
   /** Abort an active download, optionally removing the `.part` file. */
   cancelUpdateDownload(request: { discard?: boolean }): Promise<ClientUpdateState>
   /** Defer update prompts for `version` during the current session. */
   dismissUpdate(request: { version: string }): Promise<ClientUpdateState>
+  /** Record that the user has visibly seen the upcoming-auto-update warning card. */
+  acknowledgeForceUpdateWarning(request?: { currentVersion?: string }): Promise<ClientUpdateState>
   /** Owner-only metadata lookup consumed by the native main-process updater bridge before installation. */
   preparedUpdate(request: { version: string }): Promise<PreparedClientUpdate>
 }

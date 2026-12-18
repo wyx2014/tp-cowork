@@ -30,8 +30,8 @@ import { resolveBrowserAuthTarget } from './hub-environment.ts'
 import { buildClientHeaders, buildHeartbeatPayload, buildOfflinePayload, deviceIdFilePath, loadOrCreateDeviceId, normalizeArch, normalizePlatform, resolveAppVersion, type ClientMetadata } from './client-metadata.ts'
 import { HEARTBEAT_PATH, HEARTBEAT_TIMEOUT_MS, OFFLINE_PATH, OFFLINE_TIMEOUT_MS, PresenceController } from './presence.ts'
 import { decode, detail, fileContentSchema, loginResultSchema, page, parseHandoffExchangeResponse, remoteCount, websiteUserSchema } from './protocol.ts'
-import { browserSessionSchema, cancelUpdateDownloadSchema, checkForUpdatesSchema, detailSchema, dismissUpdateSchema, feedbackIssueAttachments, feedbackIssuePage, feedbackIssueQuery, feedbackReceiptSchema, feedbackSchema, handoffCodeSchema, hostContribution, hubInstallSchema, listSchema, loginChannelSchema, loginSchema, modelKeyRevealSchema, preparedUpdateRequestSchema, publishResultSchema, publishSchema, userSchema } from './remote.ts'
-import { PENDING_UPDATES_DIRNAME } from './update-paths.ts'
+import { acknowledgeForceUpdateWarningSchema, browserSessionSchema, cancelUpdateDownloadSchema, checkForUpdatesSchema, detailSchema, dismissUpdateSchema, feedbackIssueAttachments, feedbackIssuePage, feedbackIssueQuery, feedbackReceiptSchema, feedbackSchema, handoffCodeSchema, hostContribution, hubInstallSchema, listSchema, loginChannelSchema, loginSchema, modelKeyRevealSchema, preparedUpdateRequestSchema, publishResultSchema, publishSchema, userSchema } from './remote.ts'
+import { CLIENT_UPDATE_WARNING_FILENAME, PENDING_UPDATES_DIRNAME } from './update-paths.ts'
 import { ClientUpdateManager } from './updater.ts'
 import { uploadFiles } from './upload.ts'
 import { apiBase, HUB_API, RelayAuthError, RelayForwardError, startRelay } from './relay.ts'
@@ -326,6 +326,9 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         )
       },
       isAuthExpiredError: error => error instanceof TpcoworkHubError && error.code === 'tpcoworkhub/session-expired',
+      onHeartbeatAck: (result, activeSession) => {
+        void this.updater.onHeartbeatAck(result, `${activeSession.endpoint}\0${activeSession.userId ?? ''}`).catch(() => undefined)
+      },
       log: (level, message) => {
         if (level === 'warn') ctx.logger.warn(message)
         else ctx.logger.debug(message)
@@ -350,6 +353,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       onUnauthorized: (token, endpoint) => this.expire(token, endpoint),
       clientMetadata: this.clientMetadata,
       pendingDir: () => join(this.resolveDshHome(), PENDING_UPDATES_DIRNAME),
+      warningStatePath: () => join(this.resolveDshHome(), CLIENT_UPDATE_WARNING_FILENAME),
       log: (level, event, msg, data, error) => {
         emitDiagnosticLog(this.ctx, {
           level,
@@ -1345,7 +1349,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       const configured = matched && !!record.token && !expired
       this.lastLoggedIn = configured
       if (configured && record) {
-        this.updater.onWakeOrAccountVerified(`${record.endpoint}\0${record.user?.id ?? ''}`)
+        this.updater.syncSession(`${record.endpoint}\0${record.user?.id ?? ''}`)
       } else {
         this.updater.syncSession(undefined)
       }
@@ -1882,12 +1886,12 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         this.updater.syncSession(undefined)
         return
       }
+      this.updater.syncSession(`${record.endpoint}\0${record.user?.id ?? ''}`)
       this.presence.sync({
         endpoint: record.endpoint,
         token: record.token,
         ...(record.user?.id !== undefined ? { userId: record.user.id } : {}),
       })
-      this.updater.syncSession(`${record.endpoint}\0${record.user?.id ?? ''}`)
     } catch {
       // Presence sync must never interrupt Hub startup or authentication flows.
     }
@@ -1960,6 +1964,12 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   async dismissUpdate(request: Parameters<TpcoworkHubApi['dismissUpdate']>[0]): ReturnType<TpcoworkHubApi['dismissUpdate']> {
     const input = parse(dismissUpdateSchema, request)
     return this.updater.dismissUpdate(input.version)
+  }
+  async acknowledgeForceUpdateWarning(
+    request: Parameters<TpcoworkHubApi['acknowledgeForceUpdateWarning']>[0] = {},
+  ): ReturnType<TpcoworkHubApi['acknowledgeForceUpdateWarning']> {
+    const input = parse(acknowledgeForceUpdateWarningSchema, request ?? {})
+    return this.updater.acknowledgeForceUpdateWarning(input.currentVersion)
   }
   async preparedUpdate(request: Parameters<TpcoworkHubApi['preparedUpdate']>[0]): ReturnType<TpcoworkHubApi['preparedUpdate']> {
     if (this.ctx.invocation && this.ctx.invocation.peer.principal.kind !== 'owner') {

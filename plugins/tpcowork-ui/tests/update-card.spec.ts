@@ -88,6 +88,7 @@ function createFixture(options: {
     forceUpdate: false,
     versionsBehind: 0,
     pendingForceOnNextOpen: false,
+    forceWarningAcknowledged: false,
     ...(options.initialState ?? {}),
   }
 
@@ -117,6 +118,10 @@ function createFixture(options: {
     }),
     dismissUpdate: vi.fn(async ({ version }: { version: string }) => {
       hostState = { ...hostState, dismissedVersion: version }
+      return { ok: true, value: { ...hostState } }
+    }),
+    acknowledgeForceUpdateWarning: vi.fn(async () => {
+      hostState = { ...hostState, forceWarningAcknowledged: true }
       return { ok: true, value: { ...hostState } }
     }),
     watchUpdateState: vi.fn((signal: AbortSignal) => {
@@ -654,29 +659,122 @@ it('defers engaging force-update lock modal while an AI conversation task is run
   await waitFor(() => expect(fixture.installUpdate).toHaveBeenCalledExactlyOnceWith('0.1.0-rc.85'))
 })
 
-it('bypasses 15m focus cooldown when window wakes on a new local calendar day', async () => {
-  let currentTime = new Date(2026, 11, 17, 23, 55, 0).getTime()
+it('does not trigger checkForUpdates on focus, online, or visibilitychange events', async () => {
   const fixture = createFixture({
-    now: () => currentTime,
     initialState: {
       phase: 'idle',
-      checkedAt: new Date(2026, 11, 17, 23, 55, 0).getTime(),
       release: null,
     },
   })
   await act(async () => { await Promise.resolve() })
   fixture.rpc.checkForUpdates.mockClear()
 
-  // 3 minutes later on the SAME day -> blocked by 15m cooldown.
-  currentTime = new Date(2026, 11, 17, 23, 58, 0).getTime()
   window.dispatchEvent(new Event('focus'))
+  window.dispatchEvent(new Event('online'))
+  document.dispatchEvent(new Event('visibilitychange'))
   await act(async () => { await Promise.resolve() })
   expect(fixture.rpc.checkForUpdates).not.toHaveBeenCalled()
+})
 
-  // 4 minutes later across midnight (Day 2, 00:02 — only 7m since checkedAt) -> bypasses cooldown immediately.
-  currentTime = new Date(2026, 11, 18, 0, 2, 0).getTime()
-  window.dispatchEvent(new Event('focus'))
-  await waitFor(() => expect(fixture.rpc.checkForUpdates).toHaveBeenCalledWith({ manual: false }))
+it('renders gentle pending-force warning card, force-expands dismissed updates, gates acknowledge on visible window, and deduplicates per currentVersion', async () => {
+  const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+  let visState: DocumentVisibilityState = 'hidden'
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => visState,
+  })
+  try {
+    const formalRelease = { ...sampleRelease, isGray: false }
+    const fixture = createFixture({
+      initialState: {
+        phase: 'available',
+        currentVersion: '0.1.0-rc.80',
+        release: formalRelease,
+        totalBytes: formalRelease.fileSize,
+        forceUpdate: false,
+        pendingForceOnNextOpen: false,
+      },
+    })
+
+    const initialCard = await screen.findByTestId('update-card')
+    expect(initialCard.getAttribute('data-phase')).toBe('available')
+
+    // User clicks "稍后再说" on normal update -> minimized to pill.
+    await act(async () => { fireEvent.click(within(initialCard).getByTestId('update-later')) })
+    expect(screen.getByTestId('update-pill')).toBeTruthy()
+    expect(fixture.rpc.acknowledgeForceUpdateWarning).not.toHaveBeenCalled()
+
+    // Host flips pendingForceOnNextOpen false -> true while window is hidden:
+    // card MUST force-expand immediately, yet MUST NOT acknowledge until window is visible.
+    fixture.pushHostState({ pendingForceOnNextOpen: true, dismissedVersion: null })
+    const warningCard = await screen.findByTestId('update-card')
+    expect(warningCard.getAttribute('data-phase')).toBe('pending-force')
+    expect(warningCard.querySelector('.tpcowork-update-dot')?.getAttribute('data-phase')).toBe('pending-force')
+    expect(within(warningCard).getByText('即将自动更新')).toBeTruthy()
+    expect(within(warningCard).getByText(/TP Cowork 有重要更新，为保证正常使用，下次打开时将自动为您更新。/)).toBeTruthy()
+    expect(within(warningCard).getByTestId('update-release-notes')).toBeTruthy()
+    expect(within(warningCard).getByTestId('update-now').textContent).toBe('立即更新')
+    expect(within(warningCard).getByTestId('update-later').textContent).toBe('知道了')
+    expect(warningCard.textContent).not.toMatch(/强制|版本过旧|落后 \d+ 个版本|需更新后继续使用|\.exe|\.deb/)
+    expect(fixture.rpc.acknowledgeForceUpdateWarning).not.toHaveBeenCalled()
+
+    // Window becomes visible -> visibilitychange fires -> acknowledges immediately and only once.
+    act(() => {
+      visState = 'visible'
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => expect(fixture.rpc.acknowledgeForceUpdateWarning).toHaveBeenCalledTimes(1))
+    expect(fixture.rpc.acknowledgeForceUpdateWarning).toHaveBeenCalledWith({ currentVersion: '0.1.0-rc.80' })
+
+    // Repeated visibility flips and target version bumps keep currentVersion deduplicated.
+    act(() => {
+      visState = 'hidden'
+      document.dispatchEvent(new Event('visibilitychange'))
+      visState = 'visible'
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    fixture.pushHostState({ release: { ...formalRelease, version: '0.1.0-rc.86' } })
+    await act(async () => { await Promise.resolve() })
+    expect(fixture.rpc.acknowledgeForceUpdateWarning).toHaveBeenCalledTimes(1)
+
+    // Clicking "知道了" minimizes into "即将自动更新" pill with data-phase="pending-force".
+    await act(async () => { fireEvent.click(within(screen.getByTestId('update-card')).getByTestId('update-later')) })
+    const pill = screen.getByTestId('update-pill')
+    expect(pill.getAttribute('data-phase')).toBe('pending-force')
+    expect(pill.textContent).toBe('即将自动更新')
+
+    // Re-expand and click "立即更新" -> transitions to downloading.
+    fireEvent.click(pill)
+    await act(async () => { fireEvent.click(within(screen.getByTestId('update-card')).getByTestId('update-now')) })
+    expect(fixture.rpc.startUpdateDownload).toHaveBeenCalledOnce()
+    expect(screen.getByTestId('update-card').getAttribute('data-phase')).toBe('downloading')
+  } finally {
+    if (originalVisibility) Object.defineProperty(document, 'visibilityState', originalVisibility)
+    else Reflect.deleteProperty(document, 'visibilityState')
+  }
+})
+
+it('renders gentle English copy for pending-force warning card and pill', async () => {
+  const formalRelease = { ...sampleRelease, isGray: false }
+  createFixture({
+    locale: en,
+    initialState: {
+      phase: 'available',
+      currentVersion: '0.1.0-rc.80',
+      release: formalRelease,
+      totalBytes: formalRelease.fileSize,
+      forceUpdate: false,
+      pendingForceOnNextOpen: true,
+    },
+  })
+  const card = await screen.findByTestId('update-card')
+  expect(card.getAttribute('data-phase')).toBe('pending-force')
+  expect(within(card).getByText('Automatic update upcoming')).toBeTruthy()
+  expect(within(card).getByText(/An important TP Cowork update is ready/)).toBeTruthy()
+  expect(within(card).getByTestId('update-now').textContent).toBe('Update now')
+  expect(within(card).getByTestId('update-later').textContent).toBe('Got it')
+  await act(async () => { fireEvent.click(within(card).getByTestId('update-later')) })
+  expect(screen.getByTestId('update-pill').textContent).toBe('Update upcoming')
 })
 
 it('renders natural English copy across update modal states', async () => {

@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import { basename, extname, isAbsolute, join, relative, sep } from 'node:path'
 
 export const PENDING_UPDATES_DIRNAME = 'pending-updates'
+export const CLIENT_UPDATE_WARNING_FILENAME = 'client-update-warning.json'
 export const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u
 
 /** Resolve the controlled pending-updates directory shared between Host and desktop main process. */
