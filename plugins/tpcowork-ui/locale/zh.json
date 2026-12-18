@@ -372,6 +372,7 @@
     "forceUpdateRetry": "重试",
     "forceUpdateSavedProgress": "已下载 {percent}%",
     "forceUpdateViewNotes": "查看本次更新内容",
-    "forceUpdateHideNotes": "收起更新内容"
+    "forceUpdateHideNotes": "收起更新内容",
+    "runningStatusAriaLabel": "TP Cowork 正在处理中"
   }
 }
