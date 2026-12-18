@@ -1,6 +1,12 @@
-/** Witty running-status phrase rotation and elapsed timer for conversation.chat.running-status. */
-export const RUNNING_PHRASE_INTERVAL_MS = 7000;
+/** Witty running-status phrase rotation, bot icon, and elapsed timer for conversation.chat.running-status. */
+export const RUNNING_INITIAL_HOLD_MS = 12000;
+export const RUNNING_PHRASE_INTERVAL_MS = 15000;
 export const RUNNING_CLOCK_INTERVAL_MS = 1000;
+
+export const RUNNING_INITIAL_COPY = Object.freeze({
+  zh: '深度求索中',
+  en: 'Deep diving',
+});
 
 export const RUNNING_PHRASES = Object.freeze({
   zh: Object.freeze({
@@ -139,12 +145,13 @@ export function formatRunningElapsed(ms, localeId) {
   return `${seconds}s`;
 }
 
-/** Format the duration suffix appended after the running phrase, or null before startTime arrives. */
-export function formatRunningDurationSuffix(startTime, now, localeId) {
+/** Format the duration suffix appended after the running copy, or null before startTime arrives. */
+export function formatRunningDurationSuffix(startTime, now, localeId, phase = 'phrase') {
   if (startTime === undefined) return null;
   const lang = resolveRunningStatusLocale(localeId);
   const duration = formatRunningElapsed(now - startTime, lang);
-  return lang === 'zh' ? ` · 用时 ${duration}` : ` · ${duration}`;
+  if (lang === 'zh') return `，用时 ${duration} \u00b7\u00b7\u00b7`;
+  return phase === 'initial' ? ` for ${duration} \u00b7\u00b7\u00b7` : `, ${duration} \u00b7\u00b7\u00b7`;
 }
 
 /**
@@ -244,13 +251,37 @@ export function createRunningStatusRotator(options = {}) {
   };
 }
 
+/** Render the decorative 18px TP Cowork bot icon with head-tilt, antenna-bounce, and blink animations. */
+function renderRunningBotIcon(h) {
+  return h('span', { className: 'tpcowork-running-icon', 'aria-hidden': 'true' },
+    h('svg', {
+      width: '100%',
+      height: '100%',
+      viewBox: '0 0 18 18',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.35,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+    },
+    h('g', { className: 'tpcowork-running-bot-head' },
+      h('g', { className: 'tpcowork-running-bot-antenna' },
+        h('line', { x1: 9, y1: 4.8, x2: 9, y2: 2.4 }),
+        h('circle', { cx: 9, cy: 1.9, r: 0.8, fill: 'currentColor', stroke: 'none' })),
+      h('path', { d: 'M2.2 8.2v2.8M15.8 8.2v2.8' }),
+      h('rect', { x: 3.8, y: 4.9, width: 10.4, height: 9.2, rx: 3.9 }),
+      h('circle', { className: 'tpcowork-running-bot-eye', cx: 7.1, cy: 9.5, r: 1.05, fill: 'currentColor', stroke: 'none' }),
+      h('circle', { className: 'tpcowork-running-bot-eye', cx: 10.9, cy: 9.5, r: 1.05, fill: 'currentColor', stroke: 'none' }))));
+}
+
 /**
  * Create the React component registered into `conversation.chat.running-status`.
- * Expects DSH's outer `.running`, `.runningDivider`, and `<RunningWhaleTail />` wrapper.
+ * Renders the animated TP Cowork bot icon alongside the opening copy, rotating phrases, and elapsed clock.
  */
 export function createRunningStatus(React, primitives, localeSource, options = {}) {
   const h = React.createElement;
   const rotator = options.rotator ?? createRunningStatusRotator(options);
+  const initialHoldMs = options.initialHoldMs ?? RUNNING_INITIAL_HOLD_MS;
   const rotateIntervalMs = options.rotateIntervalMs ?? RUNNING_PHRASE_INTERVAL_MS;
   const clockIntervalMs = options.clockIntervalMs ?? RUNNING_CLOCK_INTERVAL_MS;
   const readActiveLocale = () => {
@@ -264,30 +295,64 @@ export function createRunningStatus(React, primitives, localeSource, options = {
   return React.memo(function TPCoworkRunningStatus({ startTime, locale: localeProp, t }) {
     const subscribedLocale = React.useSyncExternalStore(subscribeLocale, readActiveLocale, readActiveLocale);
     const lang = resolveRunningStatusLocale(localeProp ?? subscribedLocale);
+    const mountTimeRef = React.useRef(Date.now());
     const lastDefinedStartTimeRef = React.useRef(startTime);
-    const [round, setRound] = React.useState(() => rotator.startTurn());
     const [turnEpoch, setTurnEpoch] = React.useState(0);
     const [now, setNow] = React.useState(Date.now);
+    const [display, setDisplay] = React.useState(() => {
+      if (startTime !== undefined && Date.now() - startTime >= initialHoldMs) {
+        return { phase: 'phrase', round: rotator.startTurn(), entering: false };
+      }
+      return { phase: 'initial', round: null, entering: false };
+    });
 
     React.useEffect(() => {
       if (startTime === undefined) return;
-      if (lastDefinedStartTimeRef.current === undefined) {
+      const nowMs = Date.now();
+      const prevStart = lastDefinedStartTimeRef.current;
+      if (prevStart === undefined) {
         lastDefinedStartTimeRef.current = startTime;
+        if (nowMs - startTime >= initialHoldMs) {
+          setNow(nowMs);
+          setDisplay(prev => (prev.phase === 'phrase'
+            ? prev
+            : { phase: 'phrase', round: rotator.startTurn(), entering: true }));
+        }
         return;
       }
-      if (lastDefinedStartTimeRef.current !== startTime) {
+      if (prevStart !== startTime) {
         lastDefinedStartTimeRef.current = startTime;
-        setRound(rotator.startTurn());
+        setNow(nowMs);
         setTurnEpoch(epoch => epoch + 1);
+        if (nowMs - startTime >= initialHoldMs) {
+          setDisplay({ phase: 'phrase', round: rotator.startTurn(), entering: false });
+        } else {
+          setDisplay({ phase: 'initial', round: null, entering: false });
+        }
       }
     }, [startTime]);
 
     React.useEffect(() => {
+      if (display.phase !== 'initial') return undefined;
+      const anchor = startTime ?? mountTimeRef.current;
+      const elapsed = Math.max(0, Date.now() - anchor);
+      const remaining = Math.max(0, initialHoldMs - elapsed);
+      const timer = setTimeout(() => {
+        setNow(Date.now());
+        setDisplay({ phase: 'phrase', round: rotator.startTurn(), entering: true });
+      }, remaining);
+      return () => { clearTimeout(timer); };
+    }, [display.phase, startTime, turnEpoch]);
+
+    React.useEffect(() => {
+      if (display.phase !== 'phrase') return undefined;
       const timer = setInterval(() => {
-        setRound(prev => rotator.advanceTurn(prev));
+        setDisplay(prev => (prev.phase === 'phrase' && prev.round
+          ? { phase: 'phrase', round: rotator.advanceTurn(prev.round), entering: true }
+          : prev));
       }, rotateIntervalMs);
       return () => { clearInterval(timer); };
-    }, [turnEpoch]);
+    }, [display.phase, turnEpoch]);
 
     React.useEffect(() => {
       if (startTime === undefined) return undefined;
@@ -296,11 +361,22 @@ export function createRunningStatus(React, primitives, localeSource, options = {
       return () => { clearInterval(timer); };
     }, [startTime]);
 
-    const phrase = round.phrases[lang];
-    const phraseClassName = round.step > 0 || turnEpoch > 0
+    const isInitial = display.phase === 'initial' || display.round === null;
+    const translatedInitial = typeof t === 'function' ? t('runningStatusInitial') : '';
+    const initialText = translatedInitial && translatedInitial !== 'runningStatusInitial'
+      ? translatedInitial
+      : RUNNING_INITIAL_COPY[lang];
+    const phrase = isInitial ? initialText : display.round.phrases[lang];
+    const phraseKey = isInitial ? 'initial' : display.round.phraseSeq;
+    const phraseClassName = !isInitial && display.entering
       ? 'tpcowork-running-phrase tpcowork-running-phrase--entering'
       : 'tpcowork-running-phrase';
-    const durationSuffix = formatRunningDurationSuffix(startTime, now, lang);
+    const durationSuffix = formatRunningDurationSuffix(
+      startTime,
+      now,
+      lang,
+      isInitial ? 'initial' : 'phrase',
+    );
     const translatedStatus = typeof t === 'function' ? t('runningStatusAriaLabel') : '';
     const fallbackStatus = lang === 'zh' ? 'TP Cowork 正在处理中' : 'TP Cowork is working';
     const ariaStatus = translatedStatus && translatedStatus !== 'runningStatusAriaLabel'
@@ -308,19 +384,14 @@ export function createRunningStatus(React, primitives, localeSource, options = {
       : fallbackStatus;
 
     return h(React.Fragment, null,
-      h('span', {
-        className: 'tpcowork-running-sr-only',
-        role: 'status',
-        'aria-live': 'polite',
-        'aria-atomic': 'true',
-      }, ariaStatus),
+      renderRunningBotIcon(h),
       h(primitives.TextShimmer, {
         active: true,
         className: 'tpcowork-running-status',
         contentClassName: 'tpcowork-running-content',
       },
       h(primitives.TextShimmer, {
-        key: round.phraseSeq,
+        key: phraseKey,
         className: phraseClassName,
       }, phrase),
       durationSuffix !== null
@@ -328,6 +399,12 @@ export function createRunningStatus(React, primitives, localeSource, options = {
             key: 'duration',
             className: 'tpcowork-running-duration',
           }, durationSuffix)
-        : null));
+        : null),
+      h('span', {
+        className: 'tpcowork-running-sr-only',
+        role: 'status',
+        'aria-live': 'polite',
+        'aria-atomic': 'true',
+      }, ariaStatus));
   });
 }
