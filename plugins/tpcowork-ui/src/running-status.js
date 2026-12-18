@@ -254,7 +254,7 @@ export function createRunningStatus(React, primitives, localeSource, options = {
   const rotateIntervalMs = options.rotateIntervalMs ?? RUNNING_PHRASE_INTERVAL_MS;
   const clockIntervalMs = options.clockIntervalMs ?? RUNNING_CLOCK_INTERVAL_MS;
   const readActiveLocale = () => {
-    const active = localeSource?.getSnapshot?.()?.active;
+    const active = localeSource?.getSnapshot?.()?.active ?? localeSource?.getLocale?.()?.active;
     if (typeof active === 'string' && active) return active;
     if (typeof document !== 'undefined' && document.documentElement?.lang) return document.documentElement.lang;
     return 'zh';
@@ -297,6 +297,9 @@ export function createRunningStatus(React, primitives, localeSource, options = {
     }, [startTime]);
 
     const phrase = round.phrases[lang];
+    const phraseClassName = round.step > 0 || turnEpoch > 0
+      ? 'tpcowork-running-phrase tpcowork-running-phrase--entering'
+      : 'tpcowork-running-phrase';
     const durationSuffix = formatRunningDurationSuffix(startTime, now, lang);
     const translatedStatus = typeof t === 'function' ? t('runningStatusAriaLabel') : '';
     const fallbackStatus = lang === 'zh' ? 'TP Cowork 正在处理中' : 'TP Cowork is working';
@@ -318,7 +321,7 @@ export function createRunningStatus(React, primitives, localeSource, options = {
       },
       h(primitives.TextShimmer, {
         key: round.phraseSeq,
-        className: 'tpcowork-running-phrase',
+        className: phraseClassName,
       }, phrase),
       durationSuffix !== null
         ? h(primitives.TextShimmer, {

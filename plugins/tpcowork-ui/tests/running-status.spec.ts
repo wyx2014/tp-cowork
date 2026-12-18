@@ -234,6 +234,7 @@ it('avoids opener flicker on undefined -> startTime, rotates only the phrase eve
   const phraseAfterStart = view.container.querySelector('.tpcowork-running-phrase')!
   const durationEl = view.container.querySelector('.tpcowork-running-duration')!
   expect(phraseAfterStart).toBe(initialPhraseEl)
+  expect(phraseAfterStart.classList.contains('tpcowork-running-phrase--entering')).toBe(false)
   expect(phraseAfterStart.textContent).toBe(initialPhrase)
   expect(durationEl.textContent).toBe(' · 用时 1秒')
   expect(view.container.querySelector('[data-shimmer="true"]')?.textContent).toBe(`${initialPhrase} · 用时 1秒`)
@@ -250,6 +251,7 @@ it('avoids opener flicker on undefined -> startTime, rotates only the phrase eve
   const secondPhraseEl = view.container.querySelector('.tpcowork-running-phrase')!
   const secondPhrase = secondPhraseEl.textContent
   expect(secondPhraseEl).not.toBe(initialPhraseEl)
+  expect(secondPhraseEl.classList.contains('tpcowork-running-phrase--entering')).toBe(true)
   expect(secondPhrase).not.toBe(initialPhrase)
   expect(RUNNING_PHRASES.zh.playful).toContain(secondPhrase)
   expect(view.container.querySelector('.tpcowork-running-duration')).toBe(durationEl)
@@ -359,7 +361,8 @@ it('registers into conversation.chat.running-status at priority 50 via client.js
   expect(entries[1].component).toBe(DshDefaultRunningStatus)
 
   const styleText = document.head.querySelector('[data-plugin="@tpcowork/dsh-ui"]')?.textContent ?? ''
-  expect(styleText).toContain('body[data-tpcowork-ui] .tpcowork-running-phrase')
+  expect(styleText).toContain('body[data-tpcowork-ui] .tpcowork-running-phrase--entering')
+  expect(styleText).toContain('body[data-tpcowork-ui] [data-chat-running] > span:has(.tpcowork-running-status)')
   expect(styleText).toContain('tpcowork-running-phrase-enter')
 
   const rendered = render(React.createElement(entries[0].component, { startTime: Date.now() - 1500 }))
