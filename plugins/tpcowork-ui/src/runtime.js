@@ -239,7 +239,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
           if (disposedSub || typeof uiSession?.sessionStatus?.subscribe !== 'function') return;
           activeOff = uiSession.sessionStatus.subscribe(() => { listener(); });
         };
-        const existing = ctx.get('uiSession');
+        const existing = typeof ctx.get === 'function' ? ctx.get('uiSession') : null;
         if (existing) attach(existing);
         const fork = typeof ctx.inject === 'function'
           ? ctx.inject(['uiSession'], scope => {
