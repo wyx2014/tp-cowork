@@ -534,6 +534,10 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
           document.body.removeAttribute('data-tpcowork-ui');
         };
       }, 'tpcowork: presentation styles');
+      const RunningStatus = createRunningStatus(React, primitives, ctx.locale);
+      ctx.slots.inject('conversation.chat.running-status', () => ctx.slots.register({
+        name: 'conversation.chat.running-status', priority: 50, locale: 'tpcowork',
+      }, RunningStatus));
       for (const [name, Component] of [
         ['sidebar.brand.name', Brand],
         ['sidebar.brand.mark', Mark],

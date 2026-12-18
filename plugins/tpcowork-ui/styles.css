@@ -2668,8 +2668,48 @@ body[data-tpcowork-ui] .tpcowork-force-update-notes-body {
   body[data-tpcowork-ui] .tpcowork-update-spinner,
   body[data-tpcowork-ui] .tpcowork-force-update-card,
   body[data-tpcowork-ui] .tpcowork-force-update-progress-fill,
-  body[data-tpcowork-ui] .tpcowork-force-update-chevron {
+  body[data-tpcowork-ui] .tpcowork-force-update-chevron,
+  body[data-tpcowork-ui] .tpcowork-running-phrase {
     animation: none;
     transition: none;
+  }
+}
+
+body[data-tpcowork-ui] .tpcowork-running-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+body[data-tpcowork-ui] .tpcowork-running-status {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+body[data-tpcowork-ui] .tpcowork-running-content {
+  flex-wrap: wrap;
+}
+
+body[data-tpcowork-ui] .tpcowork-running-phrase {
+  min-width: 0;
+  animation: tpcowork-running-phrase-enter 280ms ease both;
+}
+
+body[data-tpcowork-ui] .tpcowork-running-duration {
+  white-space: pre;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes tpcowork-running-phrase-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
