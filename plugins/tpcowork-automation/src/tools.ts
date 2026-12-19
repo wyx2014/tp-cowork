@@ -77,7 +77,8 @@ export function registerAutomationTools(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: 'cron',
     description: 'Schedule reminders and independent agent tasks. Actions: add, list, remove. '
-      + 'Use reminder only to repeat text without reasoning/tools/research; use task for work needing a result conversation. '
+      + 'Use reminder ONLY for plain text alerts without reasoning/tools/lookup. '
+      + 'If the user asks to check/search/summarize/do something at a future time (even if they say "提醒"), ALWAYS use mode=task with the full action in message instead of executing it immediately. '
       + 'A specific or relative date without recurrence wording is a one-time at job. '
       + 'Use cron_expr/every_seconds and repeat=true only when the user explicitly requests recurrence. '
       + 'Naive ISO dates and omitted cron timezones use the Host local timezone. Never invent a daily recurrence.',
