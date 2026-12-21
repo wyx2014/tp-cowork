@@ -855,19 +855,36 @@ html body[data-tpcowork-ui] .tpcowork-provider-model-actions .tpcowork-provider-
 
 @media(prefers-reduced-motion:reduce) { .tpcowork-profile-avatar[data-loading=true] > svg { animation:none; } }
 
-/* First-run guide: calm centered single-column wizard modeled on ZCode's OccupationOnboarding & OnboardingHeader
-   over Zai Light / Zai Dark neutral tokens — matching Settings, About, and Login without decorative gradients. */
+/* First-run guide: interactive 3D lanyard Partner Pass with live back-face preferences. */
 body[data-tpcowork-ui] .tpcowork-guide {
+  --tpcowork-pass-fz: var(--dsh-content-font-size, 14px);
+  --tpcowork-pass-card-fz: clamp(12px, var(--dsh-content-font-size, 14px), 16px);
+  --tpcowork-pass-mono: "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
   position: fixed;
   inset: 0;
   z-index: 999;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
-  padding-top: 12px;
-  background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-label-primary);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0 0 24px;
+  background: var(--tpcowork-pass-bg, #f8f9fb);
+  color: var(--tpcowork-pass-ink, #1c2028);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: var(--tpcowork-pass-fz);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
   user-select: none;
   box-sizing: border-box;
+}
+/* Fallback dark tokens for standalone renders without ThemeRuntime inline variables. */
+body[data-tpcowork-ui] .tpcowork-guide[data-theme-resolved="dark"] {
+  color-scheme: dark;
+}
+body[data-tpcowork-ui] .tpcowork-guide[data-theme-resolved="light"] {
+  color-scheme: light;
 }
 body[data-tpcowork-ui] .tpcowork-guide *,
 body[data-tpcowork-ui] .tpcowork-guide *::before,
@@ -876,606 +893,640 @@ body[data-tpcowork-ui] .tpcowork-guide *::after {
 }
 /* The Windows caption row stays the app's own strip: its menus and window buttons remain outside the guide. */
 html[data-windows-titlebar] .tpcowork-guide { top:var(--dsh-frame-chrome-top, 0px); }
-html[data-platform="darwin"]:not([data-fullscreen]) body[data-tpcowork-ui] .tpcowork-guide { padding-top: 38px; }
 body[data-tpcowork-ui] .tpcowork-guide-drag {
-  position: absolute;
+  position: fixed;
   inset: 0 0 auto;
   height: 44px;
   pointer-events: none;
   -webkit-app-region: drag;
-}
-body[data-tpcowork-ui] .tpcowork-guide-progress {
-  position: relative;
   z-index: 1;
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-  gap: 16px;
-  flex-shrink: 0;
-  height: 56px;
-  padding: 0 clamp(24px, 4vw, 40px);
-  -webkit-app-region: drag;
 }
-body[data-tpcowork-ui] .tpcowork-guide-nav-slot {
-  grid-column: 1;
-}
-body[data-tpcowork-ui] .tpcowork-guide-nav-back {
-  grid-column: 1;
-  justify-self: start;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 20px;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
-  -webkit-app-region: no-drag;
-}
-body[data-tpcowork-ui] .tpcowork-guide-nav-back:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-body[data-tpcowork-ui] .tpcowork-guide-nav-back:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-body[data-tpcowork-ui] .tpcowork-guide-nav-back:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 2px;
-}
-body[data-tpcowork-ui] .tpcowork-guide-nav-back svg {
-  flex: none;
-}
-body[data-tpcowork-ui] .tpcowork-guide-progress ol {
-  grid-column: 2;
-  justify-self: center;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: min(216px, 46vw);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-body[data-tpcowork-ui] .tpcowork-guide-progress li {
-  flex: 1;
-  min-width: 0;
-  height: 4px;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--dsw-alias-border-l3);
-  transition: background-color 180ms ease;
-}
-body[data-tpcowork-ui] .tpcowork-guide-progress li[data-state="done"],
-body[data-tpcowork-ui] .tpcowork-guide-progress li[aria-current="step"] {
-  background: var(--dsw-alias-brand-primary);
-}
-body[data-tpcowork-ui] .tpcowork-guide-step-counter {
-  grid-column: 3;
-  justify-self: end;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 18px;
-  font-variant-numeric: tabular-nums;
+html[data-windows-titlebar] body[data-tpcowork-ui] .tpcowork-guide-drag {
+  top: var(--dsh-frame-chrome-top, 0px);
 }
 body[data-tpcowork-ui] .tpcowork-guide-sr {
   position: absolute;
+  inset: 0 auto auto 0;
   width: 1px;
   height: 1px;
   overflow: hidden;
-  clip: rect(0 0 0 0);
+  clip-path: inset(100%);
   white-space: nowrap;
 }
-body[data-tpcowork-ui] .tpcowork-guide-main {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 16px 24px 36px;
-}
-@keyframes tpcowork-guide-step-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-body[data-tpcowork-ui] .tpcowork-guide-page {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  max-width: 512px;
-  flex-shrink: 0;
-  margin: auto;
-  animation: tpcowork-guide-step-in 120ms ease-out both;
-}
-body[data-tpcowork-ui] .tpcowork-guide-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-}
-body[data-tpcowork-ui] .tpcowork-guide-emblem {
-  margin-bottom: 16px;
-}
-body[data-tpcowork-ui] .tpcowork-guide-logo {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 56px;
-  border-radius: 14px;
-  overflow: hidden;
-  box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.16), 0 4px 6px -4px rgb(0 0 0 / 0.1);
-}
-body[data-tpcowork-ui] .tpcowork-guide-logo img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-body[data-tpcowork-ui] .tpcowork-guide-success-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 52px;
-  height: 52px;
-  border-radius: 50%;
-  corner-shape: round;
-  background: var(--tpcowork-success, #1e8a3e);
-  color: var(--tpcowork-guide-success-fg, #ffffff);
-}
-body[data-tpcowork-ui] .tpcowork-guide-copy h1 {
+body[data-tpcowork-ui] :where(.tpcowork-guide button) {
+  border: none;
+  padding: 0;
   margin: 0;
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.35;
-  letter-spacing: -0.02em;
-  color: var(--dsw-alias-label-primary);
-  outline: none;
-}
-body[data-tpcowork-ui] .tpcowork-guide-badge {
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
-  margin-top: 10px;
-  padding: 2px 10px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--tpcowork-settings-surface);
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-  font-family: var(--ds-font-family-code);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 18px;
-  white-space: nowrap;
-}
-body[data-tpcowork-ui] .tpcowork-guide-copy p {
-  margin: 10px auto 0;
-  max-width: 100%;
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-  font-size: 14px;
-  line-height: 1.65;
-  text-wrap: balance;
-  white-space: pre-line;
-}
-body[data-tpcowork-ui] .tpcowork-guide-options {
-  margin-top: 28px;
-  width: 100%;
-  min-width: 0;
-}
-body[data-tpcowork-ui] .tpcowork-guide-options [role="radiogroup"] {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-body[data-tpcowork-ui] .tpcowork-guide-choice {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 58px;
-  padding: 14px 16px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 12px;
-  corner-shape: round;
-  background: var(--tpcowork-guide-card, var(--dsw-alias-bg-layer-1));
-  cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  justify-content: center;
+  touch-action: manipulation;
+  gap: 7px;
+  -webkit-tap-highlight-color: transparent;
   -webkit-app-region: no-drag;
 }
-body[data-tpcowork-ui] .tpcowork-guide-choice:hover {
-  border-color: var(--dsw-alias-border-l4);
-  background: var(--tpcowork-guide-card-hover, var(--dsw-alias-interactive-bg-hover));
+body[data-tpcowork-ui] :where(.tpcowork-guide input, .tpcowork-guide label) {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-app-region: no-drag;
 }
-body[data-tpcowork-ui] .tpcowork-guide-choice[data-selected="true"] {
-  border-color: var(--tpcowork-guide-border-selected, var(--dsw-alias-label-primary));
-  background: var(--tpcowork-guide-card-selected, var(--dsw-alias-bg-layer-1));
-}
-body[data-tpcowork-ui] .tpcowork-guide-choice:has(input:focus-visible) {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 2px;
-}
-body[data-tpcowork-ui] .tpcowork-guide-choice-visual {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+body[data-tpcowork-ui] :where(.tpcowork-guide svg) {
+  display: block;
   flex: none;
 }
-body[data-tpcowork-ui] .tpcowork-guide-icon-slot,
-body[data-tpcowork-ui] .tpcowork-guide-locale-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-  transition: color 140ms ease, background-color 140ms ease;
+body[data-tpcowork-ui] :where(.tpcowork-guide :focus-visible) {
+  outline: 2px solid var(--tpcowork-pass-focus, #285cd2);
+  outline-offset: 3px;
 }
-body[data-tpcowork-ui] .tpcowork-guide-locale-badge {
-  background: var(--tpcowork-settings-surface);
-  border: 1px solid var(--dsw-alias-border-l3);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-body[data-tpcowork-ui] .tpcowork-guide-locale-badge::before,
-body[data-tpcowork-ui] .tpcowork-guide-font-sample::before {
-  content: attr(data-glyph);
-}
-body[data-tpcowork-ui] .tpcowork-guide-choice[data-selected="true"] .tpcowork-guide-icon-slot,
-body[data-tpcowork-ui] .tpcowork-guide-choice[data-selected="true"] .tpcowork-guide-locale-badge,
-body[data-tpcowork-ui] .tpcowork-guide-choice[data-selected="true"] .tpcowork-guide-font-sample,
-body[data-tpcowork-ui] .tpcowork-guide-choice[data-selected="true"] .tpcowork-guide-process-preview {
-  color: var(--dsw-alias-label-primary);
-  border-color: var(--dsw-alias-border-l4);
-}
-body[data-tpcowork-ui] .tpcowork-guide-font-sample {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 38px;
-  height: 32px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 8px;
-  background: var(--tpcowork-settings-surface);
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-  font-weight: 600;
-  line-height: 1;
-  transition: color 140ms ease, border-color 140ms ease;
-}
-/* Compact monochrome Zai Light / Zai Dark window previews for the Theme step. */
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview {
-  position: relative;
-  display: flex;
-  width: 44px;
-  height: 30px;
-  overflow: hidden;
-  border-radius: 7px;
-  border: 1px solid var(--dsw-alias-border-l4);
-}
-body[data-tpcowork-ui] .tpcowork-guide-theme-sidebar {
-  width: 13px;
-  height: 100%;
-  flex: none;
-}
-body[data-tpcowork-ui] .tpcowork-guide-theme-canvas {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  padding: 5px;
-}
-body[data-tpcowork-ui] .tpcowork-guide-theme-bar {
-  width: 12px;
-  height: 3px;
-  border-radius: 999px;
-}
-body[data-tpcowork-ui] .tpcowork-guide-theme-line {
-  width: 100%;
-  height: 2.5px;
-  border-radius: 999px;
-}
-body[data-tpcowork-ui] .tpcowork-guide-theme-line-short { width: 62%; }
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="light"] { background: #ffffff; }
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="light"] .tpcowork-guide-theme-sidebar {
-  background: #f0f0f0;
-  border-right: 1px solid rgba(13, 13, 13, 0.08);
-}
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="light"] .tpcowork-guide-theme-bar { background: #262626; }
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="light"] .tpcowork-guide-theme-line { background: rgba(13, 13, 13, 0.16); }
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="dark"] { background: #202020; }
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="dark"] .tpcowork-guide-theme-sidebar {
-  background: #161616;
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
-}
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="dark"] .tpcowork-guide-theme-bar { background: #e5e5e5; }
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="dark"] .tpcowork-guide-theme-line { background: rgba(255, 255, 255, 0.22); }
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="system"] {
-  background: linear-gradient(90deg, #ffffff 0%, #ffffff 50%, #202020 50%, #202020 100%);
-}
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="system"] .tpcowork-guide-theme-sidebar {
-  background: #f0f0f0;
-  border-right: 1px solid rgba(13, 13, 13, 0.08);
-}
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="system"] .tpcowork-guide-theme-canvas {
-  background: linear-gradient(90deg, #ffffff 0%, #ffffff 30%, #202020 30%, #202020 100%);
-}
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="system"] .tpcowork-guide-theme-bar { background: #737373; }
-body[data-tpcowork-ui] .tpcowork-guide-theme-preview[data-theme-mode="system"] .tpcowork-guide-theme-line { background: rgba(127, 127, 127, 0.45); }
-/* Monochrome density icons for the Work Process step. */
-body[data-tpcowork-ui] .tpcowork-guide-process-preview {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  width: 34px;
-  height: 32px;
-  padding: 6px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 8px;
-  background: var(--tpcowork-settings-surface);
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-  transition: color 140ms ease, border-color 140ms ease;
-}
-body[data-tpcowork-ui] .tpcowork-guide-process-step {
-  width: 70%;
-  height: 2.5px;
-  border-radius: 999px;
-  background: currentColor;
-  opacity: 0.38;
-}
-body[data-tpcowork-ui] .tpcowork-guide-process-step-mid {
-  width: 90%;
-  opacity: 0.55;
-}
-body[data-tpcowork-ui] .tpcowork-guide-process-result {
-  width: 100%;
-  height: 5.5px;
-  border-radius: 3px;
-  background: currentColor;
-  opacity: 0.88;
-}
-body[data-tpcowork-ui] .tpcowork-guide-choice-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1;
-}
-body[data-tpcowork-ui] .tpcowork-guide-choice-title {
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 20px;
-  color: var(--dsw-alias-label-primary);
-}
-body[data-tpcowork-ui] .tpcowork-guide-choice-body {
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-  font-size: 12px;
-  line-height: 1.55;
-}
-/* ZCode OnboardingOccupationGrid circular check indicator wrapping the native radio input. */
-body[data-tpcowork-ui] .tpcowork-guide-check {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin-left: auto;
-}
-body[data-tpcowork-ui] .tpcowork-guide-check input {
-  appearance: none;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  border: 1px solid var(--dsw-alias-border-l4);
-  border-radius: 50%;
-  corner-shape: round;
-  background: transparent;
-  cursor: pointer;
+body[data-tpcowork-ui] :where(.tpcowork-guide :focus:not(:focus-visible), .tpcowork-guide [tabindex="-1"]) {
   outline: none;
-  transition: background-color 140ms ease, border-color 140ms ease;
 }
-body[data-tpcowork-ui] .tpcowork-guide-check input:checked {
-  border-color: var(--dsw-alias-brand-primary);
-  background: var(--dsw-alias-brand-primary);
-}
-body[data-tpcowork-ui] .tpcowork-guide-check-mark {
+body[data-tpcowork-ui] .tpcowork-pass-header {
   position: absolute;
-  inset: 0;
-  display: inline-flex;
+  top: 16px;
+  inset-inline: clamp(16px, 3.5vw, 28px);
+  height: 36px;
+  display: flex;
+  justify-content: flex-end;
   align-items: center;
-  justify-content: center;
-  color: var(--dsw-alias-label-primary-foreground);
+  pointer-events: none;
+  z-index: 4;
+}
+body[data-tpcowork-ui] .tpcowork-pass-header button {
+  pointer-events: auto;
+  margin-right: -7px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-soft {
+  font-size: calc(var(--tpcowork-pass-fz) - 1px);
+  font-weight: 480;
+  color: var(--tpcowork-pass-sub, #58606d);
+  line-height: 1.35;
+  min-height: 36px;
+  padding: 7px 10px;
+  transition: color 0.15s, background-color 0.15s;
+  border-radius: 10px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-soft:hover {
+  background: var(--tpcowork-pass-hover, #101f3910);
+  color: var(--tpcowork-pass-ink, #1c2028);
+}
+body[data-tpcowork-ui] .tpcowork-pass-skip {
+  gap: 4px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-intro {
+  position: relative;
+  width: 100%;
+  flex: none;
+  overflow-x: clip;
+}
+body[data-tpcowork-ui] .tpcowork-pass-stage {
+  height: 552px;
+  position: relative;
+  cursor: default;
+  -webkit-app-region: no-drag;
+}
+body[data-tpcowork-ui] .tpcowork-pass-space {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform-origin: 0 0;
+}
+body[data-tpcowork-ui] .tpcowork-pass-space > canvas {
+  position: absolute;
+  top: 0;
   pointer-events: none;
 }
-/* Settings-consistent grouped card for Welcome overview and Completion summary. */
-body[data-tpcowork-ui] .tpcowork-guide-card {
-  display: flex;
-  flex-direction: column;
+body[data-tpcowork-ui] .tpcowork-pass-cast {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 300px;
+  height: 422px;
+  border-radius: 22px;
+  transform-origin: 0 0;
+  pointer-events: none;
+  background: var(--tpcowork-pass-cast, #18315c32);
+  filter: blur(13px);
+}
+body[data-tpcowork-ui] .tpcowork-pass-scene {
+  position: absolute;
+  left: -150px;
+  top: 0;
+  width: 300px;
+  height: 552px;
+  perspective: 1160px;
+  perspective-origin: 50% 270px;
+  pointer-events: none;
+}
+body[data-tpcowork-ui] .tpcowork-pass-card {
+  width: 300px;
+  height: 422px;
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-style: preserve-3d;
+  transform-origin: 50% -13px;
+  pointer-events: none;
+}
+body[data-tpcowork-ui] .tpcowork-pass-face {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 300px;
+  height: 422px;
+  border-radius: 21px;
   overflow: hidden;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 12px;
-  corner-shape: round;
-  background: var(--tpcowork-guide-panel, var(--dsw-alias-bg-layer-1));
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  clip-path: url(#tpcowork-pass-cut);
+  cursor: grab;
+  touch-action: none;
+  text-align: left;
+  pointer-events: auto;
+  color: var(--tpcowork-pass-navy, #142b56);
+  background-color: var(--tpcowork-pass-face-bg, #ecf4fe);
+  outline: none;
 }
-body[data-tpcowork-ui] .tpcowork-guide-card-head {
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--dsw-alias-border-l3);
-  background: var(--tpcowork-settings-surface);
+body[data-tpcowork-ui] .tpcowork-pass-face::before,
+body[data-tpcowork-ui] .tpcowork-pass-face::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
 }
-body[data-tpcowork-ui] .tpcowork-guide-card-label {
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
+body[data-tpcowork-ui] .tpcowork-pass-face::before {
+  z-index: 7;
+  box-shadow: var(--tpcowork-pass-face-shadow, inset 0 0 0 0.8px #7296ca86, inset 0 0 0 2px #ffffffe0, inset 0 -3px 4px #28457e28, inset 0 2px 4px #ffffff77);
 }
-body[data-tpcowork-ui] .tpcowork-guide-overview {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin: 0;
-  padding: 0;
-  list-style: none;
+body[data-tpcowork-ui] .tpcowork-pass-face::after {
+  inset: 4px;
+  z-index: 7;
+  border-radius: 17px;
+  border: 1px solid var(--tpcowork-pass-face-inner-border, #ffffff88);
 }
-body[data-tpcowork-ui] .tpcowork-guide-overview-item {
+body[data-tpcowork-ui] .tpcowork-pass-eye {
+  pointer-events: none;
+  position: absolute;
+  top: 15px;
+  left: 118px;
+  width: 64px;
+  height: 14px;
+  border: 1px solid var(--tpcowork-pass-eye-border, #9aafc9);
+  box-shadow: 0 1px 1.5px #fff9, 0 -1px 1px #3e516640, inset 0 1px 1px #45689c69;
+  border-radius: 8px;
+  z-index: 7;
+}
+body[data-tpcowork-ui] .tpcowork-pass-front {
+  display: block;
+  transform: translateZ(3.4px);
+  color: var(--tpcowork-pass-inkblue, #213e70);
+  background: var(--tpcowork-pass-front-bg, radial-gradient(ellipse 70% 52% at 20% 69%, #f3f6ff62, transparent), radial-gradient(ellipse 62% 49% at 94% 9%, #b7ccff58, transparent), linear-gradient(145deg, #e7edfd, #dce7fc 54%, #d8e4fc));
+}
+body[data-tpcowork-ui] .tpcowork-pass-front::before {
+  box-shadow: var(--tpcowork-pass-front-shadow, inset 0 0 0 1px #8da5ca6b, inset 0 1px 1px 1px #ffffff77);
+}
+body[data-tpcowork-ui] .tpcowork-pass-front::after {
+  border: 0;
+}
+body[data-tpcowork-ui] .tpcowork-pass-front:focus-visible::after {
+  border: 2px solid var(--tpcowork-pass-focus, #285cd2);
+}
+body[data-tpcowork-ui] .tpcowork-pass-front > * {
+  pointer-events: none;
+}
+body[data-tpcowork-ui] .tpcowork-pass-stationery {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+body[data-tpcowork-ui] .tpcowork-pass-waterlines {
+  opacity: var(--tpcowork-pass-lines, 0.85);
+}
+body[data-tpcowork-ui] .tpcowork-pass-prism {
+  position: absolute;
+  inset: 0 0 auto auto;
+  width: 123px;
+  height: 121px;
+  overflow: hidden;
+}
+body[data-tpcowork-ui] .tpcowork-pass-prism::before,
+body[data-tpcowork-ui] .tpcowork-pass-prism::after {
+  content: "";
+  position: absolute;
+  right: -44px;
+  top: 42px;
+  width: 147px;
+  height: 31px;
+  transform: translateX(var(--tpcowork-pass-light-x, 0px)) rotate(-48deg);
+  background: linear-gradient(0deg, transparent, #c4ffffa6 30%, #ebffd6c9 38%, #fffde9ed 46%, #ffdceac9 55%, #eedaff88 64%, transparent 90%);
+  mask-image: radial-gradient(ellipse closest-side, #000 6%, transparent);
+  opacity: var(--tpcowork-pass-light, 0.76);
+}
+body[data-tpcowork-ui] .tpcowork-pass-prism::after {
+  width: 130px;
+  right: 1px;
+  top: 16px;
+  height: 21px;
+  opacity: calc(0.7 * var(--tpcowork-pass-light, 0.76));
+  transform: translateX(var(--tpcowork-pass-light-x, 0px)) rotate(-46deg) scaleY(-1);
+}
+body[data-tpcowork-ui] .tpcowork-pass-wordmark {
+  position: absolute;
+  left: 20px;
+  top: 17px;
+  color: var(--tpcowork-pass-wordmark, #2955b5);
+  font-size: calc(15.5px + 0px);
+  font-weight: 665;
+  letter-spacing: -0.047em;
+  line-height: 1.2;
+}
+body[data-tpcowork-ui] .tpcowork-pass-edition {
+  position: absolute;
+  right: 20px;
+  top: 23px;
   display: flex;
+  gap: 6px;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--dsw-alias-border-l3);
-}
-body[data-tpcowork-ui] .tpcowork-guide-overview-item:nth-child(odd) {
-  border-right: 1px solid var(--dsw-alias-border-l3);
-}
-body[data-tpcowork-ui] .tpcowork-guide-overview-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-}
-body[data-tpcowork-ui] .tpcowork-guide-overview-text {
-  min-width: 0;
-  flex: 1;
-  font-size: 14px;
+  color: var(--tpcowork-pass-edition, #4f6fa5);
+  font-family: var(--tpcowork-pass-mono);
+  font-size: calc(6.5px + 0px);
   font-weight: 500;
-  line-height: 20px;
-  color: var(--dsw-alias-label-primary);
+  line-height: 1;
+  letter-spacing: 0.17em;
 }
-body[data-tpcowork-ui] .tpcowork-guide-overview-num {
-  flex: none;
-  font-family: var(--ds-font-family-code);
-  font-size: 11px;
+body[data-tpcowork-ui] .tpcowork-pass-edition i {
+  display: block;
+  width: 9px;
+  height: 5px;
+  opacity: 0.78;
+  background: repeating-linear-gradient(135deg, currentColor 0 1.65px, transparent 1.65px 3.3px);
+}
+body[data-tpcowork-ui] .tpcowork-pass-rail {
+  position: absolute;
+  right: 20px;
+  top: 84px;
+  font-family: -apple-system, "PingFang SC", system-ui, sans-serif;
+  font-size: calc(6px + 0px);
   font-weight: 500;
-  color: var(--dsw-alias-label-tertiary);
+  line-height: 1.22;
+  letter-spacing: 0.09em;
+  writing-mode: vertical-rl;
+  color: var(--tpcowork-pass-tint, #405f8c);
+  opacity: 0.87;
 }
-body[data-tpcowork-ui] .tpcowork-guide-card-note {
-  margin: 0;
-  padding: 12px 16px;
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-  font-size: 13px;
-  line-height: 1.6;
+body[data-tpcowork-ui] .tpcowork-pass-field {
+  position: absolute;
+  inset: 10.7% 3% auto;
+  height: 53.8%;
+  display: grid;
+  place-items: center;
 }
-body[data-tpcowork-ui] .tpcowork-guide-summary {
+/* The body of the illustration occupies rows 70–1175 out of 1254. */
+body[data-tpcowork-ui] .tpcowork-pass-portrait {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -49.7%);
+  width: auto;
+  height: 113.38%;
+  aspect-ratio: 1;
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
+body[data-tpcowork-ui] .tpcowork-pass-name {
+  position: absolute;
+  top: 66.5%;
+  left: 20px;
+  right: 20px;
   display: flex;
   flex-direction: column;
-  margin: 0;
-  padding: 0;
+  line-height: 1.19;
+  gap: 4px;
 }
-body[data-tpcowork-ui] .tpcowork-guide-summary-row {
+body[data-tpcowork-ui] .tpcowork-pass-name b {
+  font-size: calc(25px + 0px);
+  font-weight: 675;
+  letter-spacing: -0.026em;
+}
+body[data-tpcowork-ui] .tpcowork-pass-name span {
+  font-size: calc(10.6px + (var(--tpcowork-pass-card-fz) - 14px) * 0.65);
+  font-weight: 590;
+  letter-spacing: 0.024em;
+  color: var(--tpcowork-pass-textblue, #29466f);
+}
+body[data-tpcowork-ui] .tpcowork-pass-seal {
+  position: absolute;
+  right: 21px;
+  top: 283px;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background:
+    repeating-radial-gradient(circle, #fff5 0 0.5px, #fff0 1px 1.9px),
+    conic-gradient(from var(--tpcowork-pass-holo, 14deg), #a49bfd, #acfbff, #fcf6ba, #88d6e0, #b3a1f5, #dbf5fc, #aceadf, #fff7d0, #c2beff, #fdd9ef, #a49bfd);
+  box-shadow: 0 1px 2px #2943734a, inset 0 0 0 0.8px #fff, inset 0 0 0 3px #ffffff54, inset 0 0 0 3.8px #818dcc70;
+  display: grid;
+  place-items: center;
+  transform: rotate(-12deg);
+}
+body[data-tpcowork-ui] .tpcowork-pass-seal svg {
+  width: 24px;
+  height: 24px;
+  filter: drop-shadow(0 1px 0.35px #fff);
+}
+body[data-tpcowork-ui] .tpcowork-pass-message {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  top: 79%;
+  display: block;
+  border-top: 1px solid var(--tpcowork-pass-hairline, #95b0d674);
+  padding: 7px 0 0;
+  color: var(--tpcowork-pass-textblue, #29466f);
+  font-size: calc(11px + (var(--tpcowork-pass-card-fz) - 14px) * 0.75);
+  font-weight: 455;
+  letter-spacing: 0.014em;
+  line-height: 1.54;
+}
+body[data-tpcowork-ui] .tpcowork-pass-message span {
+  display: block;
+  max-width: 202px;
+  white-space: nowrap;
+}
+body[data-tpcowork-ui] .tpcowork-guide:lang(en) .tpcowork-pass-message,
+body[data-tpcowork-ui] .tpcowork-guide:lang(en) .tpcowork-pass-name span {
+  letter-spacing: 0;
+}
+body[data-tpcowork-ui] .tpcowork-pass-fluke {
+  position: absolute;
+  width: 48px;
+  height: 40px;
+  right: 18px;
+  top: 335px;
+  filter: hue-rotate(var(--tpcowork-pass-foil-hue, 0deg));
+  opacity: var(--tpcowork-pass-fluke, 0.82);
+}
+body[data-tpcowork-ui] .tpcowork-pass-credentials {
+  position: absolute;
+  inset: 90.8% 20px auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 12px 16px;
-  font-size: 14px;
-  line-height: 20px;
+  padding-top: 8px;
+  border-top: 1px solid var(--tpcowork-pass-hairline, #95b0d674);
+  color: var(--tpcowork-pass-tint, #405f8c);
 }
-body[data-tpcowork-ui] .tpcowork-guide-summary-row + .tpcowork-guide-summary-row {
-  border-top: 1px solid var(--dsw-alias-border-l3);
+body[data-tpcowork-ui] .tpcowork-pass-barcode {
+  height: 16px;
+  width: 77px;
+  color: var(--tpcowork-pass-barcode, #365287);
 }
-body[data-tpcowork-ui] .tpcowork-guide-summary-row dt {
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-  font-weight: 400;
-}
-body[data-tpcowork-ui] .tpcowork-guide-summary-row dd {
-  margin: 0;
-  color: var(--dsw-alias-label-primary);
-  font-weight: 500;
-  text-align: right;
-}
-/* ZCode OccupationOnboarding footer: full-width primary button + subtle centered Skip link below. */
-body[data-tpcowork-ui] .tpcowork-guide-actions {
+body[data-tpcowork-ui] .tpcowork-pass-serial {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 24px;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--tpcowork-pass-mono);
+  font-size: calc(8.3px + 0px);
+  font-weight: 540;
+  line-height: 1.3;
+  letter-spacing: 0.045em;
+  white-space: nowrap;
 }
-body[data-tpcowork-ui] .tpcowork-guide-actions .tpcowork-guide-primary {
+body[data-tpcowork-ui] .tpcowork-pass-serial i {
+  font-style: normal;
+}
+body[data-tpcowork-ui] .tpcowork-pass-ink-shade {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: linear-gradient(90deg, rgba(9, 29, 65, var(--tpcowork-pass-shade1, 0)), rgba(9, 29, 65, var(--tpcowork-pass-shade2, 0)));
+}
+body[data-tpcowork-ui] .tpcowork-pass-back {
+  transform: rotateY(180deg) translateZ(3.4px);
+  background: var(--tpcowork-pass-back-bg, radial-gradient(ellipse 64% 23% at 100% 2%, #abdafba8, transparent), linear-gradient(151deg, #d7e8ff, #f9fbff 48%, #eff5ff));
+  padding: 53px 21px 24px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-inline: 2px;
+  line-height: 1.3;
+  min-height: 32px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-head h2 {
+  margin: 0;
+  font-size: calc(var(--tpcowork-pass-card-fz) + 8px);
+  letter-spacing: -0.025em;
+  font-weight: 670;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-head svg {
+  width: 27px;
+  height: 27px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-prefs {
+  position: relative;
+  display: grid;
+  gap: 19px;
+  margin-top: 19px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-prefs[data-compact="true"] {
+  gap: 11px;
+  margin-top: 12px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-prefs fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  margin: 0;
+}
+body[data-tpcowork-ui] .tpcowork-pass-prefs legend {
+  float: left;
+  display: flex;
+  gap: 7px;
   width: 100%;
-  min-height: 44px;
-  height: 44px;
-  padding: 0 20px;
-  border-radius: 12px;
-  font-size: 14px;
+  align-items: center;
+  height: 23px;
+  line-height: 1.3;
+  padding: 0 2px;
+  font-size: var(--tpcowork-pass-card-fz);
+  font-weight: 590;
+  color: var(--tpcowork-pass-navy, #142b56);
+  margin-bottom: 7px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-prefs legend svg {
+  width: 17px;
+  height: 17px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-pts {
+  margin-left: auto;
+  font-family: var(--tpcowork-pass-mono);
+  font-size: calc(12px + 0px);
   font-weight: 500;
-  line-height: 20px;
-  transition: background-color 140ms ease, opacity 140ms ease;
-  -webkit-app-region: no-drag;
+  line-height: 1;
+  color: var(--tpcowork-pass-faded, #354e78);
+  letter-spacing: -0.03em;
 }
-body[data-tpcowork-ui] .tpcowork-guide-actions .tpcowork-guide-primary:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 2px;
+body[data-tpcowork-ui] .tpcowork-pass-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  clear: both;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 13px;
+  background: var(--tpcowork-pass-options-bg, #365d9a12);
+  box-shadow: var(--tpcowork-pass-options-shadow, inset 0 1px 1.5px #24396013, 0 1px 0 #ffffff99);
 }
-body[data-tpcowork-ui] .tpcowork-guide-skip {
-  align-self: center;
-  display: inline-flex;
+body[data-tpcowork-ui] .tpcowork-pass-options label {
+  position: relative;
+  height: 39px;
+  cursor: pointer;
+  touch-action: manipulation;
+  min-width: 0;
+}
+body[data-tpcowork-ui] .tpcowork-pass-prefs[data-compact="true"] .tpcowork-pass-options label {
+  height: 34px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-options input {
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  outline: none;
+}
+body[data-tpcowork-ui] .tpcowork-pass-options span {
+  display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--tpcowork-settings-subtle, var(--dsw-alias-label-secondary));
-  font: inherit;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 20px;
-  cursor: pointer;
-  transition: color 140ms ease;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
+  line-height: 1;
+  gap: 5px;
+  width: 100%;
+  height: 100%;
+  font-weight: 490;
+  color: var(--tpcowork-pass-faded, #354e78);
+  font-size: calc(var(--tpcowork-pass-card-fz) - 1px);
+  pointer-events: none;
+  border-radius: 9px;
+  transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
+}
+body[data-tpcowork-ui] .tpcowork-pass-options label:hover input:not(:checked) + span {
+  background: var(--tpcowork-pass-option-hover, #ffffff66);
+}
+body[data-tpcowork-ui] .tpcowork-pass-options input:checked + span {
+  background: var(--tpcowork-pass-option-checked-bg, #ffffff);
+  box-shadow: 0 1px 2px #162a4a20, 0 3px 8px -3px #182f512e, inset 0 1px 0 #fff3;
+  color: var(--tpcowork-pass-option-checked-ink, #193e7b);
+  font-weight: 620;
+}
+body[data-tpcowork-ui] .tpcowork-pass-options input:focus-visible + span {
+  outline: 2px solid var(--tpcowork-pass-focus, #285cd2);
+  outline-offset: 1px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-sizes span {
+  font-size: var(--tpcowork-pass-sample);
+}
+body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging,
+body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging * {
+  cursor: grabbing !important;
+}
+body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging .tpcowork-pass-stage,
+body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging .tpcowork-pass-face {
+  touch-action: none;
+}
+body[data-tpcowork-ui] .tpcowork-pass-grip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 64px;
+  height: 116px;
+  transform-origin: 50% 0;
+  cursor: grab;
+  touch-action: none;
   -webkit-app-region: no-drag;
 }
-body[data-tpcowork-ui] .tpcowork-guide-skip:hover:not(:disabled) {
-  color: var(--dsw-alias-label-primary);
-  text-decoration: underline;
-  text-underline-offset: 4px;
+body[data-tpcowork-ui] .tpcowork-pass-actions {
+  position: relative;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-direction: column;
+  margin-top: clamp(14px, 3.2vh, 31px);
 }
-body[data-tpcowork-ui] .tpcowork-guide-skip:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
+body[data-tpcowork-ui] .tpcowork-pass-start {
+  min-height: 46px;
+  width: min(100%, 204px);
+  padding: 11px 16px;
+  gap: 14px;
+  border-radius: 13px;
+  background: var(--tpcowork-pass-solid, #191a1d);
+  color: var(--tpcowork-pass-on, #ffffff);
+  font-size: calc(var(--tpcowork-pass-fz) + 1px);
+  line-height: 1.4;
+  font-weight: 570;
+  box-shadow: 0 2px 3px #0001, inset 0 1px 0 #ffffff1a, 0 6px 14px -6px #0003;
+  transition: transform 0.18s, box-shadow 0.18s;
 }
-body[data-tpcowork-ui] .tpcowork-guide-skip:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 2px;
+body[data-tpcowork-ui] .tpcowork-pass-start svg {
+  transition: transform 0.18s;
 }
-body[data-tpcowork-ui] .tpcowork-guide-dialog-body {
-  margin: 0;
-  font-size: 14px;
-  line-height: 22px;
-  color: var(--dsw-alias-label-secondary);
+body[data-tpcowork-ui] .tpcowork-pass-start:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 5px -2px #0002, 0 8px 20px -6px #0003;
 }
-@media (max-height: 740px) {
-  body[data-tpcowork-ui] .tpcowork-guide-progress { height: 44px; }
-  body[data-tpcowork-ui] .tpcowork-guide-options { margin-top: 20px; }
-  body[data-tpcowork-ui] .tpcowork-guide-choice { min-height: 52px; padding: 11px 14px; }
-  body[data-tpcowork-ui] .tpcowork-guide-actions { margin-top: 16px; gap: 6px; }
+body[data-tpcowork-ui] .tpcowork-pass-start:hover svg {
+  transform: translateX(3px);
 }
-@media (max-width: 480px) {
-  body[data-tpcowork-ui] .tpcowork-guide-main { padding: 12px 16px 28px; }
-  body[data-tpcowork-ui] .tpcowork-guide-overview { grid-template-columns: minmax(0, 1fr); }
-  body[data-tpcowork-ui] .tpcowork-guide-overview-item:nth-child(odd) { border-right: 0; }
+body[data-tpcowork-ui] .tpcowork-pass-start:active {
+  transform: translateY(1px) scale(0.985);
+}
+body[data-tpcowork-ui] .tpcowork-pass-flip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  white-space: normal;
+  line-height: 1.5;
+  text-wrap: balance;
+  max-width: 100%;
+}
+body[data-tpcowork-ui] .tpcowork-pass-flip svg {
+  width: 17px;
+  height: 17px;
+}
+@media (max-width: 394px) {
+  body[data-tpcowork-ui] .tpcowork-pass-header { top: 12px; }
+}
+@media (max-width: 295px) {
+  body[data-tpcowork-ui] .tpcowork-pass-flip { font-size: calc(12px + 0px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  body[data-tpcowork-ui] .tpcowork-guide-page { animation: none; }
-  body[data-tpcowork-ui] .tpcowork-guide-progress li,
-  body[data-tpcowork-ui] .tpcowork-guide-choice,
-  body[data-tpcowork-ui] .tpcowork-guide-check input,
-  body[data-tpcowork-ui] .tpcowork-guide-actions .tpcowork-guide-primary,
-  body[data-tpcowork-ui] .tpcowork-guide-nav-back,
-  body[data-tpcowork-ui] .tpcowork-guide-skip { transition: none; }
+  body[data-tpcowork-ui] .tpcowork-guide,
+  body[data-tpcowork-ui] .tpcowork-guide *,
+  body[data-tpcowork-ui] .tpcowork-guide *::before,
+  body[data-tpcowork-ui] .tpcowork-guide *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+  body[data-tpcowork-ui] .tpcowork-pass-start:hover,
+  body[data-tpcowork-ui] .tpcowork-pass-start:hover svg,
+  body[data-tpcowork-ui] .tpcowork-pass-start:active {
+    transform: none;
+  }
 }
 /* ZCode's Zai Light / Zai Dark welcome surface, with one TP Cowork account action. */
 body[data-tpcowork-ui] .tpcowork-login-modal {

@@ -7,16 +7,16 @@ import * as primitives from '../../../../deepseek-harness/packages/client/ui-pri
 import {
   FIRST_RUN_FONT_SIZES,
   FIRST_RUN_GUIDE_KEY,
-  FIRST_RUN_PROCESSES,
-  FIRST_RUN_STEPS,
+  FIRST_RUN_THEMES,
   createFirstRunGuide,
   createFirstRunGuideState,
-  resolveFirstRunStep,
+  isFirstRunGuideCompleted,
 } from '../src/first-run-guide.js'
 
 const zh = JSON.parse(readFileSync(resolve(import.meta.dirname, '../locale/zh.json'), 'utf8')).ui
 const en = JSON.parse(readFileSync(resolve(import.meta.dirname, '../locale/en.json'), 'utf8')).ui
-const FirstRunGuide = createFirstRunGuide(React, primitives, '0.1.0-rc.71', 'data:image/png;base64,')
+const portraitFixture = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA='
+const FirstRunGuide = createFirstRunGuide(React, primitives, '0.1.0-rc.85', 'data:image/png;base64,', portraitFixture)
 
 afterEach(() => { cleanup() })
 
@@ -33,27 +33,42 @@ function createStore<T>(initial: T) {
   }
 }
 
-function mountGuide(initialStorage?: [string, string][]) {
+function mountGuide(
+  initialStorage?: [string, string][],
+  options?: {
+    locales?: { id: string; label: string }[]
+    initialTheme?: 'light' | 'dark' | 'system'
+    initialFontSize?: number
+    followSystemLanguage?: boolean
+  },
+) {
   const storageMap = new Map<string, string>(initialStorage)
   const storage = {
     getItem: (key: string) => storageMap.get(key) ?? null,
     setItem: (key: string, value: string) => { storageMap.set(key, value) },
   }
   const guideState = createFirstRunGuideState(storage)
-  const themeStore = createStore({ preference: 'light', fontSizes: { text: 14 } })
-  const prefStore = createStore({ followSystemLanguage: false })
+  const themePref = options?.initialTheme ?? 'light'
+  const themeStore = createStore({
+    preference: themePref,
+    active: { colorScheme: themePref === 'dark' ? 'dark' : 'light' },
+    fontSizes: { text: options?.initialFontSize ?? 14 },
+  })
+  const prefStore = createStore({ followSystemLanguage: options?.followSystemLanguage ?? false })
   const localeStore = createStore({
     active: 'zh-CN',
-    locales: [{ id: 'zh-CN', label: '简体中文' }, { id: 'en', label: 'English' }],
+    locales: options?.locales ?? [{ id: 'zh-CN', label: '中文' }, { id: 'en', label: 'English' }],
   })
-  const workStore = createStore({ process: 'standard' })
-  const chooseTheme = vi.fn((mode: string) => themeStore.set({ ...themeStore.get(), preference: mode }))
+  const chooseTheme = vi.fn((mode: string) => themeStore.set({
+    ...themeStore.get(),
+    preference: mode as 'light' | 'dark' | 'system',
+    active: { colorScheme: mode === 'dark' ? 'dark' : 'light' },
+  }))
   const chooseFontSize = vi.fn((px: number) => themeStore.set({ ...themeStore.get(), fontSizes: { text: px } }))
   const chooseLocale = vi.fn((id: string) => {
     prefStore.set({ followSystemLanguage: id === 'system' })
     if (id !== 'system') localeStore.set({ ...localeStore.get(), active: id })
   })
-  const chooseProcess = vi.fn((mode: string) => workStore.set({ process: mode }))
   const useGuide = <T,>(selector: (value: boolean) => T) => React.useSyncExternalStore(
     guideState.source.subscribe,
     () => selector(guideState.source.getSnapshot()),
@@ -68,42 +83,47 @@ function mountGuide(initialStorage?: [string, string][]) {
       theme: { ...themeStore, choose: chooseTheme, chooseFontSize },
       preferences: prefStore,
       locale: { ...localeStore, choose: chooseLocale },
-      work: { ...workStore, chooseProcess },
     })
   }
   const view = render(React.createElement(Host))
-  return { view, storageMap, guideState, chooseTheme, chooseFontSize, chooseLocale, chooseProcess }
+  return { view, storageMap, guideState, chooseTheme, chooseFontSize, chooseLocale }
 }
 
-it('omits the removed purpose step from step definitions, fallback normalization, and locale dictionaries', () => {
-  expect(FIRST_RUN_STEPS).toEqual(['welcome', 'language', 'theme', 'fontSize', 'process', 'success'])
-  expect(FIRST_RUN_STEPS).not.toContain('purpose')
+it('keeps guide constants and bilingual locale dictionaries aligned without removed wizard or work-process keys', () => {
   expect(FIRST_RUN_FONT_SIZES).toEqual([13, 14, 16])
-  expect(FIRST_RUN_PROCESSES).toEqual(['compact', 'standard', 'detailed'])
-  expect(resolveFirstRunStep('purpose')).toBe('process')
-  expect(resolveFirstRunStep('unknown-step')).toBe('welcome')
-  expect(resolveFirstRunStep(null as never)).toBe('welcome')
-  expect(resolveFirstRunStep('fontSize')).toBe('fontSize')
+  expect(FIRST_RUN_THEMES).toEqual(['light', 'dark', 'system'])
 
   const zhGuideKeys = Object.keys(zh).filter(key => key.startsWith('guide')).sort()
   const enGuideKeys = Object.keys(en).filter(key => key.startsWith('guide')).sort()
   expect(zhGuideKeys).toEqual(enGuideKeys)
-  expect(zhGuideKeys.filter(key => key.startsWith('guidePurpose'))).toEqual([])
-  expect(zh.guideWelcomeBody).not.toContain('使用场景')
-  expect(zh.guideReopenDescription).not.toContain('使用场景')
-  expect(en.guideWelcomeBody).not.toMatch(/how you'll use/i)
-  expect(en.guideReopenDescription).not.toMatch(/how you'll use/i)
+  expect(zhGuideKeys.filter(key => key.startsWith('guidePurpose') || key.startsWith('guideProcess'))).toEqual([])
+  expect(zh.guideReopenDescription).not.toContain('工作过程')
+  expect(en.guideReopenDescription).not.toMatch(/how much of TP Cowork/i)
 })
 
-it('preserves saved done/skipped completion states and handles storage failures safely', () => {
+it('handles fresh, done, skipped, legacy mid-flow states, and storage failures safely', () => {
+  expect(isFirstRunGuideCompleted('done')).toBe(true)
+  expect(isFirstRunGuideCompleted('skipped')).toBe(true)
+  expect(isFirstRunGuideCompleted(null)).toBe(false)
+  expect(isFirstRunGuideCompleted('')).toBe(false)
+  expect(isFirstRunGuideCompleted('welcome')).toBe(false)
+  expect(isFirstRunGuideCompleted('purpose')).toBe(false)
+  expect(isFirstRunGuideCompleted('process')).toBe(false)
+
   const done = mountGuide([[FIRST_RUN_GUIDE_KEY, 'done']])
   expect(screen.queryByRole('dialog')).toBeNull()
   act(() => { done.guideState.show() })
   expect(screen.getByRole('dialog', { name: '设置 TP Cowork' })).toBeTruthy()
 
   cleanup()
-  const skipped = mountGuide([[FIRST_RUN_GUIDE_KEY, 'skipped']])
+  mountGuide([[FIRST_RUN_GUIDE_KEY, 'skipped']])
   expect(screen.queryByRole('dialog')).toBeNull()
+
+  cleanup()
+  const legacyMidFlow = mountGuide([[FIRST_RUN_GUIDE_KEY, 'process']])
+  expect(screen.getByRole('dialog', { name: '设置 TP Cowork' })).toBeTruthy()
+  fireEvent.click(screen.getByTestId('guide-start'))
+  expect(legacyMidFlow.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('done')
 
   const broken = createFirstRunGuideState({
     getItem() { throw new Error('denied') },
@@ -116,83 +136,105 @@ it('preserves saved done/skipped completion states and handles storage failures 
   expect(broken.source.getSnapshot()).toBe(false)
 })
 
-it('walks through all 6 steps in order, skips purpose completely, and summarizes saved choices on completion', () => {
+it('renders the TP Cowork partner pass front, flips to back preferences, persists live choices, and never touches work process', () => {
   const fixture = mountGuide()
-  const progress = () => document.querySelector('.tpcowork-guide-progress > span')?.textContent
-  const heading = () => screen.getByRole('heading', { level: 1 }).textContent
+  const dialog = screen.getByTestId('first-run-guide')
+  expect(dialog.getAttribute('data-guide-side')).toBe('front')
+  expect(dialog.getAttribute('data-theme-resolved')).toBe('light')
 
-  // 1 / 6: welcome
-  expect(progress()).toBe('1 / 6')
-  expect(heading()).toBe('欢迎使用 TP Cowork')
-  expect(document.querySelector('.tpcowork-guide-badge')?.textContent).toBe('预览版 · v0.1.0-rc.71')
-  const overview = [...document.querySelectorAll('[data-testid="guide-overview-items"] .tpcowork-guide-overview-text')]
-    .map(node => node.textContent)
-  expect(overview).toEqual(['界面语言', '界面主题', '界面字号', '工作过程'])
-  expect(screen.queryByRole('button', { name: '上一步' })).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: '开始设置' }))
+  // Front face content & portrait
+  const portrait = screen.getByTestId('guide-portrait') as HTMLImageElement
+  expect(portrait.getAttribute('src')).toBe(portraitFixture)
+  const front = screen.getByTestId('guide-card-front')
+  expect(front.textContent).toContain('TP Cowork')
+  expect(front.textContent).toContain('你的 AI 办公搭档')
+  expect(front.textContent).toContain('很高兴与你共事。')
+  expect(front.textContent).toContain('今天想从哪里开始？')
+  expect(front.textContent).toContain('CREW PASS')
+  expect(front.textContent).toContain('TP—001')
+  expect(front.querySelector('.tpcowork-pass-seal')).toBeTruthy()
+  expect(front.querySelector('.tpcowork-pass-fluke')).toBeTruthy()
+  expect(front.querySelector('.tpcowork-pass-barcode')).toBeTruthy()
+  expect(dialog.textContent).not.toContain('工作过程')
 
-  // 2 / 6: language
-  expect(progress()).toBe('2 / 6')
-  expect(heading()).toBe('选择界面语言')
+  // Flip to back via flip button
+  fireEvent.click(screen.getByTestId('guide-flip'))
+  expect(dialog.getAttribute('data-guide-side')).toBe('back')
+  expect(screen.getByTestId('guide-flip').textContent).toContain('翻回正面')
+  expect(screen.getByRole('heading', { name: '搭档偏好' })).toBeTruthy()
+
+  // Only Language, Theme, and Text size fieldsets exist on the back
+  const fieldsets = dialog.querySelectorAll('.tpcowork-pass-prefs fieldset')
+  expect(fieldsets).toHaveLength(3)
+
+  // Clicking on a preference legend inside the back panel never flips back to front
+  fireEvent.pointerDown(fieldsets[0].querySelector('legend')!, { isPrimary: true, button: 0, pointerId: 1 })
+  fireEvent.pointerUp(fieldsets[0].querySelector('legend')!, { isPrimary: true, button: 0, pointerId: 1 })
+  expect(dialog.getAttribute('data-guide-side')).toBe('back')
+
+  // Selecting each preference updates live and stays firmly on the back face
   fireEvent.click(screen.getByLabelText('English'))
   expect(fixture.chooseLocale).toHaveBeenCalledWith('en')
-  expect(heading()).toBe('Choose a language')
-  fireEvent.click(screen.getByLabelText('简体中文'))
-  expect(heading()).toBe('选择界面语言')
-  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  expect(dialog.getAttribute('data-guide-side')).toBe('back')
+  expect(screen.getByRole('heading', { name: 'Preferences' })).toBeTruthy()
 
-  // 3 / 6: theme
-  expect(progress()).toBe('3 / 6')
-  expect(heading()).toBe('选择界面主题')
-  fireEvent.click(screen.getByText('深色'))
+  fireEvent.click(dialog.querySelector('input[name="tpcowork-guide-language"][value="system"]')!)
+  expect(fixture.chooseLocale).toHaveBeenCalledWith('system')
+  expect(dialog.getAttribute('data-guide-side')).toBe('back')
+
+  fireEvent.click(screen.getByLabelText('中文'))
+  expect(fixture.chooseLocale).toHaveBeenCalledWith('zh-CN')
+  expect(dialog.getAttribute('data-guide-side')).toBe('back')
+
+  fireEvent.click(screen.getByLabelText('深色'))
   expect(fixture.chooseTheme).toHaveBeenCalledWith('dark')
-  fireEvent.click(screen.getByRole('button', { name: '上一步' }))
-  expect(progress()).toBe('2 / 6')
-  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
-  expect((document.querySelector('input[value="dark"]') as HTMLInputElement).checked).toBe(true)
-  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  expect(dialog.getAttribute('data-theme-resolved')).toBe('dark')
+  expect(dialog.getAttribute('data-guide-side')).toBe('back')
 
-  // 4 / 6: fontSize -> advances straight to process (5 / 6)
-  expect(progress()).toBe('4 / 6')
-  expect(heading()).toBe('选择界面字号')
-  fireEvent.click(screen.getByText('大 · 16px'))
+  fireEvent.click(screen.getByLabelText('大 · 16 px'))
   expect(fixture.chooseFontSize).toHaveBeenCalledWith(16)
-  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  expect(screen.getByTestId('guide-font-size-value').textContent).toBe('16 px')
+  expect(dialog.getAttribute('data-guide-side')).toBe('back')
 
-  // 5 / 6: process (no purpose step)
-  expect(progress()).toBe('5 / 6')
-  expect(heading()).toBe('你希望看到多少工作过程？')
-  expect(document.body.textContent).not.toContain('帮你做什么')
-  fireEvent.click(screen.getByText('聚焦结果'))
-  expect(fixture.chooseProcess).toHaveBeenCalledWith('compact')
-  // Back returns to fontSize
-  fireEvent.click(screen.getByRole('button', { name: '上一步' }))
-  expect(progress()).toBe('4 / 6')
-  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
-  expect(progress()).toBe('5 / 6')
-  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  // Escape on back flips back to front, preserving chosen values
+  fireEvent.keyDown(dialog, { key: 'Escape' })
+  expect(dialog.getAttribute('data-guide-side')).toBe('front')
 
-  // 6 / 6: success
-  expect(progress()).toBe('6 / 6')
-  expect(heading()).toBe('设置完成')
-  expect(screen.queryByRole('button', { name: '跳过设置' })).toBeNull()
-  const summaryValues = [...document.querySelectorAll('[data-testid="guide-summary-card"] dd')].map(node => node.textContent)
-  expect(summaryValues).toEqual(['简体中文', '深色', '大 · 16px', '聚焦结果'])
-  fireEvent.click(screen.getByRole('button', { name: '开始使用' }))
+  // Keyboard click (detail: 0) on front flips back to preferences and preserves selections
+  fireEvent.click(screen.getByTestId('guide-card-front'))
+  expect(dialog.getAttribute('data-guide-side')).toBe('back')
+  expect((dialog.querySelector('input[name="tpcowork-guide-theme"][value="dark"]') as HTMLInputElement).checked).toBe(true)
+  expect((dialog.querySelector('input[name="tpcowork-guide-font"][value="16"]') as HTMLInputElement).checked).toBe(true)
+
+  // Start with TP records done and closes without simulated conversation or replay
+  fireEvent.click(screen.getByTestId('guide-start'))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(fixture.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('done')
 
-  // Reopen resets to step 1 and supports skip confirmation
+  // Reopen resets to front face, and Skip dismisses directly while preserving choices
   act(() => { fixture.guideState.show() })
-  expect(progress()).toBe('1 / 6')
-  fireEvent.click(screen.getByRole('button', { name: '跳过设置' }))
-  const confirm = screen.getByRole('dialog', { name: '跳过设置？' })
-  fireEvent.click(confirm.querySelector('button')!)
-  expect(screen.getByRole('dialog', { name: '设置 TP Cowork' })).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: '跳过设置' }))
-  const confirmAgain = screen.getByRole('dialog', { name: '跳过设置？' })
-  const buttons = confirmAgain.querySelectorAll('button')
-  fireEvent.click(buttons[buttons.length - 1]!)
+  const reopened = screen.getByTestId('first-run-guide')
+  expect(reopened.getAttribute('data-guide-side')).toBe('front')
+  fireEvent.click(screen.getByTestId('guide-skip'))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(fixture.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('skipped')
+})
+
+it('supports extra registered locales and non-preset Appearance font sizes cleanly', () => {
+  mountGuide(undefined, {
+    locales: [
+      { id: 'zh-CN', label: '中文' },
+      { id: 'en', label: 'English' },
+      { id: 'ja', label: '日本語' },
+    ],
+    initialFontSize: 18,
+  })
+  fireEvent.click(screen.getByTestId('guide-flip'))
+  const dialog = screen.getByTestId('first-run-guide')
+  expect(dialog.querySelector('.tpcowork-pass-prefs')?.getAttribute('data-compact')).toBe('true')
+  const langInputs = [...dialog.querySelectorAll('input[name="tpcowork-guide-language"]')] as HTMLInputElement[]
+  expect(langInputs.map(input => input.value)).toEqual(['zh-CN', 'en', 'ja', 'system'])
+  expect(screen.getByTestId('guide-font-size-value').textContent).toBe('18 px')
+  const fontInputs = [...dialog.querySelectorAll('input[name="tpcowork-guide-font"]')] as HTMLInputElement[]
+  expect(fontInputs.every(input => !input.checked)).toBe(true)
 })

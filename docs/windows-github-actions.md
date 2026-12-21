@@ -33,7 +33,7 @@
 
 上传前实际运行 EXE，阻断验收包括首次安装、同目录覆盖升级、离线 Python 和插件完整性；每次安装后启动真实桌面程序，要求 TP Cowork 外观已激活、核心客户端插件齐全、控制台零错误。测试同时登记旧 nanobot 版安装信息，确认 DSH 版不会调用其卸载程序或覆盖其登记。测试应用在检查结束后卸载；真实安装检查仅用于一次性 GitHub Actions runner。
 
-应用首次启动出现新手引导时，验收通过「跳过设置」及确认按钮进入工作区，再检查设置中的默认值，并通过「返回工作区」退出设置；覆盖升级复用已保存的引导状态。相同交互的中英文浏览器回归可在项目根目录运行 `node ../deepseek-harness/node_modules/vitest/vitest.mjs run --config scripts/tests/installed-ui.config.mjs --cache=false`。
+应用首次启动出现新手引导（搭档工牌）时，验收通过右上角「跳过」按钮进入工作区，再检查设置中的默认值，并通过「返回工作区」退出设置；覆盖升级复用已保存的引导状态。相同交互的中英文浏览器回归可在项目根目录运行 `node ../deepseek-harness/node_modules/vitest/vitest.mjs run --config scripts/tests/installed-ui.config.mjs --cache=false`。
 
 打开设置前，验收从窗口创建或页面导航前监听首次 `/api/session/list` 网络响应，等待响应完成并让浏览器提交启动时的引导状态。Windows 的 `dsh-app://` 协议不提供对应的资源性能记录，因此等待条件使用 Playwright 网络事件。已有配置会立即跳过新手引导；如果此时会话列表尚未返回，初始化引导步骤会关闭过早打开的设置窗口，导致覆盖升级验收找不到通用设置。回归测试延迟首个列表响应并禁用资源性能记录，确认验收等待响应后只点击一次设置，并继续检查真实控件。
 
