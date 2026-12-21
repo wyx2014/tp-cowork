@@ -6,6 +6,12 @@ import type { ZodType } from 'zod'
 /** Shared Host reason persisted when a scheduled slot is skipped instead of executed. */
 export const MISSED_SCHEDULE_REASON = '未能在计划时间执行，已跳过本次运行。'
 
+/** Shared Host reason persisted when a scheduled slot is skipped because platform models are unreachable. */
+export const GATEWAY_UNAVAILABLE_SKIP_REASON = '暂时无法获取平台模型配置，已跳过本次运行。'
+
+/** Shared Host reason persisted when a scheduled slot is skipped because no live model is available. */
+export const NO_AVAILABLE_MODEL_SKIP_REASON = '当前没有可用的模型，已跳过本次运行。'
+
 export class AutomationError extends RemoteError<AutomationFailureCode> {
   constructor(code: AutomationErrorCode, message: string, options?: ErrorOptions) {
     super(`automation/${code}`, message, {}, options)
