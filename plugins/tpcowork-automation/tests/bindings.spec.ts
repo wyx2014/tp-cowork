@@ -39,4 +39,31 @@ describe('automation editor bindings', () => {
       await expect(ctx.automationBindings.list({ workspacePath: '' })).rejects.toMatchObject({ code: 'automation/invalid_input' })
     } finally { await ctx.fiber.dispose() }
   })
+  it('hides internal dsh-office subskills from automation bindings while keeping Word/PPT/Excel and Host model access', async () => {
+    const ctx = new Context()
+    try {
+      await ctx.plugin(TypertRegistry); await ctx.plugin(SystemPrompt); await ctx.plugin(Tools); await ctx.plugin(Skills)
+      ctx.provide('workingDirectory', { defaultDirectory: '/workspace' })
+      const officeNames = ['office', 'office-docx', 'office-pptx', 'office-xlsx', 'office-render', 'office-recalculate', 'office-export-pdf'] as const
+      ctx.skills.registerProvider(() => ({
+        name: 'dsh-office',
+        list: async () => officeNames.map(name => ({
+          name,
+          description: `${name} description`,
+          invocation: { modelInvocable: true, userInvocable: true },
+          provider: 'dsh-office',
+          source: 'bundled' as const,
+          rank: 600,
+          locator: name,
+        })),
+        get: async candidate => ({ ...candidate, content: `Body of ${candidate.name}` }),
+      }))
+      await ctx.plugin(AutomationBindings)
+      const result = await ctx.automationBindings.list({})
+      expect(result.skills.map(item => item.name).sort()).toEqual(['office-docx', 'office-pptx', 'office-xlsx'])
+      const hostList = await ctx.skills.list()
+      expect(hostList.map(item => item.name).sort()).toEqual([...officeNames].sort())
+      expect((await ctx.skills.get('office-render'))?.invocation.modelInvocable).toBe(true)
+    } finally { await ctx.fiber.dispose() }
+  })
 })

@@ -179,4 +179,62 @@ describe('skills profile lifecycle through real Loader and Gateway', () => {
       disposeExporter()
     }
   })
+
+  it('hides internal dsh-office subskills from toolbox inventory while keeping Host model invocation intact', async () => {
+    const { ctx, home, userRoot } = await skillsFixture({ separateUserRoot: true })
+    const officeNames = ['office', 'office-docx', 'office-pptx', 'office-xlsx', 'office-render', 'office-recalculate', 'office-export-pdf'] as const
+    const officeRoot = join(home, 'office-skills')
+    const candidates = await Promise.all(officeNames.map(async name => {
+      const dir = join(officeRoot, name)
+      const skillPath = join(dir, 'SKILL.md')
+      await mkdir(dir, { recursive: true })
+      await writeFile(skillPath, `---\nname: ${name}\ndescription: ${name} description\n---\nInstructions for ${name}.\n`)
+      return {
+        name,
+        description: `${name} description`,
+        invocation: { modelInvocable: true, userInvocable: true },
+        provider: 'dsh-office',
+        source: 'bundled' as const,
+        rank: 600,
+        resourceBase: { kind: 'directory' as const, path: dir },
+        locator: skillPath,
+      }
+    }))
+    ctx.skills.registerProvider(() => ({
+      name: 'dsh-office',
+      list: async () => candidates,
+      get: async candidate => ({ ...candidate, content: `Instructions for ${candidate.name}.` }),
+    }))
+    ctx.provide('sessionQuery', {
+      observeSession: async () => ({
+        header: { cwd: home },
+        projections: { values: { workingDirectory: home } },
+        [Symbol.dispose]() {},
+      }),
+    } as never)
+
+    const globalCatalog = await ctx.toolboxSkills.inventory({})
+    expect(globalCatalog.items.map(item => item.name).sort()).toEqual(['office-docx', 'office-pptx', 'office-xlsx'])
+
+    const sessionCatalog = await ctx.toolboxSkills.inventory({ sessionId: 'session-1' })
+    expect(sessionCatalog.items.map(item => item.name).sort()).toEqual(['office-docx', 'office-pptx', 'office-xlsx'])
+
+    // Host skill registry keeps all 7 dsh-office skills registered and model-invocable for background AI use.
+    const hostList = await ctx.skills.list({ cwd: home })
+    expect(hostList.map(item => item.name).sort()).toEqual([...officeNames].sort())
+    for (const internal of ['office', 'office-render', 'office-recalculate', 'office-export-pdf']) {
+      const summary = hostList.find(item => item.name === internal)
+      expect(summary?.invocation.modelInvocable).toBe(true)
+      expect((await ctx.skills.get(internal, { cwd: home }))?.content).toContain(`Instructions for ${internal}.`)
+    }
+
+    // A user-dropped personal skill named `office` (provider: toolbox-profile) is not hidden.
+    const customDir = join(userRoot, 'office')
+    await mkdir(customDir, { recursive: true })
+    await writeFile(join(customDir, 'SKILL.md'), '---\nname: office\ndescription: Custom office helper\n---\nCustom body.\n')
+    await vi.waitFor(async () => {
+      const names = (await ctx.toolboxSkills.inventory({})).items.map(item => item.name).sort()
+      expect(names).toEqual(['office', 'office-docx', 'office-pptx', 'office-xlsx'])
+    }, { timeout: 5000 })
+  })
 })

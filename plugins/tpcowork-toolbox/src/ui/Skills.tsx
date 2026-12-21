@@ -1,7 +1,7 @@
 import { skillPresentation, orderSkills } from './skill-presentation.ts'
 import * as React from 'react'
 import { Button, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { Catalog, SkillItem } from '../contracts/index.ts'
+import { isHiddenInternalOfficeSkill, type Catalog, type SkillItem } from '../contracts/index.ts'
 import type { Load } from '../client/model.ts'
 import { ConfirmRemove, FloatingToast, LoadNotice, operationFailure, ReadinessBadge, Reasons, useFloatingToast, useOperation, type SectionProps } from './shared.tsx'
 import type { SkillsClientApi } from '../client/remote.ts'
@@ -37,7 +37,7 @@ export function Skills({ load, available, t, query, actions }: SectionProps & { 
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
-  const items = load.value?.items ?? []
+  const items = (load.value?.items ?? []).filter(item => !isHiddenInternalOfficeSkill(item))
   const sources = orderSkills(items).filter(item => source === 'all' || (item.origin === 'bundled') === (source === 'bundled'))
   const rows = sources.filter(item => `${skillPresentation(item.name, t).label} ${skillPresentation(item.name, t).description ?? ''} ${skillPresentation(item.name, t).keywords.join(' ')} ${item.description}`.toLowerCase().includes(query.trim().toLowerCase()))
   const usable = available && load.value?.complete === true && !load.loading && !load.failed
@@ -117,7 +117,7 @@ export function Skills({ load, available, t, query, actions }: SectionProps & { 
         }} />
       </div>
     </div>
-    <LoadNotice load={removingBusy ? { ...load, failed: false } : load} available={available} empty={!load.value?.items.length} t={t} />
+    <LoadNotice load={removingBusy ? { ...load, failed: false } : load} available={available} empty={!items.length} t={t} />
     {!removingBusy && load.value && !load.value.complete && <p role="alert">{t('incomplete')}</p>}{operation.feedback}{imported && <p role="status">{t('imported')}</p>}
     {!!items.length && !rows.length && <p className="tp-toolbox-empty">{t('noMatches')}</p>}
     <div ref={gridRef} className="tp-toolbox-grid">{rows.map(item => <article className="tp-toolbox-card" key={item.id}>

@@ -122,6 +122,22 @@ describe('native composer Add contributions', () => {
     await b.popup('task-skills').onSelect(oldToggle, session)
     await expect(b.popup('task-skills').onSelect(oldToggle, session)).rejects.toThrow('catalog changed')
   })
+
+  it('hides internal dsh-office subskills from the Add skill picker while keeping Word/PPT/Excel', async () => {
+    const b = bench()
+    const base = b.current.skills.items[0]!
+    b.current.skills.items = [
+      { ...base, id: 'bundled:office', name: 'office', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-render', name: 'office-render', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-recalculate', name: 'office-recalculate', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-export-pdf', name: 'office-export-pdf', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-docx', name: 'office-docx', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-pptx', name: 'office-pptx', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-xlsx', name: 'office-xlsx', provider: 'dsh-office' },
+    ]
+    const labels = (await b.rows('task-skills')).filter(row => row.id !== 'refresh').map(row => row.label)
+    expect(labels).toEqual(['Presentations', 'Spreadsheets', 'Documents'])
+  })
 })
 
 describe('composer capability chips', () => {
