@@ -156,7 +156,7 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
       if (!skipLeadMcp) {
         const runtime = this.ctx.get('toolboxMcpRuntime')
         if (!runtime) throw new Error('toolbox/mcp-runtime-unavailable')
-        const lease = await runtime.openTask(context, agent.ctx, signal)
+        const lease = await runtime.openTask(context, agent.ctx, signal, context.team ? { bestEffort: true } : undefined)
         const revoked = () => {
           if (!signal.aborted) this.ctx.experts.revoke(agent)
         }
@@ -201,7 +201,7 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
         : item),
     }
     const mcpChoices = normalizedMcp.items.map(item => ({
-      id: item.id, label: item.label, origin: item.origin, managed: item.managed, configRevision: item.configRevision,
+      id: item.id, label: item.label, origin: item.origin, managed: item.managed, roles: item.roles, configRevision: item.configRevision,
       installed: item.installed, enabled: item.enabled, credentials: item.credentials,
       readiness: { state: item.readiness.state, reasons: item.readiness.reasons },
     }))
@@ -250,7 +250,11 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
     }
     for (const pin of context.mcp) {
       const item = inventory.mcp.items.find(item => item.id === pin.id)
-      if (!inventory.mcp.complete || !item?.installed || !item.enabled || item.readiness.state !== 'ready' || !matchesMcpPin(item, pin)) throw new Error('toolbox/pinned-mcp-changed')
+      // Expert team runs mount MCPs with best-effort per-server isolation, so a transient runtime
+      // error on one pinned server must not abort Lead delivery or follow-ups; disable, removal,
+      // blocked credentials, or configRevision/endpoint changes still reject strictly.
+      const stateAllowed = item?.readiness.state === 'ready' || (Boolean(context.team) && item?.readiness.state === 'error')
+      if (!inventory.mcp.complete || !item?.installed || !item.enabled || !stateAllowed || !matchesMcpPin(item, pin)) throw new Error('toolbox/pinned-mcp-changed')
     }
     if (context.team && !inventory.teams.items.some(item => item.id === context.team?.id && item.version === context.team.version && item.workflowId === context.team.workflowId && item.enabled && item.readiness.state === 'ready')) throw new Error('toolbox/pinned-team-changed')
   }

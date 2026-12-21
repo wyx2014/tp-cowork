@@ -18,6 +18,8 @@ export interface McpItem {
   origin: 'bundled' | 'custom'
   managed?: true
   authMode?: 'none' | 'fixed' | 'hub-token'
+  /** Normalized lowercase role tags assigned by SkillHub (e.g. `['finance_suite']`); empty when untagged. */
+  roles: readonly string[]
   configRevision: number
   installed: boolean
   enabled: boolean

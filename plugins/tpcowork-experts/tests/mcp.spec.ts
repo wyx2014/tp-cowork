@@ -1,3 +1,4 @@
+import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,8 +19,8 @@ it.each(['success', 'cancel', 'revoke'] as const)('native MCP scopes on the lead
   const leases: Awaited<ReturnType<ToolboxMcp['openTask']>>[] = []
   const runtime = h.ctx.get('toolboxMcpRuntime')!
   const open = runtime.openTask.bind(runtime)
-  vi.spyOn(runtime, 'openTask').mockImplementation(async (context, ctx, signal) => {
-    const lease = await open(context, ctx, signal)
+  vi.spyOn(runtime, 'openTask').mockImplementation(async (context, ctx, signal, options) => {
+    const lease = await open(context, ctx, signal, options)
     opened.push(context.sessionId); leases.push(lease)
     return lease
   })
@@ -163,5 +164,86 @@ it('keeps fixed gateway-MCP expert team sessions usable across restart for both 
   } finally {
     await http1.close()
     await http2.close()
+  }
+})
+
+it('isolates broken MCPs during expert team runs (partial failure, all-failed degradation, and mid-run single-server error)', async () => {
+  const healthyA = await startHttpMcpFixture()
+  const healthyB = await startHttpMcpFixture()
+  const brokenServer = createServer((_req, res) => {
+    res.writeHead(401, { 'Content-Type': 'text/plain' }).end('Unauthorized')
+  })
+  await new Promise<void>(resolve => brokenServer.listen(0, '127.0.0.1', resolve))
+  const brokenUrl = `http://127.0.0.1:${(brokenServer.address() as { port: number }).port}/mcp`
+  try {
+    // 1. 1 broken MCP + 1 healthy MCP -> healthy mounts & works, broken skipped cleanly, run succeeds with status notice.
+    const h1 = await fixture({ mcp: true })
+    const now = Date.now()
+    h1.ctx.toolboxMcpRuntime.setGatewayMcps!([
+      { name: 'fin_healthy', label: '健康金融源', endpoint: healthyA.url, query: {}, headers: {}, roles: ['finance_suite'], expiresAt: now + 60_000 },
+      { name: 'fin_dead', label: '失效金融源', endpoint: brokenUrl, query: {}, headers: {}, roles: ['finance_suite'], expiresAt: now + 60_000 },
+    ])
+    const inv1 = await h1.ctx.toolboxTasks.selection({ sessionId: h1.agent.id })
+    const team1 = inv1.teams.items.find(item => item.id === 'asset-research-team')!
+    await h1.ctx.toolboxTasks.submit({
+      message: { sessionId: h1.agent.id, requestId: 'partial-mcp-1' as never, mode: 'queue', content: [{ type: 'text', text: '研究测试公司材料。' }], clientTimeZone: 'Asia/Shanghai' },
+      selection: { expectedRevision: inv1.revision, team: { id: team1.id, version: team1.version, workflowId: team1.workflowId }, skillIds: [], mcpIds: ['fin_dead', 'fin_healthy'] },
+    }, new AbortController().signal)
+    const res1 = await h1.wait()
+    expect(res1.status, JSON.stringify(res1.run)).toBe('completed')
+    const preflightReq1 = h1.adapter.requests.find(req => JSON.stringify(req.messages).includes('阶段任务：研究前置定级（Preflight）'))
+    expect(preflightReq1).toBeDefined()
+    expect(preflightReq1?.tools?.some(t => t.name === 'mcp__fin_healthy__ping')).toBe(true)
+    expect(preflightReq1?.tools?.some(t => t.name.startsWith('mcp__fin_dead__'))).toBe(false)
+    const preflightText1 = JSON.stringify(preflightReq1?.messages)
+    expect(preflightText1).toContain('【金融 MCP 挂载状态说明】')
+    expect(preflightText1).toContain('健康金融源 (fin_healthy)')
+    expect(preflightText1).toContain('失效金融源 (fin_dead)')
+
+    // 2. All pinned MCPs fail -> run degrades gracefully without throwing toolbox/mcp-task-unavailable or experts/mcp_revoked.
+    const h2 = await fixture({ mcp: true })
+    h2.ctx.toolboxMcpRuntime.setGatewayMcps!([
+      { name: 'fin_dead_only', label: '失效金融源', endpoint: brokenUrl, query: {}, headers: {}, roles: ['finance_suite'], expiresAt: now + 60_000 },
+    ])
+    const inv2 = await h2.ctx.toolboxTasks.selection({ sessionId: h2.agent.id })
+    const team2 = inv2.teams.items.find(item => item.id === 'asset-research-team')!
+    await h2.ctx.toolboxTasks.submit({
+      message: { sessionId: h2.agent.id, requestId: 'all-fail-mcp-1' as never, mode: 'queue', content: [{ type: 'text', text: '研究测试公司材料。' }], clientTimeZone: 'Asia/Shanghai' },
+      selection: { expectedRevision: inv2.revision, team: { id: team2.id, version: team2.version, workflowId: team2.workflowId }, skillIds: [], mcpIds: ['fin_dead_only'] },
+    }, new AbortController().signal)
+    const res2 = await h2.wait()
+    expect(res2.status, JSON.stringify(res2.run)).toBe('completed')
+    const preflightReq2 = h2.adapter.requests.find(req => JSON.stringify(req.messages).includes('阶段任务：研究前置定级（Preflight）'))
+    expect(JSON.stringify(preflightReq2?.messages)).toContain('本次已选金融数据 MCP 均连接失败')
+    expect(JSON.stringify(preflightReq2?.messages)).toContain('失效金融源 (fin_dead_only)')
+
+    // 3. Mid-run error on 1 of 2 mounted MCPs -> does NOT revoke/kill the expert team run.
+    const h3 = await fixture({ mcp: true })
+    h3.ctx.toolboxMcpRuntime.setGatewayMcps!([
+      { name: 'fin_a', label: '金融源 A', endpoint: healthyA.url, query: {}, headers: {}, roles: ['finance_suite'], expiresAt: now + 60_000 },
+      { name: 'fin_b', label: '金融源 B', endpoint: healthyB.url, query: {}, headers: {}, roles: ['finance_suite'], expiresAt: now + 60_000 },
+    ])
+    let emittedMidRunError = false
+    h3.ctx.on('workflow/agent-start', () => {
+      if (!emittedMidRunError) {
+        emittedMidRunError = true
+        h3.ctx.emit('mcp/connection-status', { serverName: 'fin_a', state: 'error', generation: 2, toolCount: 0, observedAt: Date.now() })
+      }
+    })
+    const inv3 = await h3.ctx.toolboxTasks.selection({ sessionId: h3.agent.id })
+    const team3 = inv3.teams.items.find(item => item.id === 'asset-research-team')!
+    await h3.ctx.toolboxTasks.submit({
+      message: { sessionId: h3.agent.id, requestId: 'midrun-err-mcp-1' as never, mode: 'queue', content: [{ type: 'text', text: '研究测试公司材料。' }], clientTimeZone: 'Asia/Shanghai' },
+      selection: { expectedRevision: inv3.revision, team: { id: team3.id, version: team3.version, workflowId: team3.workflowId }, skillIds: [], mcpIds: ['fin_a', 'fin_b'] },
+    }, new AbortController().signal)
+    const res3 = await h3.wait()
+    expect(emittedMidRunError).toBe(true)
+    expect(res3.status, JSON.stringify(res3.run)).toBe('completed')
+    expect(res3.run!.code).toBeUndefined()
+  } finally {
+    brokenServer.closeAllConnections()
+    await new Promise<void>(resolve => brokenServer.close(() => resolve()))
+    await healthyA.close()
+    await healthyB.close()
   }
 })

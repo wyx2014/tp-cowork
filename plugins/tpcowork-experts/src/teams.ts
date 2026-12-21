@@ -7,6 +7,7 @@ import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { TeamItem } from '../../tpcowork-toolbox/src/contracts/teams.ts'
 
 const mcpId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
+const mcpRole = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)
 const role = z.object({
   id: z.string().regex(/^[a-z-]+$/),
   name: z.string(),
@@ -44,7 +45,8 @@ const definition = z.object({
   concurrency: z.number().int().min(1).max(4),
   phases: z.array(z.string()),
   members: z.array(role),
-  optionalMcpIds: z.array(mcpId),
+  optionalMcpIds: z.array(mcpId).default([]),
+  optionalMcpRoles: z.array(mcpRole).default([]),
   promptsDir: z.string().min(1).optional(),
   preflight: stageRef.optional(),
   synthesis: stageRef.optional(),
@@ -201,7 +203,7 @@ export function teamItem(team: TeamDefinition, ready: boolean): TeamItem {
   return {
     id: team.id, version: team.version, workflowId: team.workflowId, name: team.name, enabled: true,
     members: team.members.map(({ id, name, phase, goal }) => ({ id, name, phase, goal })),
-    requiredSkillIds: [], optionalMcpIds: team.optionalMcpIds,
+    requiredSkillIds: [], optionalMcpIds: team.optionalMcpIds, optionalMcpRoles: team.optionalMcpRoles,
     readiness: {
       state: ready ? 'ready' : 'blocked',
       reasons: ready ? [] : [{ code: 'runtime_unavailable', message: '请启用 TP Cowork workflow、spawn subagent 和文件交付能力。' }],
@@ -261,7 +263,7 @@ const sanitizeStem = (raw) => {
 };
 const mcpSummary = rt.selectedMcp.length
   ? rt.selectedMcp.map(item => item.label + ' (' + item.id + ')').join('、')
-  : '无（本次未选择聚源/同花顺 iFinD/财汇等机构金融 MCP）';
+  : '无（本次未选择金融数据 MCP）';
 const capList = [
   'web_search: ' + (rt.capabilities.webSearch ? '工具已注册（调用失败时请降级）' : '不可用'),
   'web_fetch: ' + (rt.capabilities.webFetch ? '可用' : '不可用'),

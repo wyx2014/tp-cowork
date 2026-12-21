@@ -582,9 +582,10 @@ describe('toolbox user paths', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use team' }))
     expect(api.prepareTeam).toHaveBeenCalledWith(current.teams.items[0], t('stockResearchPrompt'))
     expect(api.mcpCreate).not.toHaveBeenCalled()
-    // When no financial connector is ready, show graceful fallback guidance
+    // When no financial connector is ready, show graceful generic fallback guidance
     view.rerender(React.createElement(Teams, { load: { value: current.teams, failed: false, loading: false }, available: true, mcp: { ...current.mcp, items: [] }, query: '', t, actions: api }))
-    expect(screen.getByTestId('team-connector-hint').textContent).toContain('Juyuan / iFinD / Caihui')
+    expect(screen.getByTestId('team-connector-hint').textContent).toContain('No ready financial data MCP detected')
+    expect(screen.getByTestId('team-connector-hint').textContent).not.toMatch(/Juyuan|iFinD|Caihui/i)
   })
   it('loads store details and installs the exact version through the shared installer', async () => {
     const api = actions()

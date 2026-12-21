@@ -1425,4 +1425,158 @@ describe('MCP profile management and native runtime', () => {
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
   })
+
+  it('refreshes inventory and emits toolbox/changed on role-only gateway updates without churning configRevision or active leases', async () => {
+    const http = await startHttpMcpFixture()
+    try {
+      const { ctx, service, agent } = await setup([])
+      const changes: unknown[] = []
+      ctx.on('toolbox/changed', event => changes.push(event))
+      const expiresAt = Date.now() + 60_000
+      const baseConn = {
+        name: 'fin_vendor',
+        endpoint: http.url,
+        label: '金融数据服务',
+        query: {},
+        headers: {},
+        authMode: 'none' as const,
+        source: 'skillhub' as const,
+        expiresAt,
+      }
+
+      service.setGatewayMcps([{ ...baseConn, roles: [] }])
+      const inv1 = await service.inventory()
+      expect(inv1.items).toMatchObject([{ id: 'fin_vendor', roles: [] }])
+      const rev1 = inv1.items[0]!.configRevision
+
+      const a = agent('role-update-agent')
+      const lease = await service.openTask(
+        { ...task('role-update-agent', []), mcp: [{ id: 'fin_vendor', managed: true, configRevision: rev1 }] },
+        a.scope.ctx,
+        new AbortController().signal,
+      )
+      changes.length = 0
+
+      // Adding finance_suite role updates inventory and emits toolbox/changed while preserving configRevision and active lease.
+      service.setGatewayMcps([{ ...baseConn, roles: [' Finance_Suite ', 'finance_suite'] }])
+      await vi.waitFor(() => expect(changes.length).toBeGreaterThanOrEqual(1))
+      const inv2 = await service.inventory()
+      expect(inv2.items).toMatchObject([{ id: 'fin_vendor', roles: ['finance_suite'], configRevision: rev1 }])
+      expect(lease.signal.aborted).toBe(false)
+
+      // Identical normalized roles must not emit redundant toolbox/changed.
+      changes.length = 0
+      service.setGatewayMcps([{ ...baseConn, roles: ['finance_suite'] }])
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(changes).toHaveLength(0)
+
+      // Removing finance_suite role emits toolbox/changed while still preserving configRevision and active lease.
+      service.setGatewayMcps([{ ...baseConn, roles: [] }])
+      await vi.waitFor(() => expect(changes.length).toBeGreaterThanOrEqual(1))
+      const inv3 = await service.inventory()
+      expect(inv3.items).toMatchObject([{ id: 'fin_vendor', roles: [], configRevision: rev1 }])
+      expect(lease.signal.aborted).toBe(false)
+
+      await lease.close()
+    } finally {
+      await http.close()
+    }
+  })
+
+  it('isolates startup failures, all-failed degradation, and mid-run single-server errors under openTask bestEffort: true', async () => {
+    const healthyA = await startHttpMcpFixture()
+    const healthyB = await startHttpMcpFixture()
+    const brokenServer = createServer((_req, res) => {
+      res.writeHead(401, { 'Content-Type': 'text/plain' }).end('Unauthorized TOP_SECRET_TOKEN_XYZ')
+    })
+    await new Promise<void>(resolve => brokenServer.listen(0, '127.0.0.1', resolve))
+    const brokenAddr = brokenServer.address() as { port: number }
+    const brokenUrl = `http://127.0.0.1:${brokenAddr.port}/mcp`
+    try {
+      const { ctx, service, agent, call } = await setup([])
+      const diagLogs: Array<Record<string, unknown>> = []
+      ctx.provide('tpcoworkDiagnostics' as never, {
+        log: (entry: Record<string, unknown>) => { diagLogs.push(entry) },
+        maskSecrets: (text: string) => text,
+      })
+      const expiresAt = Date.now() + 60_000
+      service.setGatewayMcps([
+        { name: 'fin_ok_a', endpoint: healthyA.url, label: '金融源 A', query: {}, headers: {}, roles: ['finance_suite'], expiresAt },
+        { name: 'fin_ok_b', endpoint: healthyB.url, label: '金融源 B', query: {}, headers: {}, roles: ['finance_suite'], expiresAt },
+        { name: 'fin_broken', endpoint: brokenUrl, label: '已过期源', query: { token: 'TOP_SECRET_TOKEN_XYZ' }, headers: {}, roles: ['finance_suite'], expiresAt },
+      ])
+      const inv = await service.inventory()
+      const rev = (id: string) => inv.items.find(item => item.id === id)!.configRevision
+
+      // 1. 1 broken + 1 healthy under bestEffort: true -> healthy mounts & works, broken skipped with redacted warning.
+      const a = agent('best-effort-partial')
+      const leasePartial = await service.openTask(
+        {
+          ...task('best-effort-partial', []),
+          mcp: [
+            { id: 'fin_broken', managed: true, configRevision: rev('fin_broken') },
+            { id: 'fin_ok_a', managed: true, configRevision: rev('fin_ok_a') },
+          ],
+        },
+        a.scope.ctx,
+        new AbortController().signal,
+        { bestEffort: true },
+      )
+      expect(leasePartial.signal.aborted).toBe(false)
+      expect(leasePartial.connectedServers).toEqual([{ id: 'fin_ok_a', label: '金融源 A' }])
+      expect(leasePartial.failedServers).toEqual([
+        { id: 'fin_broken', label: '已过期源', reason: '认证失败，请检查凭证或访问权限。' },
+      ])
+      expect((await call('mcp__fin_ok_a__ping', a.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+      expect((await call('mcp__fin_broken__ping', a.key)).isError).toBe(true)
+      expect(JSON.stringify(diagLogs)).not.toContain('TOP_SECRET_TOKEN_XYZ')
+      await leasePartial.close()
+
+      // 2. All pinned MCPs fail under bestEffort: true -> valid non-aborted lease with 0 connected servers.
+      const b = agent('best-effort-all-fail')
+      const leaseAllFail = await service.openTask(
+        { ...task('best-effort-all-fail', []), mcp: [{ id: 'fin_broken', managed: true, configRevision: rev('fin_broken') }] },
+        b.scope.ctx,
+        new AbortController().signal,
+        { bestEffort: true },
+      )
+      expect(leaseAllFail.signal.aborted).toBe(false)
+      expect(leaseAllFail.connectedServers).toEqual([])
+      expect(leaseAllFail.failedServers).toHaveLength(1)
+      expect(leaseAllFail.failedServers![0]!.id).toBe('fin_broken')
+      await leaseAllFail.close()
+
+      // 3. Mid-run error on 1 of 2 mounted MCPs -> detaches ONLY the failed server, preserves sibling & lease.signal;
+      // real external teardown (setGatewayMcps([])) still aborts lease.signal.
+      const c = agent('best-effort-midrun')
+      const leaseMid = await service.openTask(
+        {
+          ...task('best-effort-midrun', []),
+          mcp: [
+            { id: 'fin_ok_a', managed: true, configRevision: rev('fin_ok_a') },
+            { id: 'fin_ok_b', managed: true, configRevision: rev('fin_ok_b') },
+          ],
+        },
+        c.scope.ctx,
+        new AbortController().signal,
+        { bestEffort: true },
+      )
+      expect((await call('mcp__fin_ok_a__ping', c.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+      expect((await call('mcp__fin_ok_b__ping', c.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+      ctx.emit('mcp/connection-status', { serverName: 'fin_ok_a', state: 'error', generation: 2, toolCount: 0, observedAt: Date.now() })
+      await vi.waitFor(async () => expect((await call('mcp__fin_ok_a__ping', c.key)).isError).toBe(true))
+      expect(leaseMid.signal.aborted).toBe(false)
+      expect((await call('mcp__fin_ok_b__ping', c.key)).value).toMatchObject({ content: [{ text: 'pong' }] })
+
+      // Real external revocation (logout / catalog removal) still aborts the best-effort lease immediately.
+      service.setGatewayMcps([])
+      await vi.waitFor(() => expect(leaseMid.signal.aborted).toBe(true))
+      await leaseMid.close()
+    } finally {
+      brokenServer.closeAllConnections()
+      await new Promise<void>(resolve => brokenServer.close(() => resolve()))
+      await healthyA.close()
+      await healthyB.close()
+    }
+  })
 })

@@ -92,73 +92,62 @@ describe('toolbox draft and authoritative admission', () => {
     model.live(); await model.refresh()
     expect(model.state.getSnapshot()).toMatchObject({ connection: 'live', skills: { failed: false }, choices: { s1: { unavailable: false } } })
   })
-  it('preselects ready matching financial MCP connectors (including _newapi aliases) and skips unready/invisible ones', async () => {
+  it('preselects ready MCP connectors matching optionalMcpRoles and skips untagged, blocked, or disabled ones', async () => {
     const { current, model } = bench()
     await model.refresh()
     const base = current.mcp.items[0]!
     const items = [
-      { ...base, id: 'juyuan_api_newapi', label: '聚源 API 网关', enabled: true, installed: true, readiness: { state: 'ready' as const, reasons: [] } },
-      { ...base, id: 'caihui_mcp', label: '财汇 MCP', enabled: true, installed: true, readiness: { state: 'blocked' as const, reasons: [{ code: 'missing_credentials', message: 'missing' }] } },
-      { ...base, id: 'juyuan', label: '聚源（已停用）', enabled: false, installed: true, readiness: { state: 'ready' as const, reasons: [] } },
-      { ...base, id: 'other_mcp', label: '其他连接器', enabled: true, installed: true, readiness: { state: 'ready' as const, reasons: [] } },
+      { ...base, id: 'fin_vendor_a', label: '金融源 A', roles: ['Finance_Suite'], enabled: true, installed: true, readiness: { state: 'ready' as const, reasons: [] } },
+      { ...base, id: 'fin_vendor_blocked', label: '金融源 B（未就绪）', roles: ['finance_suite'], enabled: true, installed: true, readiness: { state: 'blocked' as const, reasons: [{ code: 'missing_credentials', message: 'missing' }] } },
+      { ...base, id: 'fin_vendor_disabled', label: '金融源 C（已停用）', roles: ['finance_suite'], enabled: false, installed: true, readiness: { state: 'ready' as const, reasons: [] } },
+      { ...base, id: 'juyuan_api_newapi', label: '未打标签的旧网关', roles: [], enabled: true, installed: true, readiness: { state: 'ready' as const, reasons: [] } },
+      { ...base, id: 'other_mcp', label: '其他连接器', roles: ['office'], enabled: true, installed: true, readiness: { state: 'ready' as const, reasons: [] } },
     ]
-    const team = { ...current.teams.items[0]!, optionalMcpIds: ['juyuan_api', 'juyuan', 'caihui_mcp'] }
-    expect(matchingReadyTeamMcps(team, items).map(item => item.id)).toEqual(['juyuan_api_newapi'])
+    const team = { ...current.teams.items[0]!, optionalMcpIds: [], optionalMcpRoles: ['finance_suite'] }
+    expect(matchingReadyTeamMcps(team, items).map(item => item.id)).toEqual(['fin_vendor_a'])
     model.state.update(s => { s.mcp.value = { ...current.mcp, items } })
     model.prepareTeam('s-auto', team)
-    expect(model.state.getSnapshot().choices['s-auto']!.draft.mcpIds).toEqual(['juyuan_api_newapi'])
+    expect(model.state.getSnapshot().choices['s-auto']!.draft.mcpIds).toEqual(['fin_vendor_a'])
   })
-  it('preselects real gateway Juyuan and core stock iFinD MCPs while skipping non-equity MCPs and blocked entries', async () => {
+  it('preselects multiple finance_suite MCPs (including checking with zero reasons) and explicit exact optionalMcpIds without legacy prefix hacks', async () => {
     const { current, model } = bench()
     await model.refresh()
     const base = current.mcp.items[0]!
-    const ready = (id: string, label: string, state: 'ready' | 'checking' = 'ready') => ({
-      ...base, id, label, enabled: true, installed: true, managed: true, origin: 'bundled' as const,
+    const ready = (id: string, label: string, roles: string[], state: 'ready' | 'checking' = 'ready') => ({
+      ...base, id, label, roles, enabled: true, installed: true, managed: true as const, origin: 'bundled' as const,
       readiness: { state, reasons: [] },
     })
     const items = [
-      ready('juyuan-ds-mcp', '聚源金融数据', 'ready'),
-      ready('ifind-ds-stock-mcp', '同花顺 iFinD A股', 'checking'),
-      ready('ifind-ds-global-stock-mcp', '同花顺 iFinD 全球股', 'ready'),
-      ready('ifind-ds-mcp', '同花顺 iFinD 基础', 'ready'),
-      ready('ifind-ds-news-mcp', '同花顺 iFinD 资讯', 'ready'),
-      ready('ifind-ds-edb-mcp', '同花顺宏观 EDB', 'ready'),
-      ready('ifind-ds-index-mcp', '同花顺指数', 'ready'),
-      ready('ifind-ds-bond-mcp', '同花顺债券', 'ready'),
-      ready('ifind-ds-fund-mcp', '同花顺基金', 'ready'),
-      ready('ifind-kuaicha-enterprise-mcp', '同花顺企查查', 'ready'),
-      ready('ifind-hexin-law-mcp', '同花顺法规', 'ready'),
-      ready('ifind-watchlist-mcp', '同花顺自选', 'ready'),
-      ready('ifind-ds-futures-mcp', '同花顺期货', 'ready'),
-      ready('ifind-help-mcp', '同花顺帮助', 'ready'),
-      ready('caihui-ds-mcp', '财汇网关', 'ready'),
-      { ...ready('ifind-ds-stock-mcp_blocked', '被阻断', 'checking'), id: 'juyuan-blocked', readiness: { state: 'checking' as const, reasons: [{ code: 'missing_credentials', message: 'missing' }] } },
+      ready('provider-a-stock', '金融源 A 股票', ['finance_suite'], 'ready'),
+      ready('provider-b-global', '金融源 B 全球', ['finance_suite', 'news'], 'checking'),
+      ready('provider-c-news', '非金融源', ['news'], 'ready'),
+      ready('juyuan-ds-mcp', '未打标聚源', [], 'ready'),
+      ready('explicit-custom', '显式 ID 连接器', [], 'ready'),
+      { ...ready('provider-blocked', '被阻断', ['finance_suite'], 'checking'), readiness: { state: 'checking' as const, reasons: [{ code: 'missing_credentials', message: 'missing' }] } },
     ]
-    const team = {
+    const roleOnlyTeam = {
       ...current.teams.items[0]!,
-      optionalMcpIds: [
-        'juyuan-ds-mcp', 'juyuan_api', 'juyuan', 'caihui_mcp', 'caihui',
-        'ifind-ds-stock-mcp', 'ifind-ds-global-stock-mcp', 'ifind-ds-mcp', 'ifind-ds-news-mcp',
-      ],
+      optionalMcpIds: [],
+      optionalMcpRoles: ['finance_suite'],
     }
-    expect(matchingReadyTeamMcps(team, items).map(item => item.id)).toEqual([
-      'juyuan-ds-mcp',
-      'ifind-ds-stock-mcp',
-      'ifind-ds-global-stock-mcp',
-      'ifind-ds-mcp',
-      'ifind-ds-news-mcp',
-      'caihui-ds-mcp',
+    expect(matchingReadyTeamMcps(roleOnlyTeam, items).map(item => item.id)).toEqual([
+      'provider-a-stock',
+      'provider-b-global',
     ])
     model.state.update(s => { s.mcp.value = { ...current.mcp, items } })
-    model.prepareTeam('s-gateway', team)
+    model.prepareTeam('s-gateway', roleOnlyTeam)
     expect(model.state.getSnapshot().choices['s-gateway']!.draft.mcpIds).toEqual([
-      'juyuan-ds-mcp',
-      'ifind-ds-stock-mcp',
-      'ifind-ds-global-stock-mcp',
-      'ifind-ds-mcp',
-      'ifind-ds-news-mcp',
-      'caihui-ds-mcp',
+      'provider-a-stock',
+      'provider-b-global',
     ])
+
+    // Explicit optionalMcpIds matches exact ID only (no prefix/family or _newapi alias matching).
+    const explicitTeam = {
+      ...current.teams.items[0]!,
+      optionalMcpIds: ['juyuan', 'explicit-custom'],
+      optionalMcpRoles: [],
+    }
+    expect(matchingReadyTeamMcps(explicitTeam, items).map(item => item.id)).toEqual(['explicit-custom'])
   })
   it('prepares a team without executing it, retains native request fields and fixes accepted choices', async () => {
     const { current, remote, model } = bench()
