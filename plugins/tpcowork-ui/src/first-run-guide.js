@@ -268,8 +268,8 @@ const PASS_LOWER_WAVES_B = [
 
 /**
  * Interactive 3D lanyard Partner Pass onboarding experience rendered in `shell.overlay`.
- * Front: TP Cowork partner identity with waving pet portrait, holographic seal, iridescent whale
- * fluke, barcode, serial, woven twill lanyard, brushed steel clamp, and dual slot links.
+ * Front: TP Cowork partner identity with waving pet portrait, holographic seal, barcode, serial,
+ * woven twill lanyard, brushed steel clamp, and dual slot links.
  * Back: live preference controls for Language, Theme, and Text size wired directly to DSH stores.
  * Dragging swings and twists the badge; releasing settles back to rest and stops rAF cleanly.
  */
@@ -651,10 +651,8 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         cast.style.transform = `translateY(284px) perspective(1160px) translateY(-270px) translate3d(${x}px,${y}px,${z}px) rotateZ(${-p.b}rad) rotateX(${p.a}rad) rotateY(${p.y}rad) translate(-150px,13px)`;
         cast.style.opacity = String(1 - 0.39 * Math.abs(p.u[2]));
         const offset = p.n[0] * side + p.a * 0.45 + x / 350;
-        card.style.setProperty('--tpcowork-pass-foil-hue', `${offset * 185}deg`);
         card.style.setProperty('--tpcowork-pass-light-x', `${offset * 82}px`);
         card.style.setProperty('--tpcowork-pass-holo', `${16 + offset * 275}deg`);
-        card.style.setProperty('--tpcowork-pass-fluke', String((p.dark ? 0.68 : 0.91) + 0.21 * Math.abs(p.u[2])));
         card.style.setProperty('--tpcowork-pass-lines', p.dark ? '0.47' : '1');
         card.style.setProperty('--tpcowork-pass-light', String((p.dark ? 0.21 : 0.77) + 0.26 * Math.abs(p.u[2])));
         card.style.setProperty('--tpcowork-pass-shade1', String(passClamp(-offset * 0.19, 0, 0.23)));
@@ -1306,28 +1304,6 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
               h('span', { className: 'tpcowork-pass-message' },
                 h('span', null, t('guidePassHello')),
                 h('span', null, t('guidePassOpen'))),
-              h('svg', { className: 'tpcowork-pass-fluke', viewBox: '0 0 52 43', 'aria-hidden': true, fill: 'none' },
-                h('defs', null,
-                  h('linearGradient', { id: 'tpcowork-pass-foil', x1: 0.01, y1: 0, x2: 0.94, y2: 0.42 },
-                    h('stop', { stopColor: '#fffdee' }),
-                    h('stop', { offset: '0.14', stopColor: '#ffd5f3' }),
-                    h('stop', { offset: '0.32', stopColor: '#cceaff' }),
-                    h('stop', { offset: '0.56', stopColor: '#b4f8ff' }),
-                    h('stop', { offset: '0.78', stopColor: '#b6ccff' }),
-                    h('stop', { offset: '1', stopColor: '#f5d9ff' })),
-                  h('linearGradient', { id: 'tpcowork-pass-foiledge', x1: 0, y1: 0.1, x2: 0.95, y2: 0.32 },
-                    h('stop', { stopColor: '#fffde8' }),
-                    h('stop', { offset: '0.28', stopColor: '#fff3ff' }),
-                    h('stop', { offset: '0.59', stopColor: '#d6fcff' }),
-                    h('stop', { offset: '1', stopColor: '#fff' }))),
-                h('path', {
-                  d: 'M2 4C9 10 19 5 25.7 14C31 6 41 10 49 2C48 13 43 18 35 21C28 24 29 32 14 40C22 31 21 25 15 22C8 19 3 15 2 4Z',
-                  fill: 'url(#tpcowork-pass-foil)',
-                  stroke: 'url(#tpcowork-pass-foiledge)',
-                  strokeLinejoin: 'round',
-                  strokeWidth: '0.58',
-                }),
-                h('path', { d: 'M3 5Q17 12 25.6 14.4Q19 7 3 5M49 2Q44 16 31 22Q46 18 49 2', fill: 'white', opacity: '0.26' })),
               h('span', { className: 'tpcowork-pass-credentials', 'aria-hidden': true },
                 h('svg', { className: 'tpcowork-pass-barcode', viewBox: '0 0 73 18', preserveAspectRatio: 'none', fill: 'currentColor' },
                   h('path', { d: 'M0 0h1v18H0zM3 0h1v18H3zM5 0h2v18H5zM9 0h1v18H9zM13 0h3v18h-3zM17 0h1v18h-1zM20 0h1v18h-1zM23 0h2v18h-2zM27 0h1v18h-1zM31 0h2v18h-2zM35 0h1v18h-1zM38 0h3v18h-3zM43 0h1v18h-1zM46 0h2v18h-2zM50 0h1v18h-1zM53 0h3v18h-3zM59 0h1v18h-1zM62 0h1v18h-1zM65 0h2v18h-2zM69 0h1v18h-1zM71 0h2v18h-2z' })),
@@ -1389,13 +1365,8 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
                 h('legend', null,
                   h('svg', { viewBox: '0 0 24 24', 'aria-hidden': true },
                     h('use', { href: '#tpcowork-pass-type' })),
-                  h('span', null, t('guidePrefFont')),
-                  h('span', {
-                    className: 'tpcowork-pass-pts',
-                    'data-testid': 'guide-font-size-value',
-                    'aria-hidden': true,
-                  }, `${activeFontSize} px`)),
-                h('div', { className: 'tpcowork-pass-options tpcowork-pass-sizes' },
+                  h('span', null, t('guidePrefFont'))),
+                h('div', { className: 'tpcowork-pass-options' },
                   FIRST_RUN_FONT_SIZES.map(px => h('label', { key: px },
                     h('input', {
                       type: 'radio',
@@ -1406,7 +1377,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
                       tabIndex: reverse ? undefined : -1,
                       onChange: () => handlePreferenceChange(() => theme.chooseFontSize(px)),
                     }),
-                    h('span', { style: { '--tpcowork-pass-sample': `${px}px` } }, t(`guideFont_${px}`))))))),
+                    h('span', null, t(`guideFont_${px}`))))))),
               h('span', { className: 'tpcowork-pass-ink-shade', 'aria-hidden': true })))),
           h('canvas', { ref: hardwareRef, className: 'tpcowork-pass-hardware', 'data-testid': 'guide-hardware', 'aria-hidden': true }),
           h('div', { ref: gripRef, className: 'tpcowork-pass-grip', 'data-testid': 'guide-grip', 'aria-hidden': true }))),

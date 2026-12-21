@@ -1421,21 +1421,11 @@ body[data-tpcowork-ui] .tpcowork-pass-message {
 }
 body[data-tpcowork-ui] .tpcowork-pass-message span {
   display: block;
-  max-width: 202px;
   white-space: nowrap;
 }
 body[data-tpcowork-ui] .tpcowork-guide:lang(en) .tpcowork-pass-message,
 body[data-tpcowork-ui] .tpcowork-guide:lang(en) .tpcowork-pass-name span {
   letter-spacing: 0;
-}
-body[data-tpcowork-ui] .tpcowork-pass-fluke {
-  position: absolute;
-  width: 48px;
-  height: 40px;
-  right: 18px;
-  top: 335px;
-  filter: hue-rotate(var(--tpcowork-pass-foil-hue, 0deg));
-  opacity: var(--tpcowork-pass-fluke, 0.82);
 }
 body[data-tpcowork-ui] .tpcowork-pass-credentials {
   position: absolute;
@@ -1530,15 +1520,6 @@ body[data-tpcowork-ui] .tpcowork-pass-prefs legend svg {
   width: 17px;
   height: 17px;
 }
-body[data-tpcowork-ui] .tpcowork-pass-pts {
-  margin-left: auto;
-  font-family: var(--tpcowork-pass-mono);
-  font-size: calc(12px + 0px);
-  font-weight: 500;
-  line-height: 1;
-  color: var(--tpcowork-pass-faded, #354e78);
-  letter-spacing: -0.03em;
-}
 body[data-tpcowork-ui] .tpcowork-pass-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1601,9 +1582,6 @@ body[data-tpcowork-ui] .tpcowork-pass-options input:checked + span {
 body[data-tpcowork-ui] .tpcowork-pass-options input:focus-visible + span {
   outline: 2px solid var(--tpcowork-pass-focus, #285cd2);
   outline-offset: 1px;
-}
-body[data-tpcowork-ui] .tpcowork-pass-sizes span {
-  font-size: var(--tpcowork-pass-sample);
 }
 body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging,
 body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging * {

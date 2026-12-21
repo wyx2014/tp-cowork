@@ -126,6 +126,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   expect(await guide.getByTestId('guide-card-front').innerText()).toContain('TP Cowork')
   expect(await guide.getByTestId('guide-card-front').innerText()).toContain('你的 AI 办公搭档')
   expect(await guide.getByTestId('guide-card-front').innerText()).not.toContain('工作过程')
+  expect(await guide.locator('.tpcowork-pass-fluke, #tpcowork-pass-foil, #tpcowork-pass-foiledge').count()).toBe(0)
   expect(await guide.getByTestId('guide-watermark').innerText()).toBe('TP Cowork')
   expect(await guide.evaluate(el => el.textContent ?? '')).not.toMatch(/gemini/i)
   await assertStartButtonLayout('和 TP Cowork 开工')
@@ -159,6 +160,20 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   const initialTranscriptView = saved('ui-chat').transcriptView
   expect(await guide.locator('.tpcowork-pass-prefs fieldset').count()).toBe(3)
   expect(await guide.getByRole('heading', { name: '搭档偏好' }).isVisible()).toBe(true)
+  expect(await guide.locator('[data-testid="guide-font-size-value"], .tpcowork-pass-pts, .tpcowork-pass-sizes').count()).toBe(0)
+  expect(await guide.getByTestId('guide-card-back').innerText()).not.toMatch(/\b\d+\s*px\b/i)
+  const optionFontSizes = await guide.evaluate(el => {
+    const read = selector => [...el.querySelectorAll(selector)].map(node => getComputedStyle(node).fontSize)
+    return {
+      language: read('input[name="tpcowork-guide-language"] + span'),
+      theme: read('input[name="tpcowork-guide-theme"] + span'),
+      font: read('input[name="tpcowork-guide-font"] + span'),
+    }
+  })
+  expect(optionFontSizes.font).toHaveLength(3)
+  expect(new Set(optionFontSizes.font).size).toBe(1)
+  expect(optionFontSizes.font[0]).toBe(optionFontSizes.theme[0])
+  expect(optionFontSizes.font[0]).toBe(optionFontSizes.language[0])
   await shot('2-back-light-zh')
 
   // Switch language to English while staying on the back face.
@@ -197,7 +212,11 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   const startSizeBefore = await guide.getByTestId('guide-start').evaluate(el => parseFloat(getComputedStyle(el).fontSize))
   await guide.locator('input[name="tpcowork-guide-font"][value="16"]').check()
   await page.waitForFunction(() => document.body.style.getPropertyValue('--dsh-content-font-size') === '16px')
-  expect(await guide.getByTestId('guide-font-size-value').textContent()).toBe('16 px')
+  expect(await guide.getByTestId('guide-card-back').innerText()).not.toMatch(/\b\d+\s*px\b/i)
+  const fontSizesAt16 = await guide.locator('input[name="tpcowork-guide-font"] + span').evaluateAll(
+    nodes => nodes.map(node => getComputedStyle(node).fontSize),
+  )
+  expect(new Set(fontSizesAt16).size).toBe(1)
   const startSizeAfter = await guide.getByTestId('guide-start').evaluate(el => parseFloat(getComputedStyle(el).fontSize))
   expect(startSizeAfter).toBeGreaterThan(startSizeBefore)
   expect(await guide.getAttribute('data-guide-side')).toBe('back')
