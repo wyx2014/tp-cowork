@@ -903,6 +903,51 @@ function gateComposerStats(ctx, React) {
 }
 
 /**
+ * Canonical command `name`s kept in the composer `+` / `/` command menu.
+ * Matches `InputTriggerCandidate.name` (locale-independent) rather than translated labels:
+ * - Add section: file, goal, plan, expert-team, task-skills, connectors (drops feedback)
+ * - Commands section: compact only (drops permission, model, export, call, pet, chat, balance, and unlisted commands)
+ * Host commands stay registered so composer pickers, natural-language call handling, and header feedback stay intact.
+ */
+const COMPOSER_COMMAND_ALLOWLIST = new Set([
+  'file',
+  'goal',
+  'plan',
+  'expert-team',
+  'task-skills',
+  'connectors',
+  'compact',
+]);
+
+/**
+ * Filter `/` command trigger candidates to the product allowlist while preserving order and row metadata.
+ * @param _session - session projection (unused).
+ * @param candidates - command rows produced by `CommandUiRuntime.candidates()` (sectioned or ranked).
+ * @returns allowlisted candidates in original order.
+ */
+function presentComposerCommandCandidates(_session, candidates) {
+  if (!Array.isArray(candidates)) return candidates;
+  return candidates.filter(row => row != null && typeof row.name === 'string' && COMPOSER_COMMAND_ALLOWLIST.has(row.name));
+}
+
+/**
+ * Register the command-menu presenter on `ctx.inputTriggers` when available.
+ * Older harnesses or contexts lacking `inputTriggers.registerPresenter` skip cleanly; Cordis disposes
+ * the presenter automatically when the plugin or `inputTriggers` service unloads.
+ * @param ctx - client plugin context.
+ */
+function installComposerCommandMenuFilter(ctx) {
+  if (typeof ctx?.inject !== 'function') return;
+  ctx.inject(['inputTriggers'], scope => {
+    if (typeof scope?.inputTriggers?.registerPresenter !== 'function') return;
+    scope.effect(
+      () => scope.inputTriggers.registerPresenter('/', 'command', presentComposerCommandCandidates),
+      'tpcowork: composer command menu filter',
+    );
+  });
+}
+
+/**
  * The reference product's combined composer model picker (ZCode 3.16 `ModelConfigSelect` with `composerOptions`) over
  * the native model directory. The trigger names the model and its thinking level; the menu opening above it holds a
  * provider row with a side submenu, the provider's models, and an effort slider whose fill turns into a gradient with
@@ -6267,6 +6312,7 @@ function createPlugin(React, ReactDOM, primitives, tokens, css, locales, default
     apply(ctx) {
       ctx.effect(() => adaptSidebar(ctx.slots, 264, defaultSidebarWidth), 'tpcowork: sidebar width');
       ctx.effect(() => keepArchivedHidden(ctx.slots), 'tpcowork: archived sessions stay out of the sidebar');
+      installComposerCommandMenuFilter(ctx);
       // Group desktop pet Agent sessions into a hidden virtual section so DSH never lists them under Ungrouped.
       ctx.inject(['sessions', 'uiWorkspace'], scope => {
         if (typeof scope.uiWorkspace?.registerSessionGroup !== 'function') return;
