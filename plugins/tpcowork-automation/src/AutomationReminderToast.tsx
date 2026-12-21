@@ -6,6 +6,7 @@ import { notificationSoundEnabled, type RunNotice } from './run-monitor.ts'
 import type { AutomationCatalog } from './ui-state.ts'
 import type { UiKey } from './ui-locales.ts'
 import { AutomationIcon } from './AutomationIcon.tsx'
+import { taskToggleState } from './AutomationSessionHeader.tsx'
 
 const MAX_VISIBLE = 3
 const SNOOZE_MINUTES = [5, 15, 30, 60] as const
@@ -216,8 +217,8 @@ export function AutomationReminderToast({ store, catalog, automation, openRun, o
       )}
       {notices.map((n, index) => {
         const isReminder = n.executionMode === 'reminder', isError = n.status === 'error'
-        const status = catalogSnap.catalog?.tasks.find(x => x.id === n.taskId)?.status ?? (n.taskActive ? 'active' : 'paused')
-        const active = status === 'active', canToggle = (status === 'active' || status === 'paused') && n.frequency !== 'manual'
+        const status = catalogSnap.catalog?.tasks.find(x => x.id === n.taskId)?.status ?? (n.frequency === 'once' ? 'completed' : n.taskActive ? 'active' : 'paused')
+        const toggle = taskToggleState(status, n.frequency)
         const busy = busyId === n.runId || busyId === '__all__'
         const summary = isError && n.error ? n.error : (n.prompt && n.prompt.trim() !== n.taskName.trim() ? n.prompt : '')
         const paused = hoveredId === n.runId || customOpenId === n.runId || settingsOpen
@@ -233,9 +234,10 @@ export function AutomationReminderToast({ store, catalog, automation, openRun, o
                 {prefs.autoDismissSeconds > 0 && <span className="tp-auto-toast-countdown" data-paused={paused} title={paused ? t('toastCountdownPaused') : undefined}>{paused ? t('toastCountdownPausedSeconds', { seconds: remaining }) : `${remaining}s`}</span>}
               </span>
               <span className="tp-auto-toast-header-actions">
-                {canToggle && <button type="button" role="switch" aria-checked={active} aria-label={t(active ? 'pause' : 'resume')} title={t(active ? 'pause' : 'resume')}
-                  className="tp-auto-session-toggle tp-auto-toast-toggle" data-active={active} data-testid={`automation-reminder-toggle-${n.runId}`} disabled={busy || catalogSnap.pending}
-                  onClick={() => void runAction(n.runId, () => mutateOrThrow(() => active ? automation.pause({ id: n.taskId }) : automation.resume({ id: n.taskId })))}><span /></button>}
+                {toggle.visible && <button type="button" role="switch" aria-checked={toggle.active} aria-label={t(toggle.labelKey)} title={toggle.disabled ? undefined : t(toggle.labelKey)}
+                  className="tp-auto-session-toggle tp-auto-toast-toggle" data-active={toggle.active} data-expired={toggle.disabled || undefined} data-tooltip={toggle.disabled ? t(toggle.labelKey) : undefined}
+                  aria-disabled={toggle.disabled || undefined} data-testid={`automation-reminder-toggle-${n.runId}`} disabled={!toggle.disabled && (busy || catalogSnap.pending)}
+                  onClick={() => { if (!toggle.disabled) void runAction(n.runId, () => mutateOrThrow(() => toggle.active ? automation.pause({ id: n.taskId }) : automation.resume({ id: n.taskId }))) }}><span /></button>}
                 <div className="tp-auto-toast-menu-wrap">
                   <button type="button" className="tp-auto-toast-icon-btn" aria-label={t('taskActions')} aria-expanded={menuOpenId === n.runId} title={t('taskActions')}
                     onClick={() => setMenuOpenId(c => c === n.runId ? null : n.runId)}><AutomationIcon name="more" size={14} /></button>

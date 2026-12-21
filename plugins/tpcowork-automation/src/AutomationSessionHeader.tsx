@@ -1,6 +1,6 @@
 /** WorkBuddy-style session header controls shown only on scheduled task run conversations. */
 import * as React from 'react'
-import type { AutomationServiceApi, AutomationTaskId, ScheduledTask, ScheduledTaskRun } from './types.ts'
+import type { AutomationServiceApi, AutomationTaskId, ScheduleFrequency, ScheduledTask, ScheduledTaskRun, ScheduledTaskStatus } from './types.ts'
 import type { AutomationCatalog } from './ui-state.ts'
 import type { UiKey } from './ui-locales.ts'
 import { AutomationIcon } from './AutomationIcon.tsx'
@@ -46,6 +46,20 @@ export function createHistoryDrawerStore(): HistoryDrawerStore {
   }
 }
 
+export function taskToggleState(status: ScheduledTaskStatus, frequency: ScheduleFrequency): {
+  visible: boolean
+  active: boolean
+  disabled: boolean
+  labelKey: 'pause' | 'resume' | 'taskExpired'
+} {
+  return {
+    visible: frequency !== 'manual',
+    active: status === 'active',
+    disabled: status === 'completed',
+    labelKey: status === 'completed' ? 'taskExpired' : status === 'active' ? 'pause' : 'resume',
+  }
+}
+
 export function findTaskRunBySession(
   tasks: readonly ScheduledTask[] | undefined,
   sessionId: string | undefined,
@@ -81,15 +95,14 @@ export function AutomationSessionHeader({ sessionId, catalog, automation, drawer
   }, [sessionId, match?.task.id, drawerState.open, drawerState.taskId, drawer])
   if (!match) return null
   const { task, run } = match
-  const active = task.status === 'active'
-  const canToggle = task.status === 'active' || task.status === 'paused'
+  const toggle = taskToggleState(task.status, task.schedule.frequency)
   const historyOpen = drawerState.open && drawerState.taskId === task.id
 
   const toggleStatus = async () => {
-    if (toggling || !canToggle) return
+    if (toggling || toggle.disabled) return
     setToggling(true)
     try {
-      await catalog.mutate(() => active ? automation.pause({ id: task.id }) : automation.resume({ id: task.id }))
+      await catalog.mutate(() => toggle.active ? automation.pause({ id: task.id }) : automation.resume({ id: task.id }))
     } finally {
       setToggling(false)
     }
@@ -106,16 +119,19 @@ export function AutomationSessionHeader({ sessionId, catalog, automation, drawer
       >
         <AutomationIcon name="edit" size={14} />
       </button>
-      {canToggle && (
+      {toggle.visible && (
         <button
           type="button"
           role="switch"
-          aria-checked={active}
-          aria-label={active ? t('pause') : t('resume')}
-          title={active ? t('pause') : t('resume')}
+          aria-checked={toggle.active}
+          aria-label={t(toggle.labelKey)}
+          title={toggle.disabled ? undefined : t(toggle.labelKey)}
           className="tp-auto-session-toggle"
-          data-active={active}
-          disabled={toggling || snapshot.pending}
+          data-active={toggle.active}
+          data-expired={toggle.disabled || undefined}
+          data-tooltip={toggle.disabled ? t(toggle.labelKey) : undefined}
+          aria-disabled={toggle.disabled || undefined}
+          disabled={!toggle.disabled && (toggling || snapshot.pending)}
           onClick={() => void toggleStatus()}
         >
           <span />

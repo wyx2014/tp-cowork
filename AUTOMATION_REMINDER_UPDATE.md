@@ -58,7 +58,7 @@
 - **头部（单行不换行）**：
   - 左侧：状态圆点（已完成 `#10b981` / 纯提醒 `--dsw-alias-brand-primary` / 失败 `--dsw-alias-state-error-primary`）+ 短标签（`定时提醒` / `已完成` / `运行失败`）+ 自动收起剩余秒数（如 `15s` 或 `15s（已暂停）`）。
   - 右侧：**WorkBuddy 同款 `36×20` 翡翠绿/浅灰 Toggle 开关** → `⋯` 菜单 → `⚙` 设置（仅首卡/多条顶部栏显示）→ `×` 仅收起。
-  - **开关行为**：实时读取 `catalog.tasks` 中的 `status`（`active` / `paused` 且非 `manual`），点击调用 `pause`/`resume`，**不自动关闭弹窗**。
+  - **开关行为**：由共享辅助函数 `taskToggleState` 统一驱动（`frequency !== 'manual'` 一律展示）：`active`/`paused` 可直接调用 `pause`/`resume` 且不自动关闭弹窗；已完成的一次性任务（`status === 'completed'`）显示置灰关闭禁用态，悬停展示 WorkBuddy 风格深色气泡提示「当前任务已过期」。
 - **中部**：可点击的任务标题（直达编辑页）+ 最多 2 行摘要（失败优先展示 `notice.error`）。
 - **底栏（单行 3 焦点）**：
   - 左侧：`稍后提醒 ▾`（`5 / 15 / 30 / 60 分钟后`、`明天 09:00`、`自定义…` `1~1440` 分钟）；创建一次性 `reminder` 并标记当前已读。
@@ -75,7 +75,7 @@
 ### 3.4 `AutomationSessionHeader.tsx` & `AutomationRunHistoryDrawer.tsx`：会话顶栏与右侧抽屉
 - **顶栏注册**：挂到 `conversation.session.header.utilities`（`id: 'tpcowork-automation.session-header'`, `order: -10`），**必须显式传入 `inject: sessionId => ({ sessionId })`**。
 - **会话匹配（`findTaskRunBySession`）**：优先匹配结果会话（`conversationId` / `sessionId`），其次匹配创建源会话（`originSessionId`，多条时取 `updatedAt` 最新）。普通会话不渲染。
-- **按钮顺序**：`编辑铅笔图标` → `36×20 翡翠绿/浅灰 Toggle 开关` → `32×32 圆角方块时钟按钮`（切换右侧抽屉）。
+- **按钮顺序**：`编辑铅笔图标` → `36×20 翡翠绿/浅灰 Toggle 开关`（`completed` 一次性任务显示置灰关闭禁用态，悬停展示「当前任务已过期」）→ `32×32 圆角方块时钟按钮`（切换右侧抽屉）。
 - **右侧抽屉**：挂于 `shell.overlay`，展示该任务历次运行卡片（`今天/昨天/明天 + 月日 时:分`、状态与未读圆点、摘要）与底部 `下一次运行`；点击未读卡片切会话时同步 `markRunViewed`。
 - **自动关闭**：切到非当前任务的会话（`AutomationSessionHeader` 内 `useEffect`）或切到非对话主面板（`ui.tsx` 订阅 `ctx.layout.panelInfo`）时自动 `drawer.close()`。
 

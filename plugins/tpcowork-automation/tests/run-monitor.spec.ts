@@ -4,7 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { AutomationCatalog } from '../src/ui-state.ts'
 import { AutomationRunMonitor, NOTIFICATIONS_ENABLED_KEY, RunNotificationTracker, desktopDelivery } from '../src/run-monitor.ts'
 import { createReminderToastStore, nextTomorrowNineIso, parseCustomSnoozeMinutes } from '../src/AutomationReminderToast.tsx'
-import { findTaskRunBySession } from '../src/AutomationSessionHeader.tsx'
+import { findTaskRunBySession, taskToggleState } from '../src/AutomationSessionHeader.tsx'
 import { collapseSessionsByTask } from '../src/session-groups.ts'
 import { runTitle } from '../src/run-history.ts'
 import { payloadSchema } from '../src/schemas.ts'
@@ -240,4 +240,11 @@ it('collapses multiple run sessions of the same task to the latest run while pre
   task.schedule = { frequency: 'daily', time: { hour: 9, minute: 0 } }
   expect(runTitle({ task, run: task.runs[1]! }, 'zh-CN')).toBe('Report · 每天')
   expect(runTitle({ task, run: task.runs[1]! }, 'en-US')).toBe('Report · Daily')
+})
+
+it('shows disabled off toggle for completed one-time tasks and hides toggle for manual tasks', () => {
+  expect(taskToggleState('completed', 'once')).toEqual({ visible: true, active: false, disabled: true, labelKey: 'taskExpired' })
+  expect(taskToggleState('active', 'once')).toEqual({ visible: true, active: true, disabled: false, labelKey: 'pause' })
+  expect(taskToggleState('paused', 'daily')).toEqual({ visible: true, active: false, disabled: false, labelKey: 'resume' })
+  expect(taskToggleState('active', 'manual')).toEqual({ visible: false, active: true, disabled: false, labelKey: 'pause' })
 })
