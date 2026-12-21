@@ -976,8 +976,174 @@ body[data-tpcowork-ui] .tpcowork-pass-soft:hover {
 body[data-tpcowork-ui] .tpcowork-pass-skip {
   gap: 4px;
 }
+/* Gallery exhibition backdrop behind the hanging 3D pass: studio spotlight, drafting grid, diagonal beam,
+   metallic "TP Cowork" wordmark watermark, floor contact glow, and flanking editorial notes. */
+body[data-tpcowork-ui] .tpcowork-pass-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: var(--tpcowork-pass-bg, #eef4fc);
+}
+html[data-windows-titlebar] body[data-tpcowork-ui] .tpcowork-pass-backdrop {
+  top: var(--dsh-frame-chrome-top, 0px);
+}
+body[data-tpcowork-ui] .tpcowork-pass-backdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(
+    --tpcowork-pass-stage-bg,
+    linear-gradient(148deg, transparent 0 74%, rgba(255, 255, 255, 0.62) 74.1% 85%, transparent 85.1%),
+    radial-gradient(ellipse 46% 68% at 50% 42%, rgba(255, 255, 255, 0.94) 0%, rgba(235, 244, 255, 0.5) 54%, transparent 100%),
+    radial-gradient(circle at 82% 16%, rgba(86, 160, 255, 0.14), transparent 36%),
+    radial-gradient(circle at 18% 82%, rgba(105, 99, 249, 0.1), transparent 38%),
+    linear-gradient(0deg, rgba(74, 114, 184, 0.065) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(74, 114, 184, 0.065) 1px, transparent 1px),
+    linear-gradient(128deg, #ffffff 0%, #f3f7ff 56%, #e3ecfc 100%)
+  );
+  background-size: auto, auto, auto, auto, 80px 80px, 80px 80px, auto;
+}
+body[data-tpcowork-ui] .tpcowork-pass-orbit {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  width: min(760px, 82vw);
+  height: auto;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+}
+body[data-tpcowork-ui] .tpcowork-pass-orbit-ring {
+  stroke: var(--tpcowork-pass-orbit, rgba(74, 114, 184, 0.18));
+  stroke-width: 1;
+}
+body[data-tpcowork-ui] .tpcowork-pass-orbit-dashed {
+  stroke: var(--tpcowork-pass-orbit-soft, rgba(96, 136, 206, 0.12));
+  stroke-width: 1;
+  stroke-dasharray: 2 8;
+}
+body[data-tpcowork-ui] .tpcowork-pass-orbit-tick {
+  stroke: var(--tpcowork-pass-orbit, rgba(74, 114, 184, 0.18));
+  stroke-width: 1.25;
+}
+body[data-tpcowork-ui] .tpcowork-pass-watermark {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  margin: 0;
+  width: max-content;
+  transform: translate(-50%, -50%);
+  font-size: clamp(60px, 14.2vw, 224px);
+  font-weight: 660;
+  line-height: 0.84;
+  letter-spacing: -0.052em;
+  white-space: nowrap;
+  user-select: none;
+  background-image: var(
+    --tpcowork-pass-watermark,
+    linear-gradient(120deg, #dde7f7 0%, #dde7f7 24%, #c4d7f4 35%, #eef4ff 43%, #dde7f7 52%, #cbddf7 64%, #edf4ff 72%, #dde7f7 84%, #dde7f7 100%)
+  );
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+body[data-tpcowork-ui] .tpcowork-pass-floor {
+  position: absolute;
+  left: 50%;
+  top: 72%;
+  width: clamp(220px, 28vw, 390px);
+  height: clamp(28px, 4.5vh, 46px);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(
+    --tpcowork-pass-floor,
+    radial-gradient(ellipse closest-side, rgba(28, 60, 116, 0.13) 0%, rgba(45, 92, 168, 0.05) 56%, transparent 100%)
+  );
+  filter: blur(10px);
+}
+body[data-tpcowork-ui] .tpcowork-pass-editorial {
+  position: absolute;
+  left: clamp(32px, 4.2vw, 68px);
+  top: 23%;
+  max-width: clamp(190px, calc((100vw - 380px) / 2 - 64px), 300px);
+  color: var(--tpcowork-pass-editorial-ink, #1e2e4f);
+}
+body[data-tpcowork-ui] .tpcowork-pass-editorial-eyebrow {
+  margin: 0 0 18px;
+  font-family: var(--tpcowork-pass-mono);
+  font-size: calc(9.5px + 0px);
+  font-weight: 550;
+  line-height: 1.4;
+  letter-spacing: 0.17em;
+  color: var(--tpcowork-pass-editorial-eyebrow, #4d6796);
+}
+body[data-tpcowork-ui] .tpcowork-pass-editorial-title {
+  margin: 0;
+  font-size: clamp(26px, 2.7vw, 40px);
+  font-weight: 560;
+  line-height: 1.38;
+  letter-spacing: 0.015em;
+  color: var(--tpcowork-pass-editorial-ink, #1e2e4f);
+}
+body[data-tpcowork-ui] .tpcowork-guide:lang(en) .tpcowork-pass-editorial-title {
+  letter-spacing: -0.028em;
+  line-height: 1.18;
+}
+body[data-tpcowork-ui] .tpcowork-pass-editorial-caption {
+  margin: 18px 0 0;
+  font-size: calc(12px + 0px);
+  line-height: 1.6;
+  letter-spacing: 0.04em;
+  color: var(--tpcowork-pass-editorial-muted, #55688a);
+}
+body[data-tpcowork-ui] .tpcowork-guide:lang(en) .tpcowork-pass-editorial-caption {
+  letter-spacing: 0;
+}
+body[data-tpcowork-ui] .tpcowork-pass-editorial-stamp {
+  display: block;
+  margin-top: 28px;
+  font-family: var(--tpcowork-pass-mono);
+  font-size: calc(8.5px + 0px);
+  font-weight: 500;
+  letter-spacing: 0.15em;
+  color: var(--tpcowork-pass-editorial-muted, #55688a);
+  opacity: 0.85;
+}
+body[data-tpcowork-ui] .tpcowork-pass-status-note {
+  position: absolute;
+  right: clamp(32px, 4.2vw, 68px);
+  top: 39%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  writing-mode: vertical-rl;
+  font-size: calc(11px + 0px);
+  letter-spacing: 0.14em;
+  color: var(--tpcowork-pass-editorial-muted, #55688a);
+}
+body[data-tpcowork-ui] .tpcowork-guide:lang(en) .tpcowork-pass-status-note {
+  letter-spacing: 0.11em;
+}
+body[data-tpcowork-ui] .tpcowork-pass-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tpcowork-pass-dot, #2d6cdf);
+  box-shadow: 0 0 0 4px var(--tpcowork-pass-dot-ring, rgba(45, 108, 223, 0.18));
+}
+body[data-tpcowork-ui] .tpcowork-pass-status-serial {
+  margin-top: 18px;
+  font-family: var(--tpcowork-pass-mono);
+  font-size: calc(9px + 0px);
+  letter-spacing: 0.16em;
+  opacity: 0.86;
+}
 body[data-tpcowork-ui] .tpcowork-pass-intro {
   position: relative;
+  z-index: 2;
   width: 100%;
   flex: none;
   overflow-x: clip;
@@ -1255,21 +1421,11 @@ body[data-tpcowork-ui] .tpcowork-pass-message {
 }
 body[data-tpcowork-ui] .tpcowork-pass-message span {
   display: block;
-  max-width: 202px;
   white-space: nowrap;
 }
 body[data-tpcowork-ui] .tpcowork-guide:lang(en) .tpcowork-pass-message,
 body[data-tpcowork-ui] .tpcowork-guide:lang(en) .tpcowork-pass-name span {
   letter-spacing: 0;
-}
-body[data-tpcowork-ui] .tpcowork-pass-fluke {
-  position: absolute;
-  width: 48px;
-  height: 40px;
-  right: 18px;
-  top: 335px;
-  filter: hue-rotate(var(--tpcowork-pass-foil-hue, 0deg));
-  opacity: var(--tpcowork-pass-fluke, 0.82);
 }
 body[data-tpcowork-ui] .tpcowork-pass-credentials {
   position: absolute;
@@ -1364,15 +1520,6 @@ body[data-tpcowork-ui] .tpcowork-pass-prefs legend svg {
   width: 17px;
   height: 17px;
 }
-body[data-tpcowork-ui] .tpcowork-pass-pts {
-  margin-left: auto;
-  font-family: var(--tpcowork-pass-mono);
-  font-size: calc(12px + 0px);
-  font-weight: 500;
-  line-height: 1;
-  color: var(--tpcowork-pass-faded, #354e78);
-  letter-spacing: -0.03em;
-}
 body[data-tpcowork-ui] .tpcowork-pass-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1436,9 +1583,6 @@ body[data-tpcowork-ui] .tpcowork-pass-options input:focus-visible + span {
   outline: 2px solid var(--tpcowork-pass-focus, #285cd2);
   outline-offset: 1px;
 }
-body[data-tpcowork-ui] .tpcowork-pass-sizes span {
-  font-size: var(--tpcowork-pass-sample);
-}
 body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging,
 body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging * {
   cursor: grabbing !important;
@@ -1460,6 +1604,7 @@ body[data-tpcowork-ui] .tpcowork-pass-grip {
 }
 body[data-tpcowork-ui] .tpcowork-pass-actions {
   position: relative;
+  z-index: 3;
   padding: 0 16px;
   display: flex;
   align-items: center;
@@ -1469,9 +1614,12 @@ body[data-tpcowork-ui] .tpcowork-pass-actions {
 }
 body[data-tpcowork-ui] .tpcowork-pass-start {
   min-height: 46px;
-  width: min(100%, 204px);
-  padding: 11px 16px;
-  gap: 14px;
+  width: auto;
+  min-width: min(100%, 204px);
+  max-width: min(100%, 360px);
+  padding: 11px 22px;
+  gap: 12px;
+  white-space: nowrap;
   border-radius: 13px;
   background: var(--tpcowork-pass-solid, #191a1d);
   color: var(--tpcowork-pass-on, #ffffff);
@@ -1508,8 +1656,20 @@ body[data-tpcowork-ui] .tpcowork-pass-flip svg {
   width: 17px;
   height: 17px;
 }
+@media (max-width: 960px) {
+  body[data-tpcowork-ui] .tpcowork-pass-editorial,
+  body[data-tpcowork-ui] .tpcowork-pass-status-note {
+    display: none;
+  }
+  body[data-tpcowork-ui] .tpcowork-pass-watermark {
+    top: 44%;
+  }
+}
 @media (max-width: 394px) {
   body[data-tpcowork-ui] .tpcowork-pass-header { top: 12px; }
+}
+@media (max-width: 340px) {
+  body[data-tpcowork-ui] .tpcowork-pass-start { padding: 11px 16px; gap: 8px; }
 }
 @media (max-width: 295px) {
   body[data-tpcowork-ui] .tpcowork-pass-flip { font-size: calc(12px + 0px); }

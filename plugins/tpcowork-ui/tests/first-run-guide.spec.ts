@@ -153,9 +153,14 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(front.textContent).toContain('CREW PASS')
   expect(front.textContent).toContain('TP—001')
   expect(front.querySelector('.tpcowork-pass-seal')).toBeTruthy()
-  expect(front.querySelector('.tpcowork-pass-fluke')).toBeTruthy()
+  expect(front.querySelector('.tpcowork-pass-fluke')).toBeNull()
+  expect(front.querySelector('#tpcowork-pass-foil, #tpcowork-pass-foiledge')).toBeNull()
   expect(front.querySelector('.tpcowork-pass-barcode')).toBeTruthy()
   expect(dialog.textContent).not.toContain('工作过程')
+  expect(dialog.textContent).not.toMatch(/gemini/i)
+  expect(screen.getByTestId('guide-watermark').textContent).toBe('TP Cowork')
+  expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+  expect(screen.getByTestId('guide-backdrop').getAttribute('aria-hidden')).toBe('true')
 
   // Flip to back via flip button
   fireEvent.click(screen.getByTestId('guide-flip'))
@@ -163,9 +168,16 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(screen.getByTestId('guide-flip').textContent).toContain('翻回正面')
   expect(screen.getByRole('heading', { name: '搭档偏好' })).toBeTruthy()
 
-  // Only Language, Theme, and Text size fieldsets exist on the back
+  // Only Language, Theme, and Text size fieldsets exist on the back, without px readout or per-option font overrides
   const fieldsets = dialog.querySelectorAll('.tpcowork-pass-prefs fieldset')
   expect(fieldsets).toHaveLength(3)
+  expect(screen.queryByTestId('guide-font-size-value')).toBeNull()
+  expect(dialog.querySelector('.tpcowork-pass-pts')).toBeNull()
+  expect(dialog.querySelector('.tpcowork-pass-sizes')).toBeNull()
+  expect(screen.getByTestId('guide-card-back').textContent).not.toMatch(/\b\d+\s*px\b/i)
+  const fontSpans = [...dialog.querySelectorAll('input[name="tpcowork-guide-font"] + span')] as HTMLElement[]
+  expect(fontSpans).toHaveLength(3)
+  expect(fontSpans.every(span => !span.style.getPropertyValue('--tpcowork-pass-sample') && !span.style.fontSize)).toBe(true)
 
   // Clicking on a preference legend inside the back panel never flips back to front
   fireEvent.pointerDown(fieldsets[0].querySelector('legend')!, { isPrimary: true, button: 0, pointerId: 1 })
@@ -177,6 +189,7 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(fixture.chooseLocale).toHaveBeenCalledWith('en')
   expect(dialog.getAttribute('data-guide-side')).toBe('back')
   expect(screen.getByRole('heading', { name: 'Preferences' })).toBeTruthy()
+  expect(screen.getByTestId('guide-start').textContent).toBe('Start with TP Cowork')
 
   fireEvent.click(dialog.querySelector('input[name="tpcowork-guide-language"][value="system"]')!)
   expect(fixture.chooseLocale).toHaveBeenCalledWith('system')
@@ -193,7 +206,8 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
 
   fireEvent.click(screen.getByLabelText('大 · 16 px'))
   expect(fixture.chooseFontSize).toHaveBeenCalledWith(16)
-  expect(screen.getByTestId('guide-font-size-value').textContent).toBe('16 px')
+  expect(screen.queryByTestId('guide-font-size-value')).toBeNull()
+  expect(screen.getByTestId('guide-card-back').textContent).not.toMatch(/\b\d+\s*px\b/i)
   expect(dialog.getAttribute('data-guide-side')).toBe('back')
 
   // Escape on back flips back to front, preserving chosen values
@@ -206,7 +220,7 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect((dialog.querySelector('input[name="tpcowork-guide-theme"][value="dark"]') as HTMLInputElement).checked).toBe(true)
   expect((dialog.querySelector('input[name="tpcowork-guide-font"][value="16"]') as HTMLInputElement).checked).toBe(true)
 
-  // Start with TP records done and closes without simulated conversation or replay
+  // Start with TP Cowork records done and closes without simulated conversation or replay
   fireEvent.click(screen.getByTestId('guide-start'))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(fixture.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('done')
@@ -234,7 +248,8 @@ it('supports extra registered locales and non-preset Appearance font sizes clean
   expect(dialog.querySelector('.tpcowork-pass-prefs')?.getAttribute('data-compact')).toBe('true')
   const langInputs = [...dialog.querySelectorAll('input[name="tpcowork-guide-language"]')] as HTMLInputElement[]
   expect(langInputs.map(input => input.value)).toEqual(['zh-CN', 'en', 'ja', 'system'])
-  expect(screen.getByTestId('guide-font-size-value').textContent).toBe('18 px')
+  expect(screen.queryByTestId('guide-font-size-value')).toBeNull()
+  expect(screen.getByTestId('guide-card-back').textContent).not.toMatch(/\b\d+\s*px\b/i)
   const fontInputs = [...dialog.querySelectorAll('input[name="tpcowork-guide-font"]')] as HTMLInputElement[]
   expect(fontInputs.every(input => !input.checked)).toBe(true)
 })
