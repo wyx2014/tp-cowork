@@ -43,7 +43,7 @@ export function createFirstRunGuideState(storage = globalThis.localStorage) {
     },
     /** Reopen from General settings. */
     show: () => publish(true),
-    /** @param reason - 'done' after 和 TP 开工, 'skipped' after 跳过. */
+    /** @param reason - 'done' after 和 TP Cowork 开工, 'skipped' after 跳过. */
     finish(reason) {
       const normalized = reason === 'skipped' ? 'skipped' : 'done';
       try {
@@ -1205,6 +1205,22 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
           h('path', { d: 'M16 19 21 28H30L35 20 30 12 19 12', stroke: 'url(#tpcowork-pass-logo-r)' }),
           h('path', { d: 'M24 21 19 12 10 12 5 20 10 28H20.8', stroke: 'url(#tpcowork-pass-logo-g)' }),
           h('path', { d: 'M16 19 21 28H30', stroke: '#7adcf9' }))))),
+    h('div', { className: 'tpcowork-pass-backdrop', 'data-testid': 'guide-backdrop', 'aria-hidden': true },
+      h('svg', { className: 'tpcowork-pass-orbit', viewBox: '0 0 800 800', fill: 'none', 'aria-hidden': true },
+        h('circle', { cx: 400, cy: 400, r: 292, className: 'tpcowork-pass-orbit-ring' }),
+        h('circle', { cx: 400, cy: 400, r: 344, className: 'tpcowork-pass-orbit-dashed' }),
+        h('path', { d: 'M400 32v40M400 728v40M32 400h40M728 400h40', className: 'tpcowork-pass-orbit-tick' })),
+      h('p', { className: 'tpcowork-pass-watermark', 'data-testid': 'guide-watermark' }, 'TP Cowork'),
+      h('div', { className: 'tpcowork-pass-floor' }),
+      h('div', { className: 'tpcowork-pass-editorial' },
+        h('p', { className: 'tpcowork-pass-editorial-eyebrow' }, t('guideBackdropEyebrow')),
+        h('p', { className: 'tpcowork-pass-editorial-title' }, t('guideBackdropLine1'), h('br', null), t('guideBackdropLine2')),
+        h('p', { className: 'tpcowork-pass-editorial-caption' }, t('guideBackdropCaption')),
+        h('span', { className: 'tpcowork-pass-editorial-stamp' }, t('guideBackdropStamp'))),
+      h('div', { className: 'tpcowork-pass-status-note' },
+        h('span', { className: 'tpcowork-pass-status-dot' }),
+        h('span', null, t('guideBackdropReady')),
+        h('span', { className: 'tpcowork-pass-status-serial' }, t('guideBackdropSerial')))),
     h('div', { className: 'tpcowork-guide-drag', 'aria-hidden': true }),
     h('header', { className: 'tpcowork-pass-header' },
       h('button', {

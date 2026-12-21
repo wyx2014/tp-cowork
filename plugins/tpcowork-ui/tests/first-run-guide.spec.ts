@@ -156,6 +156,10 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(front.querySelector('.tpcowork-pass-fluke')).toBeTruthy()
   expect(front.querySelector('.tpcowork-pass-barcode')).toBeTruthy()
   expect(dialog.textContent).not.toContain('工作过程')
+  expect(dialog.textContent).not.toMatch(/gemini/i)
+  expect(screen.getByTestId('guide-watermark').textContent).toBe('TP Cowork')
+  expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+  expect(screen.getByTestId('guide-backdrop').getAttribute('aria-hidden')).toBe('true')
 
   // Flip to back via flip button
   fireEvent.click(screen.getByTestId('guide-flip'))
@@ -177,6 +181,7 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(fixture.chooseLocale).toHaveBeenCalledWith('en')
   expect(dialog.getAttribute('data-guide-side')).toBe('back')
   expect(screen.getByRole('heading', { name: 'Preferences' })).toBeTruthy()
+  expect(screen.getByTestId('guide-start').textContent).toBe('Start with TP Cowork')
 
   fireEvent.click(dialog.querySelector('input[name="tpcowork-guide-language"][value="system"]')!)
   expect(fixture.chooseLocale).toHaveBeenCalledWith('system')
@@ -206,7 +211,7 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect((dialog.querySelector('input[name="tpcowork-guide-theme"][value="dark"]') as HTMLInputElement).checked).toBe(true)
   expect((dialog.querySelector('input[name="tpcowork-guide-font"][value="16"]') as HTMLInputElement).checked).toBe(true)
 
-  // Start with TP records done and closes without simulated conversation or replay
+  // Start with TP Cowork records done and closes without simulated conversation or replay
   fireEvent.click(screen.getByTestId('guide-start'))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(fixture.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('done')

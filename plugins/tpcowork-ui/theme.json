@@ -400,8 +400,48 @@
     "dark": "rgba(255, 255, 255, 0.05)"
   },
   "--tpcowork-pass-bg": {
-    "light": "#f8f9fb",
-    "dark": "#17181b"
+    "light": "#eef4fc",
+    "dark": "#0f1522"
+  },
+  "--tpcowork-pass-stage-bg": {
+    "light": "linear-gradient(148deg, transparent 0 75.5%, rgba(255, 255, 255, 0.58) 75.6% 86.5%, transparent 86.6%), radial-gradient(ellipse 50% 72% at 50% 41%, rgba(255, 255, 255, 0.96) 0%, rgba(242, 247, 255, 0.58) 54%, transparent 100%), radial-gradient(circle at 84% 14%, rgba(92, 160, 255, 0.09), transparent 34%), radial-gradient(circle at 16% 84%, rgba(105, 120, 249, 0.07), transparent 36%), linear-gradient(0deg, rgba(84, 120, 186, 0.055) 1px, transparent 1px), linear-gradient(90deg, rgba(84, 120, 186, 0.055) 1px, transparent 1px), linear-gradient(125deg, #ffffff 0%, #f4f7fe 60%, #e5eefc 100%)",
+    "dark": "linear-gradient(148deg, transparent 0 75.5%, rgba(162, 204, 255, 0.048) 75.6% 86.5%, transparent 86.6%), radial-gradient(ellipse 46% 64% at 50% 41%, rgba(68, 128, 236, 0.14) 0%, rgba(36, 72, 148, 0.05) 58%, transparent 100%), radial-gradient(circle at 84% 14%, rgba(78, 178, 255, 0.07), transparent 34%), radial-gradient(circle at 16% 84%, rgba(105, 108, 249, 0.08), transparent 36%), linear-gradient(0deg, rgba(148, 190, 255, 0.048) 1px, transparent 1px), linear-gradient(90deg, rgba(148, 190, 255, 0.048) 1px, transparent 1px), linear-gradient(125deg, #0e1422 0%, #131c2e 58%, #0d1629 100%)"
+  },
+  "--tpcowork-pass-watermark": {
+    "light": "linear-gradient(120deg, #dde7f7 0%, #dde7f7 24%, #c4d7f4 35%, #eef4ff 43%, #dde7f7 52%, #cbddf7 64%, #edf4ff 72%, #dde7f7 84%, #dde7f7 100%)",
+    "dark": "linear-gradient(120deg, rgba(132, 166, 224, 0.11) 0%, rgba(132, 166, 224, 0.11) 24%, rgba(188, 220, 255, 0.24) 36%, rgba(114, 152, 222, 0.1) 46%, rgba(176, 214, 255, 0.21) 63%, rgba(132, 166, 224, 0.11) 76%, rgba(132, 166, 224, 0.11) 100%)"
+  },
+  "--tpcowork-pass-orbit": {
+    "light": "rgba(74, 114, 184, 0.14)",
+    "dark": "rgba(138, 182, 250, 0.11)"
+  },
+  "--tpcowork-pass-orbit-soft": {
+    "light": "rgba(96, 136, 206, 0.09)",
+    "dark": "rgba(116, 164, 245, 0.08)"
+  },
+  "--tpcowork-pass-floor": {
+    "light": "radial-gradient(ellipse closest-side, rgba(28, 60, 116, 0.11) 0%, rgba(45, 92, 168, 0.04) 56%, transparent 100%)",
+    "dark": "radial-gradient(ellipse closest-side, rgba(56, 128, 255, 0.18) 0%, rgba(0, 0, 0, 0.34) 58%, transparent 100%)"
+  },
+  "--tpcowork-pass-editorial-ink": {
+    "light": "#1e2e4f",
+    "dark": "#edf3ff"
+  },
+  "--tpcowork-pass-editorial-muted": {
+    "light": "#55688a",
+    "dark": "#9eb2d4"
+  },
+  "--tpcowork-pass-editorial-eyebrow": {
+    "light": "#4d6796",
+    "dark": "#84a5dc"
+  },
+  "--tpcowork-pass-dot": {
+    "light": "#2d6cdf",
+    "dark": "#65a8ff"
+  },
+  "--tpcowork-pass-dot-ring": {
+    "light": "rgba(45, 108, 223, 0.18)",
+    "dark": "rgba(101, 168, 255, 0.24)"
   },
   "--tpcowork-pass-ink": {
     "light": "#1c2028",
