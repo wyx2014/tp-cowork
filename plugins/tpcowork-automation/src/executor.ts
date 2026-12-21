@@ -16,7 +16,6 @@ import type { LlmModelInfo } from '@deepseek-ai/dsh-llm'
 import { appendPluginRecord, pluginRecordOf, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
-import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { isUserInvocable, renderSkillContent } from '@deepseek-ai/dsh-skill'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import type {} from '@deepseek-ai/dsh-permission-presets'
@@ -163,7 +162,7 @@ export class DshAutomationExecutor implements AutomationExecutor {
     }
   }
 
-  /** Keep a live task override, reconcile inherited/default models, or fall back to SkillHub's first model. */
+  /** Keep a live task override, otherwise follow the live global default or SkillHub's first model. */
   private async selection(task: ScheduledTask, run: ScheduledTaskRun, signal: AbortSignal): Promise<ModelSelection | undefined> {
     const catalog = await this.loadCatalog(signal)
     const fallback = this.ctx.agentDefaultModel.currentSelection()
@@ -206,46 +205,13 @@ export class DshAutomationExecutor implements AutomationExecutor {
       return undefined
     }
 
-    const inherited = task.originSessionId ? await this.originSelection(task.originSessionId, signal) : undefined
-    if (inherited) {
-      if (await this.hasModel(catalog, inherited.provider, inherited.model, signal)) return inherited
-      // Historical Sessions can use a retired vendor route while the current default or SkillHub gateway still offers the same model.
-      for (const targetProvider of new Set([fallback.provider, skillhubProviderId])) {
-        if (targetProvider !== inherited.provider && await this.hasModel(catalog, targetProvider, inherited.model, signal)) {
-          return { provider: targetProvider, model: inherited.model }
-        }
-      }
-    }
-
     if (await this.hasModel(catalog, fallback.provider, fallback.model, signal)) return fallback
     if (skillhubFirst) {
       const next: ModelSelection = { provider: skillhubProviderId, model: skillhubFirst.id }
-      logFallback(inherited ? 'inherited_and_default_unavailable' : 'default_model_unavailable', inherited ?? fallback, next)
+      logFallback('default_model_unavailable', fallback, next)
       return next
     }
     return undefined
-  }
-
-  private async originSelection(id: SessionId, signal: AbortSignal): Promise<ModelSelection | undefined> {
-    try {
-      using observation = await this.ctx.sessionQuery.observeSession(id, { signal, projectionMode: 'none' })
-      let selected: ModelSelection | undefined
-      let pending: ModelSelection | undefined
-      for (const event of observation.events) {
-        if (event.type === 'model/selection') pending = { provider: event.data.provider, model: event.data.model,
-          ...event.data.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(event.data.reasoningEffort) } }
-        if (event.type === 'request/header') {
-          const { config, adapterDefaults } = event.data.header
-          selected = { provider: config.provider, model: config.model,
-            ...config.reasoningEffort === undefined || adapterDefaults?.reasoningEffort ? {} : { reasoningEffort: config.reasoningEffort } }
-          if (pending?.provider === selected.provider && pending.model === selected.model && pending.reasoningEffort === selected.reasoningEffort) pending = undefined
-        }
-      }
-      return pending ?? selected
-    } catch (error) {
-      if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return undefined
-      throw error
-    }
   }
 
   /**
