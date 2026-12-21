@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   buildLinuxPackageOpenerSpawnSpec,
   buildLinuxUpdaterSpawnSpec,
-  buildWindowsUpdaterSpawnSpec,
   createDesktopTpcoworkHub,
   createTpcoworkHubClient,
   DesktopTpcoworkHub,
@@ -755,22 +754,30 @@ it('installUpdate independently verifies containment, extension, and SHA-256 bef
       if (method === 'preparedUpdate') return preparedPayload
       throw new Error(`unexpected ${method}`)
     })
-    const quitAndLaunchUpdater = vi.fn(async (launch: () => void) => { launch() })
+    const quitAndLaunchUpdater = vi.fn(async (launch?: () => Promise<void> | void) => {
+      await launch?.()
+      return true
+    })
+    const openInstaller = vi.fn(async () => '')
     const revealInstaller = vi.fn()
+    const events: Array<{ level: string; event: string; data?: Record<string, unknown> }> = []
+    const recordLog = (entry: { level: string; event: string; data?: Record<string, unknown> }) => {
+      events.push({ level: entry.level, event: entry.event, ...(entry.data ? { data: entry.data } : {}) })
+    }
     const spawned: Array<{ command: string; args: readonly string[]; options: Record<string, unknown> }> = []
     const spawnUpdater = vi.fn((command: string, args: readonly string[], options: Record<string, unknown>) => {
       spawned.push({ command, args, options })
       return { unref: vi.fn(), on: vi.fn() }
     })
 
-    const winUpdater = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, () => {}, {
+    const winUpdater = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, recordLog, {
       platform: 'win32',
       powerMonitor: null,
       pendingUpdatesDir: pendingDir,
       quitAndLaunchUpdater,
+      openInstaller,
       revealInstaller,
       spawnUpdater: spawnUpdater as never,
-      windowsPowerShellPath: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
     })
     extraAuths.push(winUpdater)
 
@@ -781,28 +788,86 @@ it('installUpdate independently verifies containment, extension, and SHA-256 bef
     expect(await winUpdater.installUpdate('0.2.0')).toEqual({ ok: false, error: 'invalid-extension' })
     preparedPayload = { version: '0.2.0', fileName: 'rel-1.exe', installerPath: exePath, sha256: '0'.repeat(64), platform: 'windows' }
     expect(await winUpdater.installUpdate('0.2.0')).toEqual({ ok: false, error: 'checksum-mismatch' })
+    expect(openInstaller).not.toHaveBeenCalled()
     expect(quitAndLaunchUpdater).not.toHaveBeenCalled()
     expect(spawnUpdater).not.toHaveBeenCalled()
 
-    // 2. Valid Windows installer launches via quitAndLaunchUpdater with shell:false and env-passed path (zero interpolation).
+    // 2. Valid Windows installer opens visibly via native openInstaller first, then quits cleanly without PowerShell or /S.
+    events.length = 0
+    const callOrder: string[] = []
+    openInstaller.mockImplementationOnce(async () => { callOrder.push('open'); return '' })
+    quitAndLaunchUpdater.mockImplementationOnce(async () => { callOrder.push('quit'); return true })
     preparedPayload = { version: '0.2.0', fileName: 'rel-1-tpcowork-0.2.0.exe', installerPath: exePath, sha256: exeHash, platform: 'windows' }
     const winRes = await winUpdater.installUpdate('0.2.0')
     expect(winRes.ok).toBe(true)
     expect(winRes.mode).toBe('launched')
-    expect(quitAndLaunchUpdater).toHaveBeenCalledOnce()
-    expect(spawned).toHaveLength(1)
-    expect(spawned[0]!.command).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
-    expect(spawned[0]!.options.shell).toBe(false)
-    expect(spawned[0]!.options.detached).toBe(true)
-    expect(spawned[0]!.options.windowsHide).toBe(true)
-    expect((spawned[0]!.options.env as Record<string, string>).TPCOWORK_UPDATE_EXE).toContain('rel-1-tpcowork-0.2.0.exe')
-    expect(spawned[0]!.args.join(' ')).not.toContain(exePath)
+    expect(winRes.installerPath).toContain('rel-1-tpcowork-0.2.0.exe')
+    expect(openInstaller).toHaveBeenCalledExactlyOnceWith(winRes.installerPath)
+    expect(quitAndLaunchUpdater).toHaveBeenCalledExactlyOnceWith()
+    expect(callOrder).toEqual(['open', 'quit'])
+    expect(spawnUpdater).not.toHaveBeenCalled()
+    expect(revealInstaller).not.toHaveBeenCalled()
+    expect(events.map(e => e.event)).toEqual(['update.install.verified', 'update.install.launched'])
+    expect(events[1]!.data).toMatchObject({ version: '0.2.0', platform: 'win32', mode: 'visible-installer' })
 
-    // Direct Windows fallback spec when PowerShell is unavailable passes /S --updated --force-run directly.
-    const directWinSpec = buildWindowsUpdaterSpawnSpec(exePath, null)
-    expect(directWinSpec.command).toBe(exePath)
-    expect(directWinSpec.args).toEqual(['/S', '--updated', '--force-run'])
-    expect(directWinSpec.options.shell).toBe(false)
+    // 2b. Windows openInstaller returning a non-empty error MUST NOT quit; logs open_failed and falls back to revealInstaller.
+    events.length = 0
+    quitAndLaunchUpdater.mockClear()
+    revealInstaller.mockClear()
+    openInstaller.mockImplementationOnce(async () => 'Access is denied')
+    const winOpenErrRes = await winUpdater.installUpdate('0.2.0')
+    expect(winOpenErrRes).toEqual({ ok: true, mode: 'revealed', installerPath: winRes.installerPath })
+    expect(quitAndLaunchUpdater).not.toHaveBeenCalled()
+    expect(revealInstaller).toHaveBeenCalledExactlyOnceWith(winRes.installerPath)
+    expect(events.map(e => e.event)).toEqual(['update.install.verified', 'update.install.open_failed', 'update.install.revealed'])
+    expect(events[1]!.data).toMatchObject({ openError: 'Access is denied', platform: 'win32' })
+
+    // 2c. Windows openInstaller rejection + revealInstaller failure returns launch-failed without quitting.
+    events.length = 0
+    quitAndLaunchUpdater.mockClear()
+    revealInstaller.mockImplementationOnce(() => { throw new Error('Explorer unavailable') })
+    openInstaller.mockImplementationOnce(async () => { throw new Error('Blocked by policy') })
+    const winBothFailRes = await winUpdater.installUpdate('0.2.0')
+    expect(winBothFailRes).toEqual({ ok: false, error: 'launch-failed' })
+    expect(quitAndLaunchUpdater).not.toHaveBeenCalled()
+    expect(events.map(e => e.event)).toEqual(['update.install.verified', 'update.install.open_failed', 'update.install.reveal_failed'])
+
+    // 2d. Windows quitAndLaunchUpdater returning false logs quit_skipped honestly and returns revealed.
+    events.length = 0
+    openInstaller.mockImplementationOnce(async () => '')
+    quitAndLaunchUpdater.mockImplementationOnce(async () => false)
+    const winQuitSkippedRes = await winUpdater.installUpdate('0.2.0')
+    expect(winQuitSkippedRes).toEqual({ ok: true, mode: 'revealed', installerPath: winRes.installerPath })
+    expect(events.map(e => e.event)).toEqual(['update.install.verified', 'update.install.launched', 'update.install.quit_skipped'])
+
+    // 2e. Windows quitAndLaunchUpdater throwing logs quit_failed honestly without reporting launch failure for an already-opened installer.
+    events.length = 0
+    openInstaller.mockImplementationOnce(async () => '')
+    quitAndLaunchUpdater.mockImplementationOnce(async () => { throw new Error('quit failed') })
+    const winQuitThrowRes = await winUpdater.installUpdate('0.2.0')
+    expect(winQuitThrowRes).toEqual({ ok: true, mode: 'revealed', installerPath: winRes.installerPath })
+    expect(events.map(e => e.event)).toEqual(['update.install.verified', 'update.install.launched', 'update.install.quit_failed'])
+
+    // 2f. Older desktop shell without openInstaller safely falls back to revealInstaller without PowerShell or quitting.
+    events.length = 0
+    quitAndLaunchUpdater.mockClear()
+    revealInstaller.mockClear()
+    const winLegacyShell = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, recordLog, {
+      platform: 'win32',
+      powerMonitor: null,
+      pendingUpdatesDir: pendingDir,
+      quitAndLaunchUpdater,
+      revealInstaller,
+      spawnUpdater: spawnUpdater as never,
+    })
+    extraAuths.push(winLegacyShell)
+    const winLegacyRes = await winLegacyShell.installUpdate('0.2.0')
+    expect(winLegacyRes).toEqual({ ok: true, mode: 'revealed', installerPath: winRes.installerPath })
+    expect(quitAndLaunchUpdater).not.toHaveBeenCalled()
+    expect(spawnUpdater).not.toHaveBeenCalled()
+    expect(revealInstaller).toHaveBeenCalledExactlyOnceWith(winRes.installerPath)
+    expect(events.map(e => e.event)).toEqual(['update.install.verified', 'update.install.revealed'])
+    expect(events[1]!.data).toMatchObject({ reason: 'missing-open-hook' })
 
     // 3. Kylin Linux with pkexec + dpkg uses quitAndLaunchUpdater with positional argv (zero shell interpolation).
     spawned.length = 0
@@ -834,6 +899,53 @@ it('installUpdate independently verifies containment, extension, and SHA-256 bef
     expect(spawned[0]!.args[4]).toBe('/usr/bin/pkexec')
     expect(spawned[0]!.args[5]).toBe('dpkg')
     expect(spawned[0]!.args[6]).toBe('/usr/bin/dpkg')
+
+    // 3b. Linux pkexec path logs quit_skipped honestly and returns revealed when quitAndLaunchUpdater returns false.
+    spawned.length = 0
+    events.length = 0
+    quitAndLaunchUpdater.mockImplementationOnce(async () => false)
+    const linuxQuitSkipped = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, recordLog, {
+      platform: 'linux',
+      powerMonitor: null,
+      pendingUpdatesDir: pendingDir,
+      quitAndLaunchUpdater,
+      revealInstaller,
+      spawnUpdater: spawnUpdater as never,
+      findCommand: cmd => (cmd === 'pkexec' ? '/usr/bin/pkexec' : cmd === 'dpkg' ? '/usr/bin/dpkg' : undefined),
+    })
+    extraAuths.push(linuxQuitSkipped)
+    const linuxQuitSkippedRes = await linuxQuitSkipped.installUpdate('0.2.0')
+    expect(linuxQuitSkippedRes).toEqual({ ok: true, mode: 'revealed', installerPath: linuxRes.installerPath })
+    expect(events.map(e => e.event)).toEqual(['update.install.verified', 'update.install.quit_skipped'])
+
+    // 3c. macOS opens verified .dmg via openInstaller without quitting, and falls back to revealInstaller on error.
+    const dmgBytes = Buffer.from('verified-macos-dmg')
+    const dmgHash = createHash('sha256').update(dmgBytes).digest('hex')
+    const dmgPath = join(pendingDir, 'rel-3-tpcowork-0.2.0.dmg')
+    await writeFile(dmgPath, dmgBytes)
+    preparedPayload = { version: '0.2.0', fileName: 'rel-3-tpcowork-0.2.0.dmg', installerPath: dmgPath, sha256: dmgHash, platform: 'macos' }
+    quitAndLaunchUpdater.mockClear()
+    revealInstaller.mockClear()
+    openInstaller.mockImplementationOnce(async () => '')
+    const macUpdater = new DesktopTpcoworkHub(() => owner, updateInvoke, changed, undefined, recordLog, {
+      platform: 'darwin',
+      powerMonitor: null,
+      pendingUpdatesDir: pendingDir,
+      quitAndLaunchUpdater,
+      openInstaller,
+      revealInstaller,
+    })
+    extraAuths.push(macUpdater)
+    const macRes = await macUpdater.installUpdate('0.2.0')
+    expect(macRes).toEqual({ ok: true, mode: 'revealed', installerPath: macRes.installerPath })
+    expect(macRes.installerPath).toContain('rel-3-tpcowork-0.2.0.dmg')
+    expect(quitAndLaunchUpdater).not.toHaveBeenCalled()
+    expect(revealInstaller).not.toHaveBeenCalled()
+    openInstaller.mockImplementationOnce(async () => 'No application knows how to open')
+    const macFallbackRes = await macUpdater.installUpdate('0.2.0')
+    expect(macFallbackRes).toEqual({ ok: true, mode: 'revealed', installerPath: macRes.installerPath })
+    expect(revealInstaller).toHaveBeenCalledExactlyOnceWith(macRes.installerPath)
+    preparedPayload = { version: '0.2.0', fileName: 'rel-2-tpcowork-0.2.0.deb', installerPath: debPath, sha256: debHash, platform: 'linux' }
 
     // 4. Kylin Linux without pkexec prefers opening the verified `.deb` directly via xdg-open (detached, shell:false) without quitting.
     spawned.length = 0

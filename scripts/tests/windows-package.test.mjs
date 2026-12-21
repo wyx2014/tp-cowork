@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { assertWindowsProtocolRegistration, assertWindowsSilentUpdateRelaunch, buildWindows, collectWindowsInstallers, standaloneBuildVersion } from '../build-windows.mjs'
-import { windowsProtocolRegistration, windowsSilentUpdateRelaunch } from '../desktop-branding.mjs'
+import { windowsFinishPageRelaunch, windowsProtocolRegistration, windowsSilentUpdateRelaunch } from '../desktop-branding.mjs'
 import { runCommand } from '../package-command.mjs'
 import { stageCoreBundle } from '../stage-core-bundle.mjs'
 import { withStagedWindowsApplication } from '../stage-windows-smoke.mjs'
@@ -198,4 +198,25 @@ test('Windows NSIS silent upgrade relaunch runs ExecShellAsUser on /S --updated 
   assert.equal(windowsSilentUpdateRelaunch(branded), branded, 'silent update relaunch transform must be idempotent')
   assert.throws(() => assertWindowsSilentUpdateRelaunch(baseNsis), /relaunch "\$launchLink"/u)
   assert.throws(() => windowsSilentUpdateRelaunch('; empty'), /Missing Windows NSIS customInstall macro/u)
+})
+
+test('Windows NSIS finish-page relaunch prefers app exe, checks ExecShellAsUser status, and preserves stock finish page', () => {
+  const baseNsis = [
+    '!macro customInstall',
+    '  WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" InstallLocation "$INSTDIR"',
+    '!macroend',
+    '',
+  ].join('\n')
+  const branded = windowsFinishPageRelaunch(windowsSilentUpdateRelaunch(windowsProtocolRegistration(baseNsis)))
+  assert.doesNotThrow(() => assertWindowsProtocolRegistration(branded))
+  assert.doesNotThrow(() => assertWindowsSilentUpdateRelaunch(branded))
+  assert.match(branded, /!macro customFinishPage/u)
+  assert.match(branded, /!ifndef HIDE_RUN_AFTER_FINISH/u)
+  assert.match(branded, /StrCpy \$2 "\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"/u)
+  assert.match(branded, /\$\{if\} \$\{UAC_IsAdmin\}[\s\S]*\$\{StdUtils\.ExecShellAsUser\} \$0 "\$2" "open" "\$1"[\s\S]*\$0 != "ok"[\s\S]*\$0 != "fallback"/u)
+  assert.match(branded, /!define MUI_FINISHPAGE_RUN\n\s+!define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"/u)
+  assert.match(branded, /!insertmacro MUI_PAGE_FINISH/u)
+  assert.equal(windowsFinishPageRelaunch(branded), branded, 'finish-page relaunch transform must be idempotent')
+  const existing = `${baseNsis}\n!macro customFinishPage\n  Page custom CustomFinish\n!macroend\n`
+  assert.equal(windowsFinishPageRelaunch(existing), existing, 'must not override an existing customFinishPage macro')
 })
