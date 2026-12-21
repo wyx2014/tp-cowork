@@ -123,7 +123,7 @@ it('formats elapsed durations in Chinese and English with <1000ms clamped to 1s'
   expect(formatRunningElapsed(3_903_000, 'en')).toBe('1h 5m 3s')
 
   expect(RUNNING_INITIAL_HOLD_MS).toBe(12_000)
-  expect(RUNNING_PHRASE_INTERVAL_MS).toBe(15_000)
+  expect(RUNNING_PHRASE_INTERVAL_MS).toBe(30_000)
   expect(RUNNING_INITIAL_COPY).toEqual({ zh: '深度求索中', en: 'Deep diving' })
 
   expect(formatRunningDurationSuffix(undefined, 5000, 'zh', 'initial')).toBeNull()
@@ -215,7 +215,7 @@ it('follows the layered rotation rhythm: playful on steps 0 & 1, alternating lon
   expect(secondTurn.phrases.zh).not.toBe(firstTurn.phrases.zh)
 })
 
-it('renders the 18px animated TP bot SVG, holds Deep diving for 12s without mount fade, rotates every 15s thereafter, and resets on a new Turn startTime', () => {
+it('renders the 18px animated TP bot SVG, holds Deep diving for 12s without mount fade, rotates every 30s thereafter, and resets on a new Turn startTime', () => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-18T10:00:00.000Z'))
   const localeSource = createMockLocaleSource('zh')
@@ -286,12 +286,12 @@ it('renders the 18px animated TP bot SVG, holds Deep diving for 12s without moun
   expect(durationEl.textContent).toBe('，用时 12秒 ···')
   expect(view.container.querySelector('[data-shimmer="true"]')?.textContent).toBe(`${firstPhrase}，用时 12秒 ···`)
 
-  // 26s (14s into phrase phase): still on first phrase.
-  act(() => { vi.advanceTimersByTime(14_000) })
+  // 41s (29s into phrase phase): still on first phrase.
+  act(() => { vi.advanceTimersByTime(29_000) })
   expect(view.container.querySelector('.tpcowork-running-phrase')!.textContent).toBe(firstPhrase)
-  expect(durationEl.textContent).toBe('，用时 26秒 ···')
+  expect(durationEl.textContent).toBe('，用时 41秒 ···')
 
-  // 27s (15s after 12s): rotates to step 1 playful phrase.
+  // 42s (30s after 12s): rotates to step 1 playful phrase.
   act(() => { vi.advanceTimersByTime(1000) })
   const secondPhraseEl = view.container.querySelector('.tpcowork-running-phrase')!
   const secondPhrase = secondPhraseEl.textContent
@@ -299,18 +299,18 @@ it('renders the 18px animated TP bot SVG, holds Deep diving for 12s without moun
   expect(secondPhraseEl.classList.contains('tpcowork-running-phrase--entering')).toBe(true)
   expect(secondPhrase).not.toBe(firstPhrase)
   expect(RUNNING_PHRASES.zh.playful).toContain(secondPhrase)
-  expect(durationEl.textContent).toBe('，用时 27秒 ···')
+  expect(durationEl.textContent).toBe('，用时 42秒 ···')
 
-  // 42s (+15s): rotates to step 2 (longWait or tips), and verify English phrase format.
-  act(() => { vi.advanceTimersByTime(15_000) })
+  // 72s (+30s): rotates to step 2 (longWait or tips), and verify English phrase format.
+  act(() => { vi.advanceTimersByTime(30_000) })
   const thirdPhrase = view.container.querySelector('.tpcowork-running-phrase')!.textContent
   expect([...RUNNING_PHRASES.zh.longWait, ...RUNNING_PHRASES.zh.tips]).toContain(thirdPhrase)
-  expect(durationEl.textContent).toBe('，用时 42秒 ···')
+  expect(durationEl.textContent).toBe('，用时 1分12秒 ···')
 
   act(() => { localeSource.setActive('en') })
   const enThirdPhrase = view.container.querySelector('.tpcowork-running-phrase')!.textContent
   expect([...RUNNING_PHRASES.en.longWait, ...RUNNING_PHRASES.en.tips]).toContain(enThirdPhrase)
-  expect(durationEl.textContent).toBe(', 42s ···')
+  expect(durationEl.textContent).toBe(', 1m 12s ···')
   expect(view.container.querySelector('[role="status"]')!.textContent).toBe('TP Cowork is working')
 
   // Starting a new Turn with a new startTime immediately resets back to opening copy and a fresh 12s hold.
@@ -340,7 +340,7 @@ it('starts directly in phrase phase when mounted >= 12s into a Turn and complete
     rng: makeDeterministicRng(99),
   })
 
-  // Case 1: mounted 20s into an active Turn -> immediately shows a playful phrase without mount fade, rotates in 15s.
+  // Case 1: mounted 20s into an active Turn -> immediately shows a playful phrase without mount fade, rotates in 30s.
   const oldView = render(React.createElement(RunningStatus, { startTime: Date.now() - 20_000 }))
   const mountedPhraseEl = oldView.container.querySelector('.tpcowork-running-phrase')!
   const mountedPhrase = mountedPhraseEl.textContent
@@ -348,11 +348,15 @@ it('starts directly in phrase phase when mounted >= 12s into a Turn and complete
   expect(mountedPhraseEl.classList.contains('tpcowork-running-phrase--entering')).toBe(false)
   expect(oldView.container.querySelector('.tpcowork-running-duration')!.textContent).toBe('，用时 20秒 ···')
 
-  act(() => { vi.advanceTimersByTime(15_000) })
+  act(() => { vi.advanceTimersByTime(29_000) })
+  expect(oldView.container.querySelector('.tpcowork-running-phrase')!.textContent).toBe(mountedPhrase)
+  expect(oldView.container.querySelector('.tpcowork-running-duration')!.textContent).toBe('，用时 49秒 ···')
+
+  act(() => { vi.advanceTimersByTime(1000) })
   const rotatedPhraseEl = oldView.container.querySelector('.tpcowork-running-phrase')!
   expect(rotatedPhraseEl.textContent).not.toBe(mountedPhrase)
   expect(rotatedPhraseEl.classList.contains('tpcowork-running-phrase--entering')).toBe(true)
-  expect(oldView.container.querySelector('.tpcowork-running-duration')!.textContent).toBe('，用时 35秒 ···')
+  expect(oldView.container.querySelector('.tpcowork-running-duration')!.textContent).toBe('，用时 50秒 ···')
   oldView.unmount()
 
   // Case 2: mounted 5s into an active Turn -> holds opening copy for remaining 7s, then switches at 12s.

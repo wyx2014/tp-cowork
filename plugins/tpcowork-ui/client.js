@@ -1365,7 +1365,7 @@ function createModelControls(React, createPortal, primitives) {
 
 /** Witty running-status phrase rotation, bot icon, and elapsed timer for conversation.chat.running-status. */
 const RUNNING_INITIAL_HOLD_MS = 12000;
-const RUNNING_PHRASE_INTERVAL_MS = 15000;
+const RUNNING_PHRASE_INTERVAL_MS = 30000;
 const RUNNING_CLOCK_INTERVAL_MS = 1000;
 
 const RUNNING_INITIAL_COPY = Object.freeze({
