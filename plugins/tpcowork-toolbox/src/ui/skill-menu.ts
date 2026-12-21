@@ -1,6 +1,7 @@
 /** Present DSH's native `/` skill rows like the Add menu's skill picker. */
 import type { InputTriggerCandidate } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { Choice } from '../client/model.ts'
+import { isHiddenInternalOfficeSkill } from '../contracts/index.ts'
 import { orderSkills, skillPresentation } from './skill-presentation.ts'
 import type { T } from './types.ts'
 
@@ -23,6 +24,7 @@ export function presentSkillCandidates(choice: Choice | undefined, candidates: r
   return ordered.flatMap(({ candidate }) => {
     const skill = byName.get(candidate.name)
     const active = skill !== undefined && selected.includes(skill.id)
+    if (!active && (skill ? isHiddenInternalOfficeSkill(skill) : isHiddenInternalOfficeSkill(candidate))) return []
     if (skill && !skill.invocation.userInvocable && !active) return []
     const display = skillPresentation(candidate.name, t)
     const reason = !skill || active ? undefined : !skill.installed ? t('notInstalled')

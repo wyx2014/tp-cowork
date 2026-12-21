@@ -212,7 +212,7 @@ MCP 绑定使用已有 DSH serverName 命名空间，不迁移旧工程连接器
 
 `src/automation-templates.ts` 直接迁移参考提交 0873ca240ac72ed7678341e360cc96855227f646 的六个中英文模板及真实提示词；选择模板只填草稿，取消不写 Host，保存才创建。“让助手创建”调用宿主 `uiWorkspace.startSession(undefined,{prompt,clearPreviousDraft:false})`，保留已有聊天草稿，通过现有聊天工具完成创建。
 
-新增只读接口为独立 namespace `automationBindings/list({workspacePath?})`，返回 `{skills:[{name,description}],connectors:[{name}],skillsAvailable}`，不改变 automation 管理方法、任务 schema 或持久化版本。`src/bindings.ts` 在默认 preset 的临时 scope 中读取宿主公开技能注册表和工具 schema，不创建 Agent/Session，不加载技能正文，不读配置或凭证。只列出可人工调用的技能，MCP 按现有工具的无歧义 `mcp__server__tool` 命名提取；有额外 `__` 的名称无法可靠还原 server identity，目录不猜测，已有绑定由任务草稿保留。简化编辑器不请求此接口，工具创建的任务仍可使用这些执行绑定。
+新增只读接口为独立 namespace `automationBindings/list({workspacePath?})`，返回 `{skills:[{name,description}],connectors:[{name}],skillsAvailable}`，不改变 automation 管理方法、任务 schema 或持久化版本。`src/bindings.ts` 在默认 preset 的临时 scope 中读取宿主公开技能注册表和工具 schema，不创建 Agent/Session，不加载技能正文，不读配置或凭证。只列出可人工调用的技能并过滤 `dsh-office` 的 4 个底层内部子技能（`office`、`office-render`、`office-recalculate`、`office-export-pdf`），同时保留 `office-docx`、`office-pptx`、`office-xlsx` 与宿主后台调用能力；MCP 按现有工具的无歧义 `mcp__server__tool` 命名提取；有额外 `__` 的名称无法可靠还原 server identity，目录不猜测，已有绑定由任务草稿保留。简化编辑器不请求此接口，工具创建的任务仍可使用这些执行绑定。
 
 验证：`tests/ui.spec.tsx` 使用渲染控件和真实 AutomationService/storage-domain，覆盖双语六模板、保存/重载往返、不可用绑定、原生项目菜单/目录分离、JSON 项目清空、隐藏配置保留、未保存草稿、失败重试、旧响应/卸载、归档、结果可用性、无效时区/规则和 DST；`tests/bindings.spec.ts` 使用真实技能/工具注册表和 Gateway，验证只读目录及卸载撤销。当前完整回归包含13个文件、528个用例；构建包含 Host/Client 类型检查，产物 smoke 验证既有执行/恢复/删除链路。
 
