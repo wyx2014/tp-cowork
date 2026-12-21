@@ -5,7 +5,7 @@
  * deepseek-harness/apps/desktop/src/tpcoworkhub-plugin.ts) and never contains TP Cowork Hub logic itself. */
 import { spawn, type SpawnOptions } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { accessSync, constants, existsSync } from 'node:fs'
+import { accessSync, constants } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { delimiter, dirname, join } from 'node:path'
 import * as electron from 'electron'
@@ -76,17 +76,16 @@ export interface DesktopTpcoworkHubOptions {
   readonly platform?: NodeJS.Platform
   readonly focusApp?: () => void
   readonly powerMonitor?: DesktopPowerMonitor | null
-  readonly quitAndLaunchUpdater?: (launch: () => void) => Promise<void>
+  readonly quitAndLaunchUpdater?: (launch?: () => Promise<void> | void) => Promise<boolean | void>
+  readonly openInstaller?: (installerPath: string) => Promise<string>
   readonly revealInstaller?: (filePath: string) => void
   readonly pendingUpdatesDir?: string
   readonly spawnUpdater?: (command: string, args: readonly string[], options: SpawnOptions) => { unref?(): void; on?(event: string, listener: (...args: unknown[]) => void): unknown }
   readonly findCommand?: (command: string) => string | undefined
-  readonly windowsPowerShellPath?: string | null
   readonly execPath?: string
 }
 
 const UPDATE_VERSION_PATTERN = /^[0-9A-Za-z._+-]{1,64}$/u
-const WINDOWS_UPDATE_POWERSHELL_COMMAND = 'Start-Sleep -Milliseconds 1200; Start-Process -FilePath $env:TPCOWORK_UPDATE_EXE -ArgumentList @("/S", "--updated", "--force-run")'
 const LINUX_UPDATER_SCRIPT = [
   'sleep 1',
   'deb="$1"',
@@ -143,13 +142,6 @@ function defaultFindCommand(command: string): string | undefined {
   return undefined
 }
 
-function defaultWindowsPowerShellPath(): string | undefined {
-  if (process.platform !== 'win32') return undefined
-  const systemRoot = process.env.SystemRoot?.trim() || 'C:\\Windows'
-  const candidate = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  return existsSync(candidate) ? candidate : undefined
-}
-
 function defaultRevealInstaller(filePath: string): void {
   if (typeof electron.shell?.showItemInFolder === 'function') {
     electron.shell.showItemInFolder(filePath)
@@ -168,41 +160,6 @@ export function resolveLinuxRelaunchExecutable(execPath: string, exists: (path: 
     if (exists(candidate)) return candidate
   }
   return ''
-}
-
-/** Build a shell-injection-free Windows NSIS silent upgrade spawn spec (waits ~1.2s for parent locks to release). */
-export function buildWindowsUpdaterSpawnSpec(installerPath: string, powerShellPath?: string | null): UpdaterSpawnSpec {
-  if (powerShellPath) {
-    return {
-      command: powerShellPath,
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-WindowStyle', 'Hidden',
-        '-Command',
-        WINDOWS_UPDATE_POWERSHELL_COMMAND,
-      ],
-      options: {
-        cwd: dirname(installerPath),
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-        shell: false,
-        env: { ...process.env, TPCOWORK_UPDATE_EXE: installerPath },
-      },
-    }
-  }
-  return {
-    command: installerPath,
-    args: ['/S', '--updated', '--force-run'],
-    options: {
-      cwd: dirname(installerPath),
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      shell: false,
-    },
-  }
 }
 
 /** Build a shell-injection-free Linux elevated `.deb` upgrade spawn spec (elevates only install, relaunches as desktop user). */
@@ -369,12 +326,12 @@ export class DesktopTpcoworkHub {
   private readonly authLog: DesktopAuthLogger
   private readonly platform: NodeJS.Platform
   private readonly focusApp: () => void
-  private readonly quitAndLaunchUpdater: ((launch: () => void) => Promise<void>) | undefined
+  private readonly quitAndLaunchUpdater: ((launch?: () => Promise<void> | void) => Promise<boolean | void>) | undefined
+  private readonly openInstaller: ((installerPath: string) => Promise<string>) | undefined
   private readonly revealInstaller: (filePath: string) => void
   private readonly pendingUpdatesDir: string | undefined
   private readonly spawnUpdater: NonNullable<DesktopTpcoworkHubOptions['spawnUpdater']>
   private readonly findCommand: (command: string) => string | undefined
-  private readonly windowsPowerShellPath: string | null | undefined
   private readonly execPath: string
   private detachPowerMonitor: (() => void) | undefined
 
@@ -392,11 +349,11 @@ export class DesktopTpcoworkHub {
       | 'focusApp'
       | 'powerMonitor'
       | 'quitAndLaunchUpdater'
+      | 'openInstaller'
       | 'revealInstaller'
       | 'pendingUpdatesDir'
       | 'spawnUpdater'
       | 'findCommand'
-      | 'windowsPowerShellPath'
       | 'execPath'
     >) {
     if (log) {
@@ -409,11 +366,11 @@ export class DesktopTpcoworkHub {
     this.platform = runtime?.platform ?? process.platform
     this.focusApp = runtime?.focusApp ?? defaultFocusApp
     this.quitAndLaunchUpdater = runtime?.quitAndLaunchUpdater
+    this.openInstaller = runtime?.openInstaller
     this.revealInstaller = runtime?.revealInstaller ?? defaultRevealInstaller
     this.pendingUpdatesDir = runtime?.pendingUpdatesDir
     this.spawnUpdater = runtime?.spawnUpdater ?? ((command, args, options) => spawn(command, [...args], options))
     this.findCommand = runtime?.findCommand ?? defaultFindCommand
-    this.windowsPowerShellPath = runtime?.windowsPowerShellPath
     this.execPath = runtime?.execPath ?? process.execPath
     let monitor: DesktopPowerMonitor | null | undefined
     if (runtime && 'powerMonitor' in runtime) {
@@ -937,14 +894,17 @@ export class DesktopTpcoworkHub {
     }
 
     const realPath = verification.realPath
-    const revealFallback = (reason: string): TpcoworkHubInstallUpdateResult => {
+    this.emitLog('info', 'update.install.verified', `Verified prepared installer for v${version}.`, {
+      data: { version, platform: this.platform, size: verification.size },
+    })
+    const revealFallback = (reason: string, failureError = 'reveal-failed'): TpcoworkHubInstallUpdateResult => {
       try {
         this.revealInstaller(realPath)
       } catch (error) {
         this.emitLog('error', 'update.install.reveal_failed', 'Failed to reveal installer in file manager.', {
           data: { version, platform: this.platform, reason }, error,
         })
-        return { ok: false, error: 'reveal-failed' }
+        return { ok: false, error: failureError }
       }
       this.emitLog('info', 'update.install.revealed', `Revealed verified installer in file manager (${reason}).`, {
         data: { version, platform: this.platform, reason },
@@ -953,32 +913,48 @@ export class DesktopTpcoworkHub {
     }
 
     if (this.platform === 'win32') {
-      if (typeof this.quitAndLaunchUpdater !== 'function') {
-        return revealFallback('missing-quit-hook')
+      if (typeof this.openInstaller !== 'function') {
+        return revealFallback('missing-open-hook')
       }
-      const powerShellPath = this.windowsPowerShellPath !== undefined
-        ? this.windowsPowerShellPath
-        : defaultWindowsPowerShellPath()
-      const spec = buildWindowsUpdaterSpawnSpec(realPath, powerShellPath)
+      let openError = ''
+      let thrownError: unknown
       try {
-        await this.quitAndLaunchUpdater(() => {
-          const child = this.spawnUpdater(spec.command, spec.args, spec.options)
-          child.on?.('error', error => {
-            this.emitLog('error', 'update.install.spawn_error', 'Windows updater process emitted an error.', {
-              data: { version, platform: 'win32' }, error,
-            })
+        const result = await this.openInstaller(realPath)
+        openError = typeof result === 'string' ? result : String(result ?? 'open-failed')
+      } catch (error) {
+        thrownError = error
+        openError = error instanceof Error ? error.message : String(error)
+      }
+      if (openError !== '' || thrownError !== undefined) {
+        this.emitLog('error', 'update.install.open_failed', 'Failed to open Windows installer via native shell.', {
+          data: { version, platform: 'win32', openError: openError || 'open-failed' },
+          ...(thrownError !== undefined ? { error: thrownError } : {}),
+        })
+        return revealFallback('open-failed', 'launch-failed')
+      }
+      this.emitLog('info', 'update.install.launched', `Opened visible Windows installer for v${version}.`, {
+        data: { version, platform: 'win32', mode: 'visible-installer' },
+      })
+      if (typeof this.quitAndLaunchUpdater !== 'function') {
+        this.emitLog('warn', 'update.install.quit_unavailable', 'Windows installer opened, but desktop quit hook is unavailable.', {
+          data: { version, platform: 'win32', mode: 'visible-installer' },
+        })
+        return { ok: true, mode: 'revealed', installerPath: realPath }
+      }
+      try {
+        const quitStarted = await this.quitAndLaunchUpdater()
+        if (quitStarted === false) {
+          this.emitLog('warn', 'update.install.quit_skipped', 'Windows installer opened, but desktop quit was not started (already quitting or declined).', {
+            data: { version, platform: 'win32', mode: 'visible-installer', quitStarted: false },
           })
-          child.unref?.()
-        })
-        this.emitLog('info', 'update.install.launched', `Scheduled Windows silent update for v${version}.`, {
-          data: { version, platform: 'win32', viaPowerShell: Boolean(powerShellPath) },
-        })
+          return { ok: true, mode: 'revealed', installerPath: realPath }
+        }
         return { ok: true, mode: 'launched', installerPath: realPath }
       } catch (error) {
-        this.emitLog('error', 'update.install.launch_failed', 'Failed to quit and launch Windows installer.', {
-          data: { version, platform: 'win32' }, error,
+        this.emitLog('error', 'update.install.quit_failed', 'Windows installer opened, but desktop quit failed.', {
+          data: { version, platform: 'win32', mode: 'visible-installer' }, error,
         })
-        return { ok: false, error: 'launch-failed' }
+        return { ok: true, mode: 'revealed', installerPath: realPath }
       }
     }
 
@@ -1064,7 +1040,7 @@ export class DesktopTpcoworkHub {
         relaunchPath,
       })
       try {
-        await this.quitAndLaunchUpdater(() => {
+        const quitStarted = await this.quitAndLaunchUpdater(() => {
           const child = this.spawnUpdater(spec.command, spec.args, spec.options)
           child.on?.('error', error => {
             this.emitLog('error', 'update.install.spawn_error', 'Linux updater helper process emitted an error.', {
@@ -1073,6 +1049,12 @@ export class DesktopTpcoworkHub {
           })
           child.unref?.()
         })
+        if (quitStarted === false) {
+          this.emitLog('warn', 'update.install.quit_skipped', 'Elevated Linux upgrade was not started because desktop quit was skipped.', {
+            data: { version, platform: 'linux', tool: toolKind, quitStarted: false },
+          })
+          return { ok: true, mode: 'revealed', installerPath: realPath }
+        }
         this.emitLog('info', 'update.install.launched', `Scheduled elevated Linux package upgrade for v${version}.`, {
           data: { version, platform: 'linux', tool: toolKind, hasRelaunch: Boolean(relaunchPath) },
         })
@@ -1083,6 +1065,29 @@ export class DesktopTpcoworkHub {
         })
         return openOrRevealLinuxFallback('launch-failed')
       }
+    }
+
+    if (this.platform === 'darwin' && typeof this.openInstaller === 'function') {
+      let openError = ''
+      let thrownError: unknown
+      try {
+        const result = await this.openInstaller(realPath)
+        openError = typeof result === 'string' ? result : String(result ?? 'open-failed')
+      } catch (error) {
+        thrownError = error
+        openError = error instanceof Error ? error.message : String(error)
+      }
+      if (openError === '' && thrownError === undefined) {
+        this.emitLog('info', 'update.install.opened', `Opened verified macOS installer for v${version}.`, {
+          data: { version, platform: 'darwin', mode: 'open-installer' },
+        })
+        return { ok: true, mode: 'revealed', installerPath: realPath }
+      }
+      this.emitLog('warn', 'update.install.open_failed', 'Failed to open macOS installer via native shell; falling back to reveal.', {
+        data: { version, platform: 'darwin', openError: openError || 'open-failed' },
+        ...(thrownError !== undefined ? { error: thrownError } : {}),
+      })
+      return revealFallback('open-failed')
     }
 
     return revealFallback('platform-manual')
@@ -1112,11 +1117,11 @@ export function createDesktopTpcoworkHub(options: DesktopTpcoworkHubOptions): De
       ...(options.focusApp === undefined ? {} : { focusApp: options.focusApp }),
       ...(options.powerMonitor === undefined ? {} : { powerMonitor: options.powerMonitor }),
       ...(options.quitAndLaunchUpdater === undefined ? {} : { quitAndLaunchUpdater: options.quitAndLaunchUpdater }),
+      ...(options.openInstaller === undefined ? {} : { openInstaller: options.openInstaller }),
       ...(options.revealInstaller === undefined ? {} : { revealInstaller: options.revealInstaller }),
       ...(options.pendingUpdatesDir === undefined ? {} : { pendingUpdatesDir: options.pendingUpdatesDir }),
       ...(options.spawnUpdater === undefined ? {} : { spawnUpdater: options.spawnUpdater }),
       ...(options.findCommand === undefined ? {} : { findCommand: options.findCommand }),
-      ...(options.windowsPowerShellPath === undefined ? {} : { windowsPowerShellPath: options.windowsPowerShellPath }),
       ...(options.execPath === undefined ? {} : { execPath: options.execPath }),
     },
   )

@@ -156,13 +156,17 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
       && host.totalBytes > 0
       && errorCode !== 'checksum-mismatch';
 
-    const subtitleKey = forcePhase === 'linux-fallback' || forcePhase === 'revealed'
+    const subtitleKey = forcePhase === 'linux-fallback'
       ? 'forceUpdateSubtitleLinux'
-      : forcePhase === 'ready' || forcePhase === 'installing'
-        ? 'forceUpdateSubtitleReady'
-        : forcePhase === 'error'
-          ? (errorCode === 'checksum-mismatch' ? 'forceUpdateSubtitleErrorFresh' : 'forceUpdateSubtitleError')
-          : 'forceUpdateSubtitleDownloading';
+      : forcePhase === 'revealed'
+        ? 'forceUpdateSubtitleRevealed'
+        : forcePhase === 'ready' || forcePhase === 'installing'
+          ? 'forceUpdateSubtitleReady'
+          : forcePhase === 'error'
+            ? (ui.installError
+              ? resolveUpdateErrorKey(ui.installError)
+              : errorCode === 'checksum-mismatch' ? 'forceUpdateSubtitleErrorFresh' : 'forceUpdateSubtitleError')
+            : 'forceUpdateSubtitleDownloading';
 
     const iconTone = forcePhase === 'error'
       ? 'paused'
@@ -389,6 +393,7 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
     const version = release?.version ?? '';
     const isMac = host.platform === 'macos';
     const isLinux = host.platform === 'linux';
+    const isWindows = host.platform === 'windows';
     const surfacePhase = isPendingForceAvailable ? 'pending-force' : effectivePhase;
 
     const hasSurface = effectivePhase !== 'idle'
@@ -559,7 +564,7 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
             className: 'tpcowork-update-btn tpcowork-update-btn-secondary',
             'data-testid': 'update-reveal-again',
             onClick: () => controller.requestInstall(),
-          }, t(isLinux ? 'updateOpenInstaller' : 'updateRevealAgain')));
+          }, t(isLinux || isWindows ? 'updateOpenInstaller' : 'updateRevealAgain')));
       }
 
       if (effectivePhase === 'error') {

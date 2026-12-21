@@ -49,6 +49,7 @@ test('brands the welcome flow, native menus, developer application and browser b
   assert.match(installerNsh, /WriteRegStr SHELL_CONTEXT "Software\\Classes\\dsh\\shell\\open\\command" "" '"\$appExe" "%1"'/u)
   assert.match(installerNsh, /DeleteRegKey SHELL_CONTEXT "Software\\Classes\\dsh"/u)
   assert.match(installerNsh, /\$\{if\}\s+\$\{Silent\}[\s\S]*\$\{andIf\}\s+\$\{isUpdated\}[\s\S]*\$\{andIfNot\}\s+\$\{isForceRun\}[\s\S]*\$\{StdUtils\.ExecShellAsUser\} \$0 "\$launchLink" "open" "--updated"/u)
+  assert.match(installerNsh, /!macro customFinishPage[\s\S]*Function StartApp[\s\S]*\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}[\s\S]*!insertmacro MUI_PAGE_FINISH[\s\S]*!macroend/u)
   const official = await readFile(join(harness, 'scripts/client-build-environment.ts'), 'utf8')
   assert.match(official, /DSH_CLIENT_TITLE: 'TP Cowork'/u)
   const manifest = JSON.parse(await readFile(join(harness, 'apps/web/public/manifest.webmanifest'), 'utf8'))
