@@ -280,6 +280,7 @@ interface ChildMeta {
   team: TeamDefinition
   phase: string | undefined
   deniedTools: Set<string>
+  mcpLease?: TaskMcpLease | undefined
   expectedOutputRelPath: string | undefined
   expectedOutputAbsPath: string | undefined
   requiresStructuredOutput: boolean
@@ -405,8 +406,14 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       if (!live.state.context.mcp.length || !shouldMountChildMcp(team.mode, phase)) return
       const runtime = ctx.get('toolboxMcpRuntime')
       if (!runtime) throw new Error('experts/mcp-runtime-unavailable')
-      const lease = await runtime.openTask({ ...live.state.context, sessionId: agent.id }, agent.ctx, live.abort.signal)
+      const lease = await runtime.openTask(
+        { ...live.state.context, sessionId: agent.id },
+        agent.ctx,
+        live.abort.signal,
+        { bestEffort: true },
+      )
       this.childLeases.set(agent, lease)
+      meta.mcpLease = lease
       lease.signal.addEventListener('abort', () => {
         if (this.childLeases.get(agent) !== lease || live.abort.signal.aborted || agent.status === 'idle') return
         this.revoke(live.parent)
@@ -434,30 +441,50 @@ export class ExpertsRuntime extends TypertRemoteService implements ExpertsApi {
       }
       const decision = await next()
       const meta = this.childMeta.get(agent.id)
-      if (decision.kind === 'enter' && meta?.team.mode === 'structured-research') {
+      if (decision.kind === 'enter' && meta) {
+        const extraNotices: string[] = []
         if (step === 1) {
-          meta.requiresStructuredOutput = agent.ctx.tools.get('structured_output', agent) !== undefined
-          if (meta.expectedOutputRelPath === undefined) {
-            const rel = extractExpectedOutputRelPath(meta.phase, decision.messages)
-            if (rel) {
-              meta.expectedOutputRelPath = rel
-              const fs = agent.ctx.get('fs')
-              if (fs) {
-                try {
-                  const target = await fs.resolve(rel, { cwd: this.ctx.workingDirectory.get(agent.session), signal })
-                  meta.expectedOutputAbsPath = fs.processPath(target)
-                } catch { /* fallback to async fs check in agent/turn-stopping */ }
+          const failed = meta.mcpLease?.failedServers ?? []
+          if (failed.length > 0) {
+            const connected = meta.mcpLease?.connectedServers ?? []
+            const connectedText = connected.length
+              ? connected.map(item => `${item.label} (${item.id})`).join('、')
+              : '无（本次已选金融数据 MCP 均连接失败，请按无实时金融 MCP 的公开检索与降级规范执行，严禁编造数据）'
+            const failedText = failed.map(item => `${item.label} (${item.id})：${item.reason}`).join('；')
+            extraNotices.push([
+              '【金融 MCP 挂载状态说明】',
+              `- 当前阶段已成功挂载并可用：${connectedText}`,
+              `- 当前阶段连接失败已自动跳过：${failedText}`,
+              '- 请仅使用当前工具列表中真实存在的已挂载工具，切勿重试或猜测已跳过服务的工具。',
+            ].join('\n'))
+          }
+        }
+        if (meta.team.mode === 'structured-research') {
+          if (step === 1) {
+            meta.requiresStructuredOutput = agent.ctx.tools.get('structured_output', agent) !== undefined
+            if (meta.expectedOutputRelPath === undefined) {
+              const rel = extractExpectedOutputRelPath(meta.phase, decision.messages)
+              if (rel) {
+                meta.expectedOutputRelPath = rel
+                const fs = agent.ctx.get('fs')
+                if (fs) {
+                  try {
+                    const target = await fs.resolve(rel, { cwd: this.ctx.workingDirectory.get(agent.session), signal })
+                    meta.expectedOutputAbsPath = fs.processPath(target)
+                  } catch { /* fallback to async fs check in agent/turn-stopping */ }
+                }
               }
             }
           }
+          const notice = stepBudgetNotice(meta.phase, step)
+          if (notice) extraNotices.push(notice)
         }
-        const notice = stepBudgetNotice(meta.phase, step)
-        if (notice) {
+        if (extraNotices.length > 0) {
           return {
             ...decision,
             messages: [
               ...decision.messages,
-              createUserMessage({ content: [{ type: 'text', text: notice }], source: { kind: 'tpcowork-experts', runId: meta.live.state.runId } }),
+              ...extraNotices.map(text => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'tpcowork-experts', runId: meta.live.state.runId } })),
             ],
           }
         }

@@ -11,7 +11,7 @@ export const skillCatalog = {
 } satisfies Catalog<SkillItem>
 export const mcpCatalog = {
   revision: 1, complete: true, items: [{
-    id: 'juyuan', label: '聚源', origin: 'custom', configRevision: 2, installed: true, enabled: true,
+    id: 'juyuan', label: '聚源', origin: 'custom', roles: ['finance_suite'], configRevision: 2, installed: true, enabled: true,
     readiness: ready, connection: 'connected', generation: 1, toolCount: 3,
     credentials: [{ ref: 'JUYUAN_MCP_TOKEN', configured: true, writable: false }],
   }],
@@ -19,7 +19,7 @@ export const mcpCatalog = {
 export const teamCatalog = {
   revision: 1, complete: true, items: [{
     id: 'asset-research-team', version: '1.0.0', workflowId: 'investment-team', name: '资产投研团队', enabled: true,
-    members: [{ id: 'business-analyst', name: '商业分析师' }], requiredSkillIds: [], optionalMcpIds: ['juyuan', 'caihui_mcp'], readiness: ready,
+    members: [{ id: 'business-analyst', name: '商业分析师' }], requiredSkillIds: [], optionalMcpIds: [], optionalMcpRoles: ['finance_suite'], readiness: ready,
   }],
 } satisfies Catalog<TeamItem>
 export const draft = {

@@ -13,8 +13,8 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '../../host.ts'
 import type { Catalog, McpApi, McpDefinition, McpItem, McpEditorEntry, TaskContext } from '../../contracts/index.ts'
 import { GATEWAY_CONFIG_REVISION_BASE, matchesMcpPin } from '../../task-context.ts'
-import { connect, DEFAULT_PROBE_FAILURE, McpConnectError, type HubTokenResolver, type McpFailureReason } from './connection.ts'
-import { DEFAULT_HUB_TOKEN_BINDINGS, type GatewayMcpConnection } from './gateway.ts'
+import { classifyMcpFailure, connect, DEFAULT_PROBE_FAILURE, McpConnectError, type HubTokenResolver, type McpFailureReason } from './connection.ts'
+import { DEFAULT_HUB_TOKEN_BINDINGS, normalizeMcpRoles, type GatewayMcpConnection } from './gateway.ts'
 import { parseDefinition, editorEntrySchema, importRequestSchema, idSchema } from './schema.ts'
 import { hostContribution } from './remote.ts'
 import { filterOversizedMcpTools } from './tool-filter.ts'
@@ -59,9 +59,22 @@ interface Activity {
   close(): Promise<void>
   finish(): void
 }
+export interface FailedMcpServer {
+  readonly id: string
+  readonly label: string
+  readonly reason: string
+}
+export interface OpenTaskOptions {
+  /** Isolate per-server startup and mid-run failures instead of aborting the whole task lease. */
+  readonly bestEffort?: boolean
+}
 export interface TaskMcpLease {
   /** Aborts on disconnect, reconfiguration or owner disposal. The task runner must observe this signal. */
   readonly signal: AbortSignal
+  /** Servers that successfully mounted into the task scope. */
+  readonly connectedServers?: readonly { readonly id: string; readonly label: string }[]
+  /** Servers skipped because they failed to connect under best-effort mode. */
+  readonly failedServers?: readonly FailedMcpServer[]
   close(): Promise<void>
 }
 /**
@@ -79,7 +92,7 @@ export function gatewayConfigRevision(id: string, connection: Pick<GatewayMcpCon
 
 /** Host-only admission boundary, deliberately absent from Remote. T6 must await it before driving the Agent. */
 export interface McpTaskRuntime {
-  openTask(context: TaskContext, agentCtx: Context, signal: AbortSignal): Promise<TaskMcpLease>
+  openTask(context: TaskContext, agentCtx: Context, signal: AbortSignal, options?: OpenTaskOptions): Promise<TaskMcpLease>
   /** Replaces the complete set of gateway-managed servers; an empty set retracts them all. */
   setGatewayMcps?(connections: readonly GatewayMcpConnection[]): void
   /** Marks whether initial or account-switch gateway MCP discovery is still in flight. */
@@ -159,7 +172,11 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
         .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]) || a[2].localeCompare(b[2]) || a[3].localeCompare(b[3])),
     )
   }
-  /** Compare transport and credential parameters excluding expiresAt so deadline extensions update in place. */
+  /** Canonicalize role tags for role-only change detection without affecting connection stability. */
+  private canonicalRoles(connection: GatewayMcpConnection): string {
+    return JSON.stringify(normalizeMcpRoles(connection.roles))
+  }
+  /** Compare transport and credential parameters excluding expiresAt and roles so deadline/role updates apply in place. */
   private sameConnectionParams(a: GatewayMcpConnection, b: GatewayMcpConnection): boolean {
     return a.name === b.name && a.endpoint === b.endpoint && a.label === b.label
       && (a.authMode ?? 'fixed') === (b.authMode ?? 'fixed')
@@ -207,7 +224,10 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     for (const [id, current] of [...this.gateway]) {
       const replacement = next.get(id)
       if (replacement && this.sameConnectionParams(current.connection, replacement)) {
-        current.connection = replacement
+        if (this.canonicalRoles(current.connection) !== this.canonicalRoles(replacement)) {
+          changed = true
+        }
+        current.connection = { ...replacement, roles: normalizeMcpRoles(replacement.roles) }
         next.delete(id)
         continue
       }
@@ -215,10 +235,11 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       changed = true
     }
     for (const [id, connection] of next) {
-      const definition = parseDefinition({ id, label: connection.label, origin: 'bundled', enabled: true, credentials: [],
-        transport: 'streamable-http', endpoint: connection.endpoint,
-        ...(connection.timeoutSeconds !== undefined ? { toolTimeout: connection.timeoutSeconds } : {}) })
-      this.gateway.set(id, { connection, row: { definition, revision: gatewayConfigRevision(id, connection), managed: true } })
+      const normalizedConnection: GatewayMcpConnection = { ...connection, roles: normalizeMcpRoles(connection.roles) }
+      const definition = parseDefinition({ id, label: normalizedConnection.label, origin: 'bundled', enabled: true, credentials: [],
+        transport: 'streamable-http', endpoint: normalizedConnection.endpoint,
+        ...(normalizedConnection.timeoutSeconds !== undefined ? { toolTimeout: normalizedConnection.timeoutSeconds } : {}) })
+      this.gateway.set(id, { connection: normalizedConnection, row: { definition, revision: gatewayConfigRevision(id, normalizedConnection), managed: true } })
       changed = true
     }
     clearTimeout(this.gatewayExpiry)
@@ -258,9 +279,12 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     const failed = snapshot?.state === 'error'
     const probeFailure = !reasons.length && failed
     if (probeFailure) reasons.push(this.lastFailure.get(def.id) ?? DEFAULT_PROBE_FAILURE)
-    const managedAuthMode = row.managed ? this.gateway.get(def.id)?.connection.authMode : undefined
+    const managedConn = row.managed ? this.gateway.get(def.id)?.connection : undefined
+    const managedAuthMode = managedConn?.authMode
+    const roles = managedConn ? normalizeMcpRoles(managedConn.roles) : []
     return { id: def.id, label: def.label, origin: def.origin, ...row.managed ? { managed: true } : {},
       ...(managedAuthMode ? { authMode: managedAuthMode } : {}),
+      roles,
       configRevision: row.revision, installed: true, enabled: def.enabled,
       readiness: { state: reasons.length ? probeFailure ? 'error' : 'blocked' : snapshot?.state === 'connecting' || snapshot?.state === 'reconnecting' ? 'checking' : 'ready', reasons, ...(snapshot ? { checkedAt: snapshot.observedAt } : {}) },
       connection: snapshot?.state ?? 'disconnected', generation: snapshot?.generation ?? 0, toolCount: snapshot?.toolCount ?? 0,
@@ -288,6 +312,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
         ...(managed ? { onDemand: true } : {}),
         ...(managedConn?.source ? { source: managedConn.source } : {}),
         ...(managedConn?.authMode ? { authMode: managedConn.authMode } : {}),
+        roles: managedConn ? normalizeMcpRoles(managedConn.roles) : [],
         enabled: def.enabled,
         transport: def.transport === 'streamable-http' ? 'http' : 'stdio',
         state,
@@ -763,7 +788,8 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
       }
     }
   }
-  async openTask(context: TaskContext, agentCtx: Context, signal: AbortSignal): Promise<TaskMcpLease> {
+  async openTask(context: TaskContext, agentCtx: Context, signal: AbortSignal, options: OpenTaskOptions = {}): Promise<TaskMcpLease> {
+    const bestEffort = options.bestEffort === true
     if (this.closed) throw new Error('toolbox/mcp-disposed')
     const key = scopeOf(agentCtx)
     if (!key || (key as Agent).id !== context.sessionId) throw new Error('toolbox/mcp-agent-scope-mismatch')
@@ -787,9 +813,13 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     this.openTaskServers.set(key, new Set(rows.map(row => row.definition.id)))
     const activity = this.activity(rows.map(row => row.definition.id), signal)
     const scope = createScope(agentCtx, key)
+    const serverScopes = new Map<string, ReturnType<typeof createScope>>()
     let stopping: Promise<void> | undefined
     const close = () => stopping ??= Promise.resolve().then(async () => {
       activity.controller.abort()
+      const childScopes = [...serverScopes.values()]
+      serverScopes.clear()
+      await Promise.allSettled(childScopes.map(child => child.dispose()))
       await scope.dispose()
       this.openTaskServers.delete(key); this.sessions.delete(key); this.finish(activity)
     })
@@ -799,6 +829,7 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     scope.ctx.effect(() => () => {
       activity.controller.signal.removeEventListener('abort', cancel)
       activity.controller.abort()
+      serverScopes.clear()
       this.openTaskServers.delete(key); this.sessions.delete(key); this.finish(activity)
     })
     // A management disable/remove stops this task's complete MCP scope.
@@ -806,31 +837,126 @@ export class ToolboxMcp extends TypertRemoteService implements McpApi, McpTaskRu
     const startedAt = Date.now()
     let activeServerId: string | undefined
     try {
-      for (const row of rows) {
-        activeServerId = row.definition.id
-        const ready = await this.item(row)
-        if (ready.readiness.state === 'blocked') throw new Error('toolbox/mcp-needs-configuration')
-        const token = {}
-        activity.controller.signal.throwIfAborted()
-        try {
-          await this.connectRecord(scope.ctx, row, activity.controller.signal, snapshot => {
-            this.observe(token, row.definition.id, snapshot)
-            if (snapshot.state === 'error') void close().catch(() => {})
-          })
-        } catch (error) {
-          if (!activity.controller.signal.aborted && error instanceof McpConnectError) {
-            this.lastFailure.set(row.definition.id, error.reason)
-            this.changed(row.definition.id)
+      if (!bestEffort) {
+        for (const row of rows) {
+          activeServerId = row.definition.id
+          const ready = await this.item(row)
+          if (ready.readiness.state === 'blocked') throw new Error('toolbox/mcp-needs-configuration')
+          const token = {}
+          activity.controller.signal.throwIfAborted()
+          try {
+            await this.connectRecord(scope.ctx, row, activity.controller.signal, snapshot => {
+              this.observe(token, row.definition.id, snapshot)
+              if (snapshot.state === 'error') void close().catch(() => {})
+            })
+          } catch (error) {
+            if (!activity.controller.signal.aborted && error instanceof McpConnectError) {
+              this.lastFailure.set(row.definition.id, error.reason)
+              this.changed(row.definition.id)
+            }
+            throw error
           }
-          throw error
+        }
+        activity.controller.signal.throwIfAborted()
+        // Revalidate at the end of asynchronous preparation; no stale config can reach execution.
+        for (const row of rows) if (this.find(row.definition.id).revision !== row.revision) throw new Error('toolbox/mcp-stale-config')
+        // Prune oversized Juyuan MCP schemas in task sessions while leaving probe discovery and other MCPs intact.
+        this.installToolFilter(scope.ctx, key)
+        return {
+          close,
+          signal: activity.controller.signal,
+          connectedServers: rows.map(row => ({ id: row.definition.id, label: row.definition.label })),
+          failedServers: [],
         }
       }
+
+      // Best-effort mode: connect each pinned server in its own child scope so a single broken
+      // upstream neither blocks healthy siblings nor revokes the entire expert run mid-flight.
+      type AttemptResult =
+        | { ok: true; id: string; label: string }
+        | { ok: false; id: string; label: string; reason: string }
+      const settled = await Promise.allSettled(rows.map(async (row): Promise<AttemptResult> => {
+        const serverId = row.definition.id
+        const label = row.definition.label
+        const ready = await this.item(row)
+        activity.controller.signal.throwIfAborted()
+        if (ready.readiness.state === 'blocked') {
+          const reason = ready.readiness.reasons.map(r => r.message).join(' ') || '服务器未就绪。'
+          emitDiagnosticLog(this.ownerCtx, {
+            level: 'warn',
+            module: 'mcp',
+            event: 'mcp.open_task.server_skipped',
+            msg: `Skipped blocked MCP '${serverId}' under best-effort task lease for session '${context.sessionId}'.`,
+            sessionId: context.sessionId,
+            data: { taskId: context.taskId, serverId, classifiedCode: 'blocked' },
+          })
+          return { ok: false, id: serverId, label, reason }
+        }
+        const serverScope = createScope(scope.ctx, key)
+        serverScopes.set(serverId, serverScope)
+        const token = {}
+        const connectStartedAt = Date.now()
+        let connected = false
+        let detached = false
+        const detachServer = () => {
+          if (detached) return
+          detached = true
+          serverScopes.delete(serverId)
+          this.openTaskServers.get(key)?.delete(serverId)
+          emitDiagnosticLog(this.ownerCtx, {
+            level: 'warn',
+            module: 'mcp',
+            event: 'mcp.open_task.server_detached',
+            msg: `Detached errored MCP '${serverId}' mid-run without revoking best-effort lease for session '${context.sessionId}'.`,
+            sessionId: context.sessionId,
+            data: { taskId: context.taskId, serverId },
+          })
+          void serverScope.dispose().catch(() => {})
+        }
+        try {
+          await this.connectRecord(serverScope.ctx, row, activity.controller.signal, snapshot => {
+            this.observe(token, serverId, snapshot)
+            if (snapshot.state === 'error' && connected) detachServer()
+          })
+          activity.controller.signal.throwIfAborted()
+          if (this.find(serverId).revision !== row.revision) throw new Error('toolbox/mcp-stale-config')
+          connected = true
+          return { ok: true, id: serverId, label }
+        } catch (error) {
+          serverScopes.delete(serverId)
+          await serverScope.dispose().catch(() => {})
+          if (activity.controller.signal.aborted || signal.aborted) throw error
+          if (error instanceof Error && error.message === 'toolbox/mcp-stale-config') throw error
+          const reasonObj = error instanceof McpConnectError ? error.reason : classifyMcpFailure(error)
+          if (this.records().some(current => current.definition.id === serverId && current.revision === row.revision)) {
+            this.lastFailure.set(serverId, reasonObj)
+            this.observe(token, serverId, { serverName: serverId, state: 'error', generation: 0, toolCount: 0, observedAt: Date.now() })
+          }
+          emitDiagnosticLog(this.ownerCtx, {
+            level: 'warn',
+            module: 'mcp',
+            event: 'mcp.open_task.server_skipped',
+            msg: `Skipped failed MCP '${serverId}' under best-effort task lease for session '${context.sessionId}' (${reasonObj.code}).`,
+            sessionId: context.sessionId,
+            durationMs: Date.now() - connectStartedAt,
+            data: { taskId: context.taskId, serverId, classifiedCode: reasonObj.code },
+            error,
+          })
+          return { ok: false, id: serverId, label, reason: reasonObj.message }
+        }
+      }))
       activity.controller.signal.throwIfAborted()
-      // Revalidate at the end of asynchronous preparation; no stale config can reach execution.
-      for (const row of rows) if (this.find(row.definition.id).revision !== row.revision) throw new Error('toolbox/mcp-stale-config')
+      const connectedServers: Array<{ id: string; label: string }> = []
+      const failedServers: FailedMcpServer[] = []
+      for (const result of settled) {
+        if (result.status === 'rejected') throw result.reason
+        if (result.value.ok) connectedServers.push({ id: result.value.id, label: result.value.label })
+        else failedServers.push({ id: result.value.id, label: result.value.label, reason: result.value.reason })
+      }
+      this.openTaskServers.set(key, new Set(connectedServers.map(item => item.id)))
       // Prune oversized Juyuan MCP schemas in task sessions while leaving probe discovery and other MCPs intact.
       this.installToolFilter(scope.ctx, key)
-      return { close, signal: activity.controller.signal }
+      return { close, signal: activity.controller.signal, connectedServers, failedServers }
     } catch (error) {
       emitDiagnosticLog(this.ownerCtx, {
         level: activity.controller.signal.aborted ? 'warn' : 'error',

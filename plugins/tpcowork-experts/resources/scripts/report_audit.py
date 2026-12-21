@@ -2,7 +2,7 @@
 """Report Audit Tool for TP Cowork Asset Research Team (adapted from AI Berkshire).
 
 数据抽检工具：从研究报告 Markdown 中抽取 15%（3-30 个）财务与经营数据点，
-与独立可靠信源（聚源/同花顺 iFinD/财汇 MCP、东方财富、巨潮资讯、Macrotrends、StockAnalysis、AAStocks 等）比对，
+与独立可靠信源（已挂载金融数据 MCP、东方财富、巨潮资讯、Macrotrends、StockAnalysis、AAStocks 等）比对，
 按 1% 容差输出【准出】(PASS) 或【打回】(FAIL) 判决。
 
 Zero external dependencies — uses only Python stdlib.
@@ -648,9 +648,9 @@ def main():
         for p in sampled:
             print(f'{p["id"]:>3}  {p["line_number"]:>5}  {p["label"][:35]:<35}  {p["reported_value"]:>12.2f}  {p["unit"]}')
         print()
-        print('↑ 请对上述每个数据点，优先使用已挂载机构 MCP（聚源/同花顺 iFinD/财汇等）与权威公开源核验，填入 fetched_value：')
-        print('  A股： 聚源/同花顺 iFinD/财汇 MCP、东方财富（eastmoney.com）、巨潮资讯（cninfo.com.cn）')
-        print('  港股：聚源/同花顺 iFinD/财汇 MCP、AAStocks（aastocks.com）、HKEX披露易（hkexnews.hk）、Macrotrends ADR')
+        print('↑ 请对上述每个数据点，优先使用已挂载金融数据 MCP 与权威公开源核验，填入 fetched_value：')
+        print('  A股： 已挂载金融数据 MCP、东方财富（eastmoney.com）、巨潮资讯（cninfo.com.cn）')
+        print('  港股：已挂载金融数据 MCP、AAStocks（aastocks.com）、HKEX披露易（hkexnews.hk）、Macrotrends ADR')
         print('  美股：Macrotrends（macrotrends.net）、StockAnalysis（stockanalysis.com）、SEC EDGAR')
         print('  台股：Goodinfo（goodinfo.tw）、MOPS（mops.twse.com.tw）')
         print()
