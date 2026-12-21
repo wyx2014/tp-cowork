@@ -79,6 +79,25 @@ export class GatewayModels extends Service {
     this.loader = loader
   }
 
+  async ensureReady(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
+    this.expireIfNeeded()
+    if (this.status === 'active') return
+    const loader = this.loader
+    if (!loader || !['loading', 'unavailable', 'signed_out'].includes(this.status)) return
+    try {
+      await loader(signal)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      emitDiagnosticLog(this.ctx, {
+        level: 'warn', module: 'model-config', event: 'model_config.ensure_ready.failed',
+        msg: 'Gateway model configuration loader failed while preparing execution.',
+        data: { status: this.status },
+        error,
+      })
+    }
+  }
+
   private expireIfNeeded(): void {
     const now = Date.now()
     if ((this.key && now >= this.expiresAt) || (this.authExpiresAt > 0 && now >= this.authExpiresAt)) {

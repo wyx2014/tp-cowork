@@ -140,3 +140,54 @@ it('emits structured model-config diagnostics on configure, quotaStatus change, 
   expect(logs.some(entry => entry.module === 'model-config' && entry.event === 'model_config.cleared')).toBe(true)
   expect(JSON.stringify(logs)).not.toContain(configuration.apiKey)
 })
+
+it('ensureReady invokes the loader for signed_out/loading/unavailable, skips active/terminal/missing loader, catches non-abort errors, and respects abort', async () => {
+  const { ctx } = await fixture()
+  const logs: Array<Record<string, unknown>> = []
+  ctx.provide('tpcoworkDiagnostics' as never, {
+    log: (entry: Record<string, unknown>) => { logs.push(entry) },
+  })
+
+  // No loader registered: no-op without throwing.
+  await expect(ctx.tpcoworkGateway.ensureReady?.()).resolves.toBeUndefined()
+
+  const loader = vi.fn(async () => {})
+  ctx.tpcoworkGateway.setLoader?.(loader)
+
+  // signed_out -> invokes loader
+  expect(ctx.tpcoworkGateway.status).toBe('signed_out')
+  await ctx.tpcoworkGateway.ensureReady?.()
+  expect(loader).toHaveBeenCalledTimes(1)
+
+  // loading -> invokes loader
+  ctx.tpcoworkGateway.clear('loading')
+  await ctx.tpcoworkGateway.ensureReady?.()
+  expect(loader).toHaveBeenCalledTimes(2)
+
+  // unavailable -> invokes loader and transitions to active when loader configures gateway
+  ctx.tpcoworkGateway.clear('unavailable')
+  loader.mockImplementationOnce(async () => { await ctx.tpcoworkGateway.configure(configuration) })
+  await ctx.tpcoworkGateway.ensureReady?.()
+  expect(loader).toHaveBeenCalledTimes(3)
+  expect(ctx.tpcoworkGateway.status).toBe('active')
+
+  // active -> returns immediately without invoking loader again
+  await ctx.tpcoworkGateway.ensureReady?.()
+  expect(loader).toHaveBeenCalledTimes(3)
+
+  // terminal quota status (exhausted/disabled) -> skips loader
+  await ctx.tpcoworkGateway.configure({ ...configuration, quotaStatus: 'exhausted' })
+  await ctx.tpcoworkGateway.ensureReady?.()
+  expect(loader).toHaveBeenCalledTimes(3)
+
+  // non-abort loader failure -> caught and logged as warn so caller can stop-loss cleanly
+  ctx.tpcoworkGateway.clear('unavailable')
+  loader.mockRejectedValueOnce(new Error('network down'))
+  await expect(ctx.tpcoworkGateway.ensureReady?.()).resolves.toBeUndefined()
+  expect(logs.some(entry => entry.module === 'model-config' && entry.event === 'model_config.ensure_ready.failed')).toBe(true)
+
+  // aborted signal -> rejects immediately
+  const controller = new AbortController()
+  controller.abort(new DOMException('Aborted', 'AbortError'))
+  await expect(ctx.tpcoworkGateway.ensureReady?.(controller.signal)).rejects.toThrow()
+})
