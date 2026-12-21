@@ -172,7 +172,7 @@ describe('DSH automation execution', () => {
     expect(h.ctx.sessionProjections.snapshot(restored).values.tpcoworkAutomation).toBe(true)
   })
 
-  it('uses distinct Sessions/runIds twice, preserves project identity/directory, skills, MCP and current model', async () => {
+  it('uses distinct Sessions/runIds twice, preserves project identity/directory, skills, MCP and follows global default model', async () => {
     const h = await harness([textResponse('one'), textResponse('two')])
     const defaults = h.ctx.agentDefaultModel.currentSelection()
     const save = vi.spyOn(h.ctx.agentDefaultModel, 'saveSelection')
@@ -211,8 +211,9 @@ describe('DSH automation execution', () => {
     }
     expect(runs[0]!.sessionId).not.toBe(runs[1]!.sessionId)
     expect(runs[0]!.id).not.toBe(runs[1]!.id)
-    expect(h.adapter.requests.map(request => [request.provider, request.model])).toEqual([
-      ['other-user', 'source-model'], ['other-user', 'source-model'],
+    expect(h.adapter.requests.map(request => [request.provider, request.model, request.reasoningEffort])).toEqual([
+      [defaults.provider, defaults.model, defaults.reasoningEffort],
+      [defaults.provider, defaults.model, defaults.reasoningEffort],
     ])
     expect(h.adapter.requests.every(request => JSON.stringify(request.messages).includes('docs'))).toBe(true)
     expect(h.ctx.agentDefaultModel.currentSelection()).toEqual(defaults)
@@ -220,9 +221,9 @@ describe('DSH automation execution', () => {
   })
 
   it.each([
-    { history: 'request header', available: true, expected: 'step-3.7-flash' },
-    { history: 'pending selection', available: false, expected: 'step-3.5-flash-2603' },
-  ])('runs an old task with a retired $history route using $expected on the current provider', async ({ history, available, expected }) => {
+    { history: 'request header', sameModelInCatalog: true },
+    { history: 'pending selection', sameModelInCatalog: false },
+  ])('ignores retired $history originSessionId model (sameModelInCatalog=$sameModelInCatalog) and runs current global default', async ({ history, sameModelInCatalog }) => {
     const h = await harness([textResponse('source'), textResponse('automation')])
     const oldModel = { provider: 'step', model: 'step-3.7-flash' }
     const legacy = h.ctx.llm.registerAdapter([oldModel.provider], h.adapter)
@@ -241,18 +242,21 @@ describe('DSH automation execution', () => {
     const task = await h.create({ originSessionId: source.agent.id })
     legacy.replace([])
 
-    const fallback = { provider: 'tpcowork-newapi', model: 'step-3.5-flash-2603' }
+    const fallback = { provider: 'tpcowork-newapi', model: 'gpt-6-luna' }
     h.ctx.llm.registerAdapter([fallback.provider], h.adapter)
     vi.spyOn(h.ctx.agentDefaultModel, 'currentSelection').mockReturnValue(fallback)
     const listModels = h.ctx.llm.listModels.bind(h.ctx.llm)
     vi.spyOn(h.ctx.llm, 'listModels').mockImplementation(async provider => provider === fallback.provider
-      ? [fallback.model, ...available ? [oldModel.model] : []].map(id => ({ provider, id, name: id })) : listModels(provider))
+      ? [fallback.model, ...sameModelInCatalog ? [oldModel.model] : []].map(id => ({ provider, id, name: id })) : listModels(provider))
     const save = vi.spyOn(h.ctx.agentDefaultModel, 'saveSelection')
 
     await h.ctx.automation.runNow({ id: task.id })
     const run = await h.settled(task)
     expect(run.status).toBe('completed')
-    expect(h.adapter.requests.at(-1)).toMatchObject({ provider: fallback.provider, model: expected })
+    expect(h.adapter.requests.at(-1)).toMatchObject({ provider: fallback.provider, model: fallback.model })
+    const log = await stored(h.ctx, run.sessionId!)
+    expect(log.events.find(event => event.type === 'model/selection')?.data).toEqual(fallback)
+    expect(readAutomationOwnership(log.events)).toMatchObject({ taskId: task.id, originSessionId: source.agent.id })
     expect((await h.get(task)).modelSelection).toBeUndefined()
     expect(save).not.toHaveBeenCalled()
   })
@@ -578,35 +582,44 @@ describe('DSH automation execution', () => {
     }))
   })
 
-  it('falls back from a removed originSessionId model on the same live provider to live default or SkillHub first model', async () => {
-    const h = await harness([textResponse('default-fallback'), textResponse('skillhub-fallback')])
+  it('ignores a still-live originSessionId model on tpcowork-newapi, follows global default, and falls back to SkillHub first model when default is unavailable', async () => {
+    const h = await harness([textResponse('default-used'), textResponse('skillhub-fallback')])
+    const logs: Array<Record<string, unknown>> = []
+    h.ctx.provide('tpcoworkDiagnostics' as never, { log: (entry: Record<string, unknown>) => { logs.push(entry) } })
     h.ctx.provide('tpcoworkGateway' as never, { status: 'active', ensureReady: async () => {} } as never)
     h.ctx.llm.registerAdapter(['tpcowork-newapi'], h.adapter)
     const listModels = h.ctx.llm.listModels.bind(h.ctx.llm)
     vi.spyOn(h.ctx.llm, 'listModels').mockImplementation(async provider => provider === 'tpcowork-newapi'
-      ? [{ provider, id: 'skillhub-first', name: 'SkillHub First' }, { provider, id: 'skillhub-second', name: 'SkillHub Second' }]
+      ? [
+          { provider, id: 'skillhub-first', name: 'SkillHub First' },
+          { provider, id: 'gpt-6-luna', name: 'gpt-6-luna' },
+          { provider, id: 'step-3.7-flash', name: 'step-3.7-flash' },
+        ]
       : listModels(provider))
 
-    const source = await h.ctx.agents.create({ sessionId: SessionId('source-removed-hub'), meta: { cwd: h.workspaceA.path } })
-    source.agent.session.append('model/selection', { provider: 'tpcowork-newapi', model: 'retired-hub-model', reasoningEffort: 'low' })
+    const source = await h.ctx.agents.create({ sessionId: SessionId('source-live-hub'), meta: { cwd: h.workspaceA.path } })
+    source.agent.session.append('model/selection', { provider: 'tpcowork-newapi', model: 'step-3.7-flash', reasoningEffort: 'low' })
     await h.ctx.sessions.flush(source.agent.session)
     await source.dispose()
     const task = await h.create({ originSessionId: source.agent.id })
 
-    // 4a: live global default is available -> uses live global default
+    // 4a: live global default is available -> uses live global default even though originSessionId model is also live
     const defaultSpy = vi.spyOn(h.ctx.agentDefaultModel, 'currentSelection').mockReturnValue({
-      provider: 'tpcowork-newapi', model: 'skillhub-second',
+      provider: 'tpcowork-newapi', model: 'gpt-6-luna',
     })
     await h.ctx.automation.runNow({ id: task.id })
     const firstRun = await h.settled(task)
     expect(firstRun.status).toBe('completed')
-    expect(h.adapter.requests[0]).toMatchObject({ provider: 'tpcowork-newapi', model: 'skillhub-second' })
-    expect((await stored(h.ctx, firstRun.sessionId!)).events.find(e => e.type === 'model/selection')?.data).toEqual({
-      provider: 'tpcowork-newapi', model: 'skillhub-second',
+    expect(h.adapter.requests[0]).toMatchObject({ provider: 'tpcowork-newapi', model: 'gpt-6-luna' })
+    const firstLog = await stored(h.ctx, firstRun.sessionId!)
+    expect(firstLog.events.find(e => e.type === 'model/selection')?.data).toEqual({
+      provider: 'tpcowork-newapi', model: 'gpt-6-luna',
     })
+    expect(readAutomationOwnership(firstLog.events)).toMatchObject({ taskId: task.id, originSessionId: source.agent.id })
+    expect(logs.filter(l => l.event === 'automation.executor.model_fallback')).toHaveLength(0)
 
-    // 4b: global default is also stale -> falls back to SkillHub first available model
-    defaultSpy.mockReturnValue({ provider: 'tpcowork-newapi', model: 'also-retired' })
+    // 4b: global default is unavailable -> falls back to SkillHub first available model and logs default_model_unavailable
+    defaultSpy.mockReturnValue({ provider: 'tpcowork-newapi', model: 'also-retired', reasoningEffort: ReasoningEffortId('high') })
     await h.ctx.automation.runNow({ id: task.id })
     const secondRun = await h.settled(task)
     expect(secondRun.status).toBe('completed')
@@ -614,6 +627,17 @@ describe('DSH automation execution', () => {
     expect((await stored(h.ctx, secondRun.sessionId!)).events.find(e => e.type === 'model/selection')?.data).toEqual({
       provider: 'tpcowork-newapi', model: 'skillhub-first',
     })
+    expect(logs).toContainEqual(expect.objectContaining({
+      level: 'warn',
+      event: 'automation.executor.model_fallback',
+      data: expect.objectContaining({
+        reason: 'default_model_unavailable',
+        previousProvider: 'tpcowork-newapi',
+        previousModel: 'also-retired',
+        fallbackProvider: 'tpcowork-newapi',
+        fallbackModel: 'skillhub-first',
+      }),
+    }))
   })
 
   it('preserves an explicit available custom provider model without switching to SkillHub', async () => {
