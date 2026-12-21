@@ -399,29 +399,121 @@
     "light": "rgba(10, 10, 10, 0.03)",
     "dark": "rgba(255, 255, 255, 0.05)"
   },
-  "--tpcowork-guide-panel": {
+  "--tpcowork-pass-bg": {
+    "light": "#f8f9fb",
+    "dark": "#17181b"
+  },
+  "--tpcowork-pass-ink": {
+    "light": "#1c2028",
+    "dark": "#f0f2f5"
+  },
+  "--tpcowork-pass-sub": {
+    "light": "#58606d",
+    "dark": "#b7beca"
+  },
+  "--tpcowork-pass-hover": {
+    "light": "#101f3910",
+    "dark": "#e6efff13"
+  },
+  "--tpcowork-pass-focus": {
+    "light": "#285cd2",
+    "dark": "#90caff"
+  },
+  "--tpcowork-pass-solid": {
+    "light": "#191a1d",
+    "dark": "#f6f8fb"
+  },
+  "--tpcowork-pass-on": {
     "light": "#ffffff",
-    "dark": "#202020"
+    "dark": "#151619"
   },
-  "--tpcowork-guide-card": {
+  "--tpcowork-pass-cast": {
+    "light": "#18315c32",
+    "dark": "#00000099"
+  },
+  "--tpcowork-pass-navy": {
+    "light": "#142b56",
+    "dark": "#f3f8ff"
+  },
+  "--tpcowork-pass-faded": {
+    "light": "#354e78",
+    "dark": "#c1d6f5"
+  },
+  "--tpcowork-pass-face-bg": {
+    "light": "#ecf4fe",
+    "dark": "#21314d"
+  },
+  "--tpcowork-pass-face-shadow": {
+    "light": "inset 0 0 0 .8px #7296ca86, inset 0 0 0 2px #ffffffe0, inset 0 -3px 4px #28457e28, inset 0 2px 4px #ffffff77",
+    "dark": "inset 0 0 0 .8px #aec4e585, inset 0 0 0 2px #ffffff29, inset 0 -3px 4px #0c162c7d, inset 0 2px 4px #ffffff77"
+  },
+  "--tpcowork-pass-face-inner-border": {
+    "light": "#ffffff88",
+    "dark": "#b5dfff1a"
+  },
+  "--tpcowork-pass-eye-border": {
+    "light": "#9aafc9",
+    "dark": "#131d32"
+  },
+  "--tpcowork-pass-inkblue": {
+    "light": "#213e70",
+    "dark": "#e7efff"
+  },
+  "--tpcowork-pass-textblue": {
+    "light": "#29466f",
+    "dark": "#c9dbf7"
+  },
+  "--tpcowork-pass-hairline": {
+    "light": "#95b0d674",
+    "dark": "#a9c5ed4a"
+  },
+  "--tpcowork-pass-tint": {
+    "light": "#405f8c",
+    "dark": "#b1cbea"
+  },
+  "--tpcowork-pass-front-bg": {
+    "light": "radial-gradient(ellipse 70% 52% at 20% 69%, #f3f6ff62, transparent), radial-gradient(ellipse 62% 49% at 94% 9%, #b7ccff58, transparent), linear-gradient(145deg, #e7edfd, #dce7fc 54%, #d8e4fc)",
+    "dark": "radial-gradient(ellipse 70% 52% at 20% 69%, #44649726, transparent), radial-gradient(ellipse 62% 49% at 94% 9%, #42609c44, transparent), linear-gradient(145deg, #253956, #20334f 54%, #1e2f48)"
+  },
+  "--tpcowork-pass-front-shadow": {
+    "light": "inset 0 0 0 1px #8da5ca6b, inset 0 1px 1px 1px #ffffff77",
+    "dark": "inset 0 0 0 1px #a7c2e957, inset 0 1px 1px 1px #ffffff0d"
+  },
+  "--tpcowork-pass-wordmark": {
+    "light": "#2955b5",
+    "dark": "#c4d9ff"
+  },
+  "--tpcowork-pass-edition": {
+    "light": "#4f6fa5",
+    "dark": "#b9cdeb"
+  },
+  "--tpcowork-pass-barcode": {
+    "light": "#365287",
+    "dark": "#c4daf7"
+  },
+  "--tpcowork-pass-back-bg": {
+    "light": "radial-gradient(ellipse 64% 23% at 100% 2%, #abdafba8, transparent), linear-gradient(151deg, #d7e8ff, #f9fbff 48%, #eff5ff)",
+    "dark": "radial-gradient(ellipse 64% 23% at 100% 2%, #286586a8, transparent), linear-gradient(151deg, #243d68, #1d2c46 48%, #1b2c44)"
+  },
+  "--tpcowork-pass-options-bg": {
+    "light": "#365d9a12",
+    "dark": "#07142880"
+  },
+  "--tpcowork-pass-options-shadow": {
+    "light": "inset 0 1px 1.5px #24396013, 0 1px 0 #ffffff99",
+    "dark": "inset 0 1px 1.5px #09122161, 0 1px 0 #ffffff1c"
+  },
+  "--tpcowork-pass-option-hover": {
+    "light": "#ffffff66",
+    "dark": "#ffffff0d"
+  },
+  "--tpcowork-pass-option-checked-bg": {
     "light": "#ffffff",
-    "dark": "rgba(255, 255, 255, 0.03)"
+    "dark": "#375073"
   },
-  "--tpcowork-guide-card-hover": {
-    "light": "#f7f7f7",
-    "dark": "rgba(255, 255, 255, 0.06)"
-  },
-  "--tpcowork-guide-card-selected": {
-    "light": "#ffffff",
-    "dark": "#2b2b2b"
-  },
-  "--tpcowork-guide-border-selected": {
-    "light": "rgba(38, 38, 38, 0.55)",
-    "dark": "rgba(229, 229, 229, 0.5)"
-  },
-  "--tpcowork-guide-success-fg": {
-    "light": "#ffffff",
-    "dark": "#000000"
+  "--tpcowork-pass-option-checked-ink": {
+    "light": "#193e7b",
+    "dark": "#ffffff"
   },
   "--tpcowork-search-match-bg": {
     "light": "rgba(255, 212, 59, 0.45)",
