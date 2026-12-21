@@ -78,6 +78,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
     apply(ctx) {
       ctx.effect(() => adaptSidebar(ctx.slots, 264, defaultSidebarWidth), 'tpcowork: sidebar width');
       ctx.effect(() => keepArchivedHidden(ctx.slots), 'tpcowork: archived sessions stay out of the sidebar');
+      installComposerCommandMenuFilter(ctx);
       // Group desktop pet Agent sessions into a hidden virtual section so DSH never lists them under Ungrouped.
       ctx.inject(['sessions', 'uiWorkspace'], scope => {
         if (typeof scope.uiWorkspace?.registerSessionGroup !== 'function') return;
