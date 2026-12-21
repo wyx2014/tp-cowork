@@ -62,13 +62,19 @@ describe('native composer Add contributions', () => {
     expect(b.choice.draft.mcpIds).toEqual([])
   })
 
-  it('includes team dependencies, protects required skills and permits cancelling the team', async () => {
+  it('includes team dependencies, auto-preselects finance_suite MCPs via + menu while skipping non-matching MCPs, protects required skills and permits cancelling the team', async () => {
     const b = bench()
+    const baseMcp = b.current.mcp.items[0]!
+    b.current.mcp.items = [
+      { ...baseMcp, id: 'fin-a', label: '金融源 A', roles: ['finance_suite'], managed: true, origin: 'bundled' },
+      { ...baseMcp, id: 'erp-other', label: '内部 ERP', roles: ['erp'], managed: true, origin: 'bundled' },
+      { ...baseMcp, id: 'fin-disabled', label: '金融源 B（停用）', roles: ['finance_suite'], enabled: false, managed: true, origin: 'bundled' },
+    ]
     b.current.teams.items[0]!.requiredSkillIds = ['bundled:office-docx']
     await b.pick('expert-team', '资产投研团队')
     expect(b.choice.draft.team?.id).toBe('asset-research-team')
     expect(b.choice.draft.skillIds).toEqual(['bundled:office-docx'])
-    expect(b.choice.draft.mcpIds).toEqual([])
+    expect(b.choice.draft.mcpIds).toEqual(['fin-a'])
     const required = (await b.rows('task-skills')).find(row => row.label === 'Documents')!
     expect(required).toMatchObject({ active: true, disabled: true, detail: 'Required by the selected team' })
     await expect(b.popup('task-skills').onSelect(required, session)).rejects.toThrow('Required by the selected team')
@@ -115,6 +121,22 @@ describe('native composer Add contributions', () => {
     const oldToggle = (await b.rows('task-skills')).find(row => row.label === 'Documents')!
     await b.popup('task-skills').onSelect(oldToggle, session)
     await expect(b.popup('task-skills').onSelect(oldToggle, session)).rejects.toThrow('catalog changed')
+  })
+
+  it('hides internal dsh-office subskills from the Add skill picker while keeping Word/PPT/Excel', async () => {
+    const b = bench()
+    const base = b.current.skills.items[0]!
+    b.current.skills.items = [
+      { ...base, id: 'bundled:office', name: 'office', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-render', name: 'office-render', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-recalculate', name: 'office-recalculate', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-export-pdf', name: 'office-export-pdf', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-docx', name: 'office-docx', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-pptx', name: 'office-pptx', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-xlsx', name: 'office-xlsx', provider: 'dsh-office' },
+    ]
+    const labels = (await b.rows('task-skills')).filter(row => row.id !== 'refresh').map(row => row.label)
+    expect(labels).toEqual(['Presentations', 'Spreadsheets', 'Documents'])
   })
 })
 

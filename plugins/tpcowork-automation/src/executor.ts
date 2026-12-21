@@ -12,14 +12,20 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-api-session-controller/types'
 import type {} from '@deepseek-ai/dsh-tools'
 import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type { LlmModelInfo } from '@deepseek-ai/dsh-llm'
 import { appendPluginRecord, pluginRecordOf, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
-import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { isUserInvocable, renderSkillContent } from '@deepseek-ai/dsh-skill'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import type {} from '@deepseek-ai/dsh-permission-presets'
-import { AutomationError, AutomationEvidencePendingError, MISSED_SCHEDULE_REASON } from './errors.ts'
+import {
+  AutomationError,
+  AutomationEvidencePendingError,
+  GATEWAY_UNAVAILABLE_SKIP_REASON,
+  MISSED_SCHEDULE_REASON,
+  NO_AVAILABLE_MODEL_SKIP_REASON,
+} from './errors.ts'
 import { emitAutomationLog } from './diagnostic-log.ts'
 import { runTitle } from './run-history.ts'
 import type {} from '@deepseek-ai/dsh-session-title'
@@ -31,6 +37,19 @@ export const executorDependencies = ['agents', 'agentLoop', 'sessions', 'session
   'workingDirectory', 'workspaceRegistry', 'agentDefaultModel', 'tools', 'llm'] as const
 
 const ownershipType = 'plugin:tpcowork-automation/run'
+const skillhubProviderId = 'tpcowork-newapi'
+
+interface GatewayHandle {
+  readonly status?: string
+  ensureReady?(signal?: AbortSignal): Promise<void>
+}
+
+interface LiveModelCatalog {
+  readonly providers: ReadonlySet<string>
+  readonly models: ReadonlyMap<string, readonly LlmModelInfo[]>
+  /** True when any provider advertises a catalog or the SkillHub gateway service is mounted. */
+  readonly strictCatalog: boolean
+}
 const ownershipSchema = z.object({
   version: z.literal(1), taskId: z.string().min(1), runId: z.string().min(1), sessionId: z.string().min(1),
   turnId: z.literal(1), projectId: z.string().optional(), originSessionId: z.string().optional(),
@@ -105,45 +124,94 @@ function terminalOutcome(header: SessionHeader, events: readonly SessionEvent[],
 export class DshAutomationExecutor implements AutomationExecutor {
   constructor(private readonly ctx: Context) {}
 
-  /** Keep a task's override. Reconcile inherited history with the live routes at execution time. */
-  private async selection(task: ScheduledTask, signal: AbortSignal): Promise<ModelSelection> {
-    if (task.modelSelection) return { provider: task.modelSelection.provider, model: task.modelSelection.model,
-      ...task.modelSelection.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(task.modelSelection.reasoningEffort) } }
-    const inherited = task.originSessionId ? await this.originSelection(task.originSessionId, signal) : undefined
-    const fallback = this.ctx.agentDefaultModel.currentSelection()
-    if (!inherited) return fallback
-    const providers = this.ctx.llm.listProviders()
-    if (providers.some(provider => provider.id === inherited.provider)) return inherited
-
-    // Historical Sessions can use a retired vendor route while the current gateway still offers the same model.
-    if (inherited.model !== fallback.model && providers.some(provider => provider.id === fallback.provider)) {
-      const models = await this.ctx.llm.listModels(fallback.provider)
-      signal.throwIfAborted()
-      if (models.some(model => model.id === inherited.model)) return { provider: fallback.provider, model: inherited.model }
-    }
-    return fallback
+  private gateway(): GatewayHandle | undefined {
+    return this.ctx.get('tpcoworkGateway' as never) as GatewayHandle | undefined
   }
 
-  private async originSelection(id: SessionId, signal: AbortSignal): Promise<ModelSelection | undefined> {
-    try {
-      using observation = await this.ctx.sessionQuery.observeSession(id, { signal, projectionMode: 'none' })
-      let selected: ModelSelection | undefined
-      let pending: ModelSelection | undefined
-      for (const event of observation.events) {
-        if (event.type === 'model/selection') pending = { provider: event.data.provider, model: event.data.model,
-          ...event.data.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(event.data.reasoningEffort) } }
-        if (event.type === 'request/header') {
-          const { config, adapterDefaults } = event.data.header
-          selected = { provider: config.provider, model: config.model,
-            ...config.reasoningEffort === undefined || adapterDefaults?.reasoningEffort ? {} : { reasoningEffort: config.reasoningEffort } }
-          if (pending?.provider === selected.provider && pending.model === selected.model && pending.reasoningEffort === selected.reasoningEffort) pending = undefined
-        }
+  private async loadCatalog(signal: AbortSignal): Promise<LiveModelCatalog> {
+    const listed = this.ctx.llm.listProviders()
+    const providers = new Set(listed.map(provider => provider.id))
+    const models = new Map<string, readonly LlmModelInfo[]>()
+    let hasAdvertisedModels = false
+    for (const provider of listed) {
+      try {
+        const entries = await this.ctx.llm.listModels(provider.id)
+        signal.throwIfAborted()
+        models.set(provider.id, entries)
+        if (entries.length > 0) hasAdvertisedModels = true
+      } catch (error) {
+        if (signal.aborted) throw error
+        models.set(provider.id, [])
       }
-      return pending ?? selected
-    } catch (error) {
-      if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return undefined
-      throw error
     }
+    return { providers, models, strictCatalog: hasAdvertisedModels || this.gateway() !== undefined }
+  }
+
+  private async hasModel(catalog: LiveModelCatalog, provider: string, model: string, signal: AbortSignal): Promise<boolean> {
+    if (!catalog.providers.has(provider)) return false
+    const entries = catalog.models.get(provider) ?? []
+    if (entries.length > 0) return entries.some(item => item.id === model)
+    if (provider === skillhubProviderId || catalog.strictCatalog) return false
+    try {
+      await this.ctx.llm.resolveModelInfo(provider, model, signal)
+      signal.throwIfAborted()
+      return true
+    } catch (error) {
+      if (signal.aborted) throw error
+      return false
+    }
+  }
+
+  /** Keep a live task override, otherwise follow the live global default or SkillHub's first model. */
+  private async selection(task: ScheduledTask, run: ScheduledTaskRun, signal: AbortSignal): Promise<ModelSelection | undefined> {
+    const catalog = await this.loadCatalog(signal)
+    const fallback = this.ctx.agentDefaultModel.currentSelection()
+    const skillhubFirst = catalog.models.get(skillhubProviderId)?.[0]
+
+    const logFallback = (reason: string, previous: { provider: string; model: string }, next: ModelSelection): void => {
+      emitAutomationLog(this.ctx, {
+        level: 'warn',
+        event: 'automation.executor.model_fallback',
+        msg: `定时任务原模型不可用，已动态回退至 ${next.provider}/${next.model}。`,
+        taskId: task.id,
+        runId: run.id,
+        data: {
+          reason,
+          previousProvider: previous.provider,
+          previousModel: previous.model,
+          fallbackProvider: next.provider,
+          fallbackModel: next.model,
+        },
+      })
+    }
+
+    if (task.modelSelection) {
+      const explicit: ModelSelection = {
+        provider: task.modelSelection.provider,
+        model: task.modelSelection.model,
+        ...task.modelSelection.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(task.modelSelection.reasoningEffort) },
+      }
+      if (await this.hasModel(catalog, explicit.provider, explicit.model, signal)) return explicit
+      if (await this.hasModel(catalog, fallback.provider, fallback.model, signal)) {
+        const next: ModelSelection = { provider: fallback.provider, model: fallback.model }
+        logFallback('task_model_unavailable', explicit, next)
+        return next
+      }
+      if (skillhubFirst) {
+        const next: ModelSelection = { provider: skillhubProviderId, model: skillhubFirst.id }
+        logFallback('task_model_unavailable', explicit, next)
+        return next
+      }
+      return undefined
+    }
+
+    if (await this.hasModel(catalog, fallback.provider, fallback.model, signal)) return fallback
+    if (skillhubFirst) {
+      const next: ModelSelection = { provider: skillhubProviderId, model: skillhubFirst.id }
+      logFallback('default_model_unavailable', fallback, next)
+      return next
+    }
+    return undefined
   }
 
   /**
@@ -166,7 +234,7 @@ export class DshAutomationExecutor implements AutomationExecutor {
       signal.throwIfAborted()
       return account?.state === 'signed_out' || account?.state === 'expired'
     }
-    const gateway = this.ctx.get('tpcoworkGateway' as never) as { status?: string } | undefined
+    const gateway = this.gateway()
     return gateway?.status === 'signed_out' || gateway?.status === 'expired'
   }
 
@@ -178,7 +246,47 @@ export class DshAutomationExecutor implements AutomationExecutor {
         completedAt: run.startedAt, skippedReason: MISSED_SCHEDULE_REASON }
     }
     if (run.executionMode === 'reminder') return { status: 'completed', resultType: 'none', conversationAvailable: false }
-    const selected = await this.selection(task, signal)
+    const gateway = this.gateway()
+    if (gateway?.ensureReady) {
+      await gateway.ensureReady(signal)
+      signal.throwIfAborted()
+    }
+    const selected = await this.selection(task, run, signal)
+    if (!selected) {
+      const status = gateway?.status
+      const unauthenticated = status === 'signed_out' || status === 'expired'
+      const gatewayUnavailable = status === 'unavailable' || status === 'loading'
+      if (run.trigger === 'scheduled') {
+        const skippedReason = unauthenticated
+          ? MISSED_SCHEDULE_REASON
+          : gatewayUnavailable
+            ? GATEWAY_UNAVAILABLE_SKIP_REASON
+            : NO_AVAILABLE_MODEL_SKIP_REASON
+        emitAutomationLog(this.ctx, {
+          level: 'warn',
+          event: 'automation.executor.skipped_no_model',
+          msg: skippedReason,
+          taskId: task.id,
+          runId: run.id,
+          data: { gatewayStatus: status ?? 'none' },
+        })
+        return {
+          status: 'skipped',
+          resultType: 'none',
+          conversationAvailable: false,
+          completedAt: run.startedAt,
+          skippedReason,
+        }
+      }
+      throw new AutomationError(
+        'execution_failed',
+        gatewayUnavailable
+          ? '暂时无法获取平台模型配置，请检查网络连接后重试'
+          : unauthenticated
+            ? status === 'expired' ? 'TP Cowork 登录已过期，请重新登录后再使用模型' : '请先登录 TP Cowork 后再使用模型'
+            : '当前没有可用的模型，请检查模型配置后重试。',
+      )
+    }
     const workspace = task.projectId === undefined ? undefined : this.project(task)
     if (task.projectId !== undefined && !workspace) throw new AutomationError('execution_failed', '任务绑定的项目已不存在。')
     // Unbound editor/template drafts persist an empty optional directory.

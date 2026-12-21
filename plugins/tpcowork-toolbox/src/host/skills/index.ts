@@ -17,7 +17,7 @@ import { basename, join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { realpathSync, statSync } from 'node:fs'
 import { lstat, readFile, rename, rm, mkdtemp } from 'node:fs/promises'
-import type { Catalog, InstallRequest, SkillItem, SkillScope, SkillsApi } from '../../contracts/index.ts'
+import { isHiddenInternalOfficeSkill, type Catalog, type InstallRequest, type SkillItem, type SkillScope, type SkillsApi } from '../../contracts/index.ts'
 import { SkillInstaller, skillId } from '../installer/index.ts'
 import { collectTree, contained, fingerprint, markerName, parseSkill, sha256 } from '../installer/files.ts'
 import { PythonModuleChecks, readiness } from './readiness.ts'
@@ -104,6 +104,7 @@ export class ToolboxSkills extends TypertRemoteService implements SkillsApi {
       this.entries.clear()
       for (const entry of observation.entries) {
         const candidate = entry.skill
+        if (isHiddenInternalOfficeSkill(candidate)) continue
         const directoryEntry = candidate.path !== undefined && basename(candidate.path) === 'SKILL.md'
         const id = skillId(candidate.resourceBase?.kind === 'directory' && directoryEntry
           ? candidate.resourceBase.path : candidate.path ?? `${candidate.provider}:${candidate.name}`)

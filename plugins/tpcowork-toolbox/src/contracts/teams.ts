@@ -7,6 +7,7 @@ export interface TeamItem extends TeamRef {
   members: Array<{ id: string; name: string; phase?: string; goal?: string }>
   requiredSkillIds: string[]
   optionalMcpIds: string[]
+  optionalMcpRoles: string[]
   readiness: Readiness
 }
 /** Owned by the composer until first submission. Never mutates a running task. */

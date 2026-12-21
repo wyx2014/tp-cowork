@@ -4,8 +4,8 @@ import { mcpIcon, teamIcon } from './capability-presentation.ts'
 import { IconCordisPluginOutlineRegular, IconSkillOutlineRegular, IconUsersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { CommandContribution, SelectOption } from '@deepseek-ai/dsh-client-ui-commands/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { Choice } from '../client/model.ts'
-import type { SelectionDraft } from '../contracts/index.ts'
+import { matchingReadyTeamMcps, type Choice } from '../client/model.ts'
+import { isHiddenInternalOfficeSkill, type SelectionDraft } from '../contracts/index.ts'
 import { visibleMcp } from '../client/visibility.ts'
 import type { T, UiActions } from './types.ts'
 
@@ -37,15 +37,17 @@ function optionsOf(category: Category, choice: Choice, t: T): ChoiceOption[] {
   if (category === 'teams') {
     for (const team of catalog.teams.items) {
       const active = draft.team?.id === team.id
+      const preselectedMcpIds = matchingReadyTeamMcps(team, catalog.mcp.items).map(item => item.id)
       add(team.id, team.name, t('memberCount', { count: team.members.length }), active,
         active ? undefined : !team.enabled ? t('disabled') : team.readiness.state !== 'ready' ? t(team.readiness.state) : undefined,
         active ? { team: null } : {
           team: { id: team.id, version: team.version, workflowId: team.workflowId },
           skillIds: [...new Set([...draft.skillIds, ...team.requiredSkillIds])],
+          mcpIds: [...new Set([...draft.mcpIds, ...preselectedMcpIds])],
         }, { iconSrc: teamIcon(team.id) })
     }
   } else if (category === 'skills') {
-    for (const skill of orderSkills(catalog.skills.items).filter(item => item.invocation.userInvocable || draft.skillIds.includes(item.id))) {
+    for (const skill of orderSkills(catalog.skills.items).filter(item => (!isHiddenInternalOfficeSkill(item) && item.invocation.userInvocable) || draft.skillIds.includes(item.id))) {
       const active = draft.skillIds.includes(skill.id)
       const required = selectedTeam?.requiredSkillIds.includes(skill.id)
       const display = skillPresentation(skill.name, t)

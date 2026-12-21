@@ -95,6 +95,7 @@ describe('parseSkillHubMcpCatalog', () => {
           query: { token: 'fixed-q' },
           headers: { 'X-Vendor-Key': 'fixed-h' },
           timeoutSeconds: 90,
+          roles: [' Finance_Suite ', 'finance_suite', 'alpha_role', ''],
         },
         {
           name: 'erp_assistant',
@@ -132,6 +133,7 @@ describe('parseSkillHubMcpCatalog', () => {
           query: {},
           headers: {},
           authMode: 'none',
+          roles: [],
           source: 'skillhub',
           expiresAt,
         },
@@ -144,6 +146,7 @@ describe('parseSkillHubMcpCatalog', () => {
           headers: { 'X-Vendor-Key': 'fixed-h' },
           authMode: 'fixed',
           timeoutSeconds: 90,
+          roles: ['alpha_role', 'finance_suite'],
           source: 'skillhub',
           expiresAt,
         },
@@ -155,6 +158,7 @@ describe('parseSkillHubMcpCatalog', () => {
           headers: {},
           authMode: 'hub-token',
           hubTokenBindings: [...DEFAULT_HUB_TOKEN_BINDINGS],
+          roles: [],
           source: 'skillhub',
           expiresAt,
         },
@@ -169,6 +173,7 @@ describe('parseSkillHubMcpCatalog', () => {
             { target: 'header', key: 'X-Hub-Token', format: 'raw' },
             { target: 'query', key: 'access_token', format: 'raw' },
           ],
+          roles: [],
           source: 'skillhub',
           expiresAt,
         },
@@ -214,14 +219,15 @@ describe('parseSkillHubMcpCatalog', () => {
         { ...valid, name: 'bad_auth', authMode: 'oauth' },
         { ...valid, name: 'bad_header', authMode: 'fixed', headers: { 'X-Test': 'val\r\ninjected' } },
         { ...valid, name: 'bad_binding', authMode: 'hub-token', hubTokenBindings: [{ target: 'cookie', key: 'sid', format: 'raw' }] },
+        { ...valid, name: 'bad_roles', roles: 'finance_suite' },
       ],
     }, expiresAt, { skipped, log })
 
     expect(result.managed).toBe(true)
     expect(result.servers).toHaveLength(1)
     expect(result.servers[0]?.name).toBe('good_server')
-    expect(skipped).toHaveBeenCalledTimes(12)
-    expect(log).toHaveBeenCalledTimes(12)
+    expect(skipped).toHaveBeenCalledTimes(13)
+    expect(log).toHaveBeenCalledTimes(13)
     expect(JSON.stringify(skipped.mock.calls)).not.toContain('TOP_SECRET')
     expect(JSON.stringify(log.mock.calls)).not.toContain('TOP_SECRET')
   })

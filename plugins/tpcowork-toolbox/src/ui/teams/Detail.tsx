@@ -29,7 +29,8 @@ export function TeamDetail({ team, canUse, t, mcp, onUse, onClose, returnFocusId
     ...new Set(team.members.flatMap(member => member.phase ? [member.phase] : [])),
   ]
   if (profile.theme !== 'general') phases.push('synthesis', 'review')
-  const readyMcps = team.optionalMcpIds.length ? matchingReadyTeamMcps(team, mcp?.items) : []
+  const hasOptionalMcps = Boolean(team.optionalMcpRoles?.length || team.optionalMcpIds.length)
+  const readyMcps = hasOptionalMcps ? matchingReadyTeamMcps(team, mcp?.items) : []
   return <ToolboxDetail title={team.name} section="teams" t={t} onClose={onClose} returnFocusId={returnFocusId} returnScrollTop={returnScrollTop}
     className={`tp-team-detail tp-team-${profile.theme}`} visual={<img className="tp-team-emblem" src={teamIcon(team.id)} alt="" />} actionsInHeading
     actions={<Button className="tp-toolbox-primary" disabled={!canUse} onClick={() => onUse(profile.defaultPrompt)}>{t('useTeam')}</Button>}>
@@ -37,7 +38,7 @@ export function TeamDetail({ team, canUse, t, mcp, onUse, onClose, returnFocusId
       <p>{profile.summary}</p>
       <div className="tp-team-tags">{profile.tags.map(tag => <span key={tag}>{tag}</span>)}<ReadinessBadge value={team.readiness} t={t} /></div>
       <Reasons value={team.readiness} />
-      {team.optionalMcpIds.length > 0 && mcp && <p className={`tp-team-connector-hint ${readyMcps.length ? 'is-ready' : 'is-fallback'}`} data-testid="team-connector-hint">
+      {hasOptionalMcps && mcp && <p className={`tp-team-connector-hint ${readyMcps.length ? 'is-ready' : 'is-fallback'}`} data-testid="team-connector-hint">
         {readyMcps.length
           ? t('teamConnectorReady', { names: readyMcps.map(item => item.label).join(' · ') })
           : t('teamConnectorFallback')}

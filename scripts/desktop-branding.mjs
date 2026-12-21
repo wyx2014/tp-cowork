@@ -168,6 +168,69 @@ export function windowsSilentUpdateRelaunch(text) {
   return text.replace(/(!macro\s+customInstall\b[\s\S]*?)(\r?\n!macroend\b)/u, `$1\n${relaunchBlock}$2`)
 }
 
+/**
+ * Harden the assisted installer's finish-page "Run TP Cowork" relaunch while keeping the stock MUI finish page intact.
+ * Prefers `$INSTDIR\${APP_EXECUTABLE_FILENAME}` over a possibly missing Start menu shortcut and falls back on error.
+ */
+export function windowsFinishPageRelaunch(text) {
+  if (/!macro\s+customFinishPage\b/u.test(text)) return text
+  const block = [
+    '',
+    '!macro customFinishPage',
+    '  !ifndef HIDE_RUN_AFTER_FINISH',
+    '    Function StartApp',
+    '      ${if} ${isUpdated}',
+    '        StrCpy $1 "--updated"',
+    '      ${else}',
+    '        StrCpy $1 ""',
+    '      ${endif}',
+    '      StrCpy $2 "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"',
+    '      ${if} ${FileExists} "$2"',
+    '        ${if} ${UAC_IsAdmin}',
+    '          ${StdUtils.ExecShellAsUser} $0 "$2" "open" "$1"',
+    '          ${if} $0 != "ok"',
+    '          ${andIf} $0 != "fallback"',
+    '          ${andIf} $launchLink != ""',
+    '          ${andIf} $launchLink != "$2"',
+    '            ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"',
+    '          ${endIf}',
+    '          ${if} $0 != "ok"',
+    '          ${andIf} $0 != "fallback"',
+    '            ${if} $1 != ""',
+    '              Exec \'"$2" $1\'',
+    '            ${else}',
+    '              Exec \'"$2"\'',
+    '            ${endIf}',
+    '          ${endIf}',
+    '        ${else}',
+    '          ClearErrors',
+    '          ${if} $1 != ""',
+    '            Exec \'"$2" $1\'',
+    '          ${else}',
+    '            Exec \'"$2"\'',
+    '          ${endIf}',
+    '          ${if} ${Errors}',
+    '          ${andIf} $launchLink != ""',
+    '          ${andIf} $launchLink != "$2"',
+    '            ClearErrors',
+    '            ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"',
+    '          ${endIf}',
+    '        ${endIf}',
+    '      ${else}',
+    '        ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"',
+    '      ${endIf}',
+    '    FunctionEnd',
+    '',
+    '    !define MUI_FINISHPAGE_RUN',
+    '    !define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"',
+    '  !endif',
+    '  !insertmacro MUI_PAGE_FINISH',
+    '!macroend',
+    '',
+  ].join('\n')
+  return `${text.replace(/\s*$/u, '')}\n${block}`
+}
+
 /** Product builds run this before the framework compiler and runtime inventories. */
 export async function prepareDesktopBranding({ harness = harnessRoot, product = productRoot, configFile = 'desktop-product.json', imageProcessor } = {}) {
   const config = JSON.parse(await readFile(resolve(product, configFile), 'utf8'))
@@ -192,7 +255,7 @@ export async function prepareDesktopBranding({ harness = harnessRoot, product = 
   ]
   for (const file of textFiles) {
     await transform(join(harness, file), text => {
-      if (file === 'apps/desktop/scripts/installer.nsh') return windowsSilentUpdateRelaunch(windowsProtocolRegistration(text))
+      if (file === 'apps/desktop/scripts/installer.nsh') return windowsFinishPageRelaunch(windowsSilentUpdateRelaunch(windowsProtocolRegistration(text)))
       if (file === 'apps/desktop/src/main.ts') {
         const anchor = 'app.setAppLogsPath()'
         const isolateHome = "if (process.env.DSH_HOME === undefined) process.env.DSH_HOME = join(app.getPath('userData'), 'harness')"

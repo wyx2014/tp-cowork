@@ -1,6 +1,6 @@
 /** Witty running-status phrase rotation, bot icon, and elapsed timer for conversation.chat.running-status. */
 export const RUNNING_INITIAL_HOLD_MS = 12000;
-export const RUNNING_PHRASE_INTERVAL_MS = 15000;
+export const RUNNING_PHRASE_INTERVAL_MS = 30000;
 export const RUNNING_CLOCK_INTERVAL_MS = 1000;
 
 export const RUNNING_INITIAL_COPY = Object.freeze({

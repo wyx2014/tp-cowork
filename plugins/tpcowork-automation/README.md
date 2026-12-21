@@ -160,7 +160,7 @@ DshAutomationExecutor 的 `recover` 通过 SessionPersistence 查询保存的 se
 
 真实执行每次分配随机唯一 Session，并沿用准入时已有的 runId。先持久化 Session/Turn=1 关联，再通过 ctx.agents.create 创建全新无 seed、无 parentSession 的顶层 Agent；从现有默认 Agent preset 挂载工具和权限，不复制来源会话上下文。Session.header.cwd 保留 task.projectId 对应项目的目录，workspacePath 只通过 workingDirectory.set 改变有效执行目录；显式项目已不存在时直接失败，不回退到其他项目。项目没有绑定时使用任务目录或 DSH 默认工作目录。运行中的会话通过 DSH SessionQuery 和现有 Session-follow 流读取，完成后释放自己的 live Agent，保留 Session 供普通历史查询和继续会话使用。
 
-任务显式设置的模型优先。跟随默认时，执行器读取创建会话当前有效的持久化选择（待生效的 `model/selection` 优先于最近的 `request/header`，忽略适配器默认的 effort）。如果历史供应商路由已撤下，当下默认供应商提供相同模型 ID 时沿用该模型，否则使用当前默认模型。没有来源选择的任务直接使用当前默认模型。选定模型后，在新 Agent 创建时写入 `model/selection`，保留原任务及来源会话的设置。技能通过当前 Agent scope/cwd 的 skills.get 读取并以 DSH skill-invocation 上下文注入；MCP 名称必须对应当前 Agent 可见的 mcp__<name>__ 工具命名空间，复用现有连接及权限，不从任务元信息创建连接或携带密钥。不可用的技能、MCP 或项目返回受控失败。
+任务显式设置的模型在仍可用时优先使用；执行器在创建会话前先等待 SkillHub 网关就绪（若已挂载 `tpcoworkGateway.ensureReady`），再严格按「任务显式模型（可用）→ 当前全局默认模型（可用）→ SkillHub（`tpcowork-newapi`）首个可用模型（清空旧思考强度并记录 `warn` 诊断日志）」顺序解析，不读取 `originSessionId` 的历史会话模型，也不静默改写原任务持久化配置或全局默认模型；`originSessionId` 仅用于来源溯源、运行归属校验与会话清理保护。若断网或平台配置不可用导致无任何可用模型，创建会话前即止损：定时自动触发记为 `skipped`（`暂时无法获取平台模型配置，已跳过本次运行。` / `当前没有可用的模型，已跳过本次运行。`），手动立即运行返回明确的 `execution_failed` 错误，均不创建无模型的残缺会话。选定模型后，在新 Agent 创建时写入 `model/selection`，保留原任务及来源会话的设置。技能通过当前 Agent scope/cwd 的 skills.get 读取并以 DSH skill-invocation 上下文注入；MCP 名称必须对应当前 Agent 可见的 mcp__<name>__ 工具命名空间，复用现有连接及权限，不从任务元信息创建连接或携带密钥。不可用的技能、MCP 或项目返回受控失败。
 
 成功必须有本次专属记录、准确 turn/start、该 runId 的已入模 user/message 和对应 completed turn/end，并通过 Session flush 与持久化只读回查。其他 Session/Turn、消息仅入队、idle、被拒绝的零步 turn、blocked、max-tokens、模型错误或中断都不算成功。aborted/interrupted/forked 映射 error/run_interrupted，其余非成功终态为 error/execution_failed；历史只保存固定脱敏说明，不复制上游异常文本。纯提醒直接完成为 none，不分配 Session 或调用模型。
 
@@ -212,7 +212,7 @@ MCP 绑定使用已有 DSH serverName 命名空间，不迁移旧工程连接器
 
 `src/automation-templates.ts` 直接迁移参考提交 0873ca240ac72ed7678341e360cc96855227f646 的六个中英文模板及真实提示词；选择模板只填草稿，取消不写 Host，保存才创建。“让助手创建”调用宿主 `uiWorkspace.startSession(undefined,{prompt,clearPreviousDraft:false})`，保留已有聊天草稿，通过现有聊天工具完成创建。
 
-新增只读接口为独立 namespace `automationBindings/list({workspacePath?})`，返回 `{skills:[{name,description}],connectors:[{name}],skillsAvailable}`，不改变 automation 管理方法、任务 schema 或持久化版本。`src/bindings.ts` 在默认 preset 的临时 scope 中读取宿主公开技能注册表和工具 schema，不创建 Agent/Session，不加载技能正文，不读配置或凭证。只列出可人工调用的技能，MCP 按现有工具的无歧义 `mcp__server__tool` 命名提取；有额外 `__` 的名称无法可靠还原 server identity，目录不猜测，已有绑定由任务草稿保留。简化编辑器不请求此接口，工具创建的任务仍可使用这些执行绑定。
+新增只读接口为独立 namespace `automationBindings/list({workspacePath?})`，返回 `{skills:[{name,description}],connectors:[{name}],skillsAvailable}`，不改变 automation 管理方法、任务 schema 或持久化版本。`src/bindings.ts` 在默认 preset 的临时 scope 中读取宿主公开技能注册表和工具 schema，不创建 Agent/Session，不加载技能正文，不读配置或凭证。只列出可人工调用的技能并过滤 `dsh-office` 的 4 个底层内部子技能（`office`、`office-render`、`office-recalculate`、`office-export-pdf`），同时保留 `office-docx`、`office-pptx`、`office-xlsx` 与宿主后台调用能力；MCP 按现有工具的无歧义 `mcp__server__tool` 命名提取；有额外 `__` 的名称无法可靠还原 server identity，目录不猜测，已有绑定由任务草稿保留。简化编辑器不请求此接口，工具创建的任务仍可使用这些执行绑定。
 
 验证：`tests/ui.spec.tsx` 使用渲染控件和真实 AutomationService/storage-domain，覆盖双语六模板、保存/重载往返、不可用绑定、原生项目菜单/目录分离、JSON 项目清空、隐藏配置保留、未保存草稿、失败重试、旧响应/卸载、归档、结果可用性、无效时区/规则和 DST；`tests/bindings.spec.ts` 使用真实技能/工具注册表和 Gateway，验证只读目录及卸载撤销。当前完整回归包含13个文件、528个用例；构建包含 Host/Client 类型检查，产物 smoke 验证既有执行/恢复/删除链路。
 

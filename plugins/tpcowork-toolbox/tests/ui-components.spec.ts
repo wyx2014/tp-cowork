@@ -200,6 +200,31 @@ describe('toolbox user paths', () => {
     expect(screen.getByRole('heading', { name: 'my-skill' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Skill store' })).toBeNull()
   })
+  it('hides internal dsh-office subskills from the Skills page cards and filter counts', () => {
+    const api = actions(), current = catalog()
+    const base = current.skills.items[0]!
+    current.skills.items = [
+      { ...base, id: 'bundled:office', name: 'office', origin: 'bundled', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-render', name: 'office-render', origin: 'bundled', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-recalculate', name: 'office-recalculate', origin: 'bundled', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-export-pdf', name: 'office-export-pdf', origin: 'bundled', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-docx', name: 'office-docx', origin: 'bundled', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-pptx', name: 'office-pptx', origin: 'bundled', provider: 'dsh-office' },
+      { ...base, id: 'bundled:office-xlsx', name: 'office-xlsx', origin: 'bundled', provider: 'dsh-office' },
+      { ...base, id: 'mine', name: 'my-skill', origin: 'user', provider: 'toolbox-profile' },
+    ]
+    render(React.createElement(Skills, { load: { value: current.skills, failed: false, loading: false }, available: true, query: '', t, actions: api }))
+    expect(screen.getByRole('button', { name: 'All skills (4)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Built-in skills (3)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'My skills (1)' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Documents' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Presentations' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Spreadsheets' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'my-skill' })).toBeTruthy()
+    for (const hidden of ['office', 'office-render', 'office-recalculate', 'office-export-pdf']) {
+      expect(screen.queryByRole('heading', { name: hidden })).toBeNull()
+    }
+  })
   it('shows a disabled badge instead of ready for disabled skills in both the list and detail page', async () => {
     const api = actions(), current = catalog()
     const activeSkill = { ...current.skills.items[0]!, id: 'active-1', name: 'active-skill', enabled: true, readiness: { state: 'ready' as const, reasons: [] } }
@@ -582,9 +607,10 @@ describe('toolbox user paths', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use team' }))
     expect(api.prepareTeam).toHaveBeenCalledWith(current.teams.items[0], t('stockResearchPrompt'))
     expect(api.mcpCreate).not.toHaveBeenCalled()
-    // When no financial connector is ready, show graceful fallback guidance
+    // When no financial connector is ready, show graceful generic fallback guidance
     view.rerender(React.createElement(Teams, { load: { value: current.teams, failed: false, loading: false }, available: true, mcp: { ...current.mcp, items: [] }, query: '', t, actions: api }))
-    expect(screen.getByTestId('team-connector-hint').textContent).toContain('Juyuan / iFinD / Caihui')
+    expect(screen.getByTestId('team-connector-hint').textContent).toContain('No ready financial data MCP detected')
+    expect(screen.getByTestId('team-connector-hint').textContent).not.toMatch(/Juyuan|iFinD|Caihui/i)
   })
   it('loads store details and installs the exact version through the shared installer', async () => {
     const api = actions()

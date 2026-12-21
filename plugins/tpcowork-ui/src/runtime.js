@@ -1,5 +1,5 @@
 /** Create a Client plugin using the host's React instance and the bundle's visual resources. */
-export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, defaultSidebarWidth, brandIcon, classes, appVersion = '') {
+export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, defaultSidebarWidth, brandIcon, classes, appVersion = '', partnerPortrait = '') {
   const id = '@tpcowork/dsh-ui';
   const h = React.createElement;
   const Brand = ({ t }) => h('span', { className: 'tpcowork-brand' },
@@ -46,7 +46,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
   const TaskDock = createTaskDock(React, ReactDOM.createPortal);
   const SettingsLauncher = createSettingsLauncher(React, primitives);
   const LoginGate = createLoginGate(React, primitives, brandIcon);
-  const FirstRunGuide = createFirstRunGuide(React, primitives, appVersion, brandIcon);
+  const FirstRunGuide = createFirstRunGuide(React, primitives, appVersion, brandIcon, partnerPortrait);
   const SettingsSidebarChrome = createSettingsSidebarChrome(React, ReactDOM, primitives, SettingsLauncher, classes.settings);
   const generalPreferences = createGeneralPreferences();
   const ShortcutSettings = createShortcutSettings(React, primitives);
@@ -78,6 +78,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
     apply(ctx) {
       ctx.effect(() => adaptSidebar(ctx.slots, 264, defaultSidebarWidth), 'tpcowork: sidebar width');
       ctx.effect(() => keepArchivedHidden(ctx.slots), 'tpcowork: archived sessions stay out of the sidebar');
+      installComposerCommandMenuFilter(ctx);
       // Group desktop pet Agent sessions into a hidden virtual section so DSH never lists them under Ungrouped.
       ctx.inject(['sessions', 'uiWorkspace'], scope => {
         if (typeof scope.uiWorkspace?.registerSessionGroup !== 'function') return;
@@ -107,33 +108,19 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
       ctx.effect(() => ctx.theme.overrideTokens(id, tokens), 'tpcowork: theme overrides');
       ctx.effect(() => ctx.locale.register('tpcowork', locales), 'tpcowork: localized labels');
       installGeneralSettings(ctx, React, primitives, generalPreferences);
-      // First-run setup wizard: language, theme, 界面字号, and chat work process. Shows once per device and can be
-      // reopened from General settings.
+      // First-run partner pass onboarding: language, theme, and 界面字号 on the back face. Shows once per device
+      // and can be reopened from General settings without touching chat work-process preferences.
       const guide = createFirstRunGuideState();
-      const chatForm = ctx.configForms.get('ui-chat');
-      let workSnapshot;
-      const readWork = () => {
-        const { value } = chatForm.getSnapshot();
-        const process = value?.transcriptView ?? 'detailed';
-        if (workSnapshot?.process !== process) workSnapshot = { process };
-        return workSnapshot;
-      };
-      const guideWork = {
-        subscribe: listener => chatForm.subscribe(listener),
-        get: readWork,
-        chooseProcess: mode => { void chatForm.set('transcriptView', mode); },
-      };
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay', id: 'tpcowork-first-run-guide', locale: 'tpcowork', inject: () => ({
           hooks: { guide: guide.source }, finish: guide.finish, preferences: generalPreferences,
           theme: { subscribe: listener => ctx.on('theme/change', listener), get: () => ctx.theme.getTheme(),
             choose: mode => ctx.theme.setTheme(mode), chooseFontSize: px => ctx.theme.setFontSize('text', px) },
-          // As the General language row: "System default" follows the system at each start, a language is saved.
+          // As the General language row: "System" follows the system at each start, a language is saved.
           locale: { subscribe: listener => ctx.locale.subscribe(listener), get: () => ctx.locale.getSnapshot(), choose: id => {
             generalPreferences.set('followSystemLanguage', id === 'system');
             if (id !== 'system') ctx.locale.setLocale(id);
           } },
-          work: guideWork,
         }),
       }, FirstRunGuide));
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({

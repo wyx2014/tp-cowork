@@ -20,25 +20,14 @@ describe('structured investment research team v3', () => {
     expect(stock.version).toBe('3.0.0')
     expect(stock.mode).toBe('structured-research')
     expect(stock.htmlRenderer).toBe('deterministic-investment')
-    expect(stock.optionalMcpIds).toEqual([
-      'juyuan-ds-mcp',
-      'juyuan_api',
-      'juyuan',
-      'caihui_mcp',
-      'caihui',
-      'ifind-ds-stock-mcp',
-      'ifind-ds-global-stock-mcp',
-      'ifind-ds-mcp',
-      'ifind-ds-news-mcp',
-    ])
+    expect(stock.optionalMcpIds).toEqual([])
+    expect(stock.optionalMcpRoles).toEqual(['finance_suite'])
     expect(stock.prompts.common).toContain('browser_tabs')
     expect(stock.prompts.common).toContain('WEB_BLOCKED_URL')
-    expect(stock.prompts.common).toContain('mcp__ifind-ds-mcp__get_security_indicators')
-    expect(stock.prompts.common).toContain('归属于 `ifind-ds-mcp`，不属于 `ifind-ds-stock-mcp`')
-    expect(stock.prompts.common).toContain('get_stock_financials')
-    expect(stock.prompts.common).toContain('global_stock_financial')
-    expect(stock.prompts.common).toContain('search_notice')
+    expect(stock.prompts.common).toContain('mcp__*')
+    expect(stock.prompts.common).toContain('严禁猜测')
     const allPrompts = [
+      stock.adapter,
       stock.prompts.common,
       stock.prompts.preflight ?? '',
       stock.prompts.synthesis ?? '',
@@ -46,10 +35,7 @@ describe('structured investment research team v3', () => {
       ...Object.values(stock.prompts.members),
     ]
     for (const body of allPrompts) {
-      expect(body).not.toContain('mcp__ifind-ds-stock-mcp__get_security_indicators')
-      expect(body).not.toContain('mcp__ifind-ds-stock-mcp__get_security_sections')
-      expect(body).not.toContain('mcp__ifind-ds-stock-mcp__fetch_edb')
-      expect(body).not.toContain('mcp__ifind-ds-mcp__get_stock_financials')
+      expect(body).not.toMatch(/juyuan|聚源|ifind|同花顺|caihui|财汇/i)
     }
     expect(stock.prompts.preflight).toContain('WEB_MISSING_CREDENTIAL')
     expect(stock.prompts.preflight).toContain('WEB_BLOCKED_URL')

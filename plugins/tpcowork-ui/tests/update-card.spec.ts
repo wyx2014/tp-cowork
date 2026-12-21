@@ -461,22 +461,109 @@ it('runs 3-second Windows auto-restart countdown in ready state and supports imm
 
   await act(async () => { await vi.advanceTimersByTimeAsync(0) })
   expect(screen.getByText('更新已就绪')).toBeTruthy()
-  expect(screen.getByTestId('force-update-summary').textContent).toBe('即将为你重启并完成更新。')
-  expect(screen.getByTestId('force-update-countdown').textContent).toBe('3 秒后自动重启')
-  expect(screen.getByTestId('force-update-restart').textContent).toBe('立即重启')
+  expect(screen.getByTestId('force-update-summary').textContent).toBe('新版本已准备好，即将为你打开安装程序。')
+  expect(screen.getByTestId('force-update-countdown').textContent).toBe('3 秒后将自动打开安装程序…')
+  expect(screen.getByTestId('force-update-restart').textContent).toBe('立即打开安装程序')
   expect(fixture.installUpdate).not.toHaveBeenCalled()
 
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
-  expect(screen.getByTestId('force-update-countdown').textContent).toBe('2 秒后自动重启')
+  expect(screen.getByTestId('force-update-countdown').textContent).toBe('2 秒后将自动打开安装程序…')
   expect(fixture.installUpdate).not.toHaveBeenCalled()
 
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
-  expect(screen.getByTestId('force-update-countdown').textContent).toBe('1 秒后自动重启')
+  expect(screen.getByTestId('force-update-countdown').textContent).toBe('1 秒后将自动打开安装程序…')
   expect(fixture.installUpdate).not.toHaveBeenCalled()
 
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
   expect(fixture.installUpdate).toHaveBeenCalledExactlyOnceWith('0.1.0-rc.85')
   expect(screen.getByTestId('force-update-installing')).toBeTruthy()
+  expect(screen.getByTestId('force-update-installing').textContent).toContain('正在打开安装程序…')
+})
+
+it('shows gentle revealed fallback copy without filenames and retry-open button on Windows normal card and force modal', async () => {
+  const normalFixture = createFixture({
+    initialState: {
+      phase: 'ready',
+      currentVersion: '0.1.0-rc.84',
+      platform: 'windows',
+      release: sampleRelease,
+      percent: 100,
+      downloadedBytes: sampleRelease.fileSize,
+      totalBytes: sampleRelease.fileSize,
+    },
+    installResult: {
+      ok: true,
+      mode: 'revealed',
+      installerPath: 'C:\\Users\\alice\\.dsh\\pending-updates\\rel-85-tpcowork-0.1.0-rc.85-win-x64.exe',
+    },
+  })
+
+  const restartBtn = await screen.findByTestId('update-restart')
+  await act(async () => { fireEvent.click(restartBtn) })
+  const revealedCard = await waitFor(() => {
+    const card = screen.getByTestId('update-card')
+    expect(card.getAttribute('data-phase')).toBe('revealed')
+    return card
+  })
+  expect(revealedCard.textContent).toContain('安装包已准备好，请在打开的文件夹中双击安装，完成后重新打开 TP Cowork 即可。')
+  expect(revealedCard.textContent).not.toMatch(/rel-85|\.exe|powershell|cmd/i)
+  expect(within(revealedCard).getByTestId('update-reveal-again').textContent).toBe('打开安装包')
+  await act(async () => { fireEvent.click(within(revealedCard).getByTestId('update-reveal-again')) })
+  expect(normalFixture.installUpdate).toHaveBeenCalledTimes(2)
+  cleanup()
+
+  const formalRelease = { ...sampleRelease, isGray: false }
+  const forceFixture = createFixture({
+    initialState: {
+      phase: 'ready',
+      currentVersion: '0.1.0-rc.80',
+      platform: 'windows',
+      release: formalRelease,
+      percent: 100,
+      downloadedBytes: formalRelease.fileSize,
+      totalBytes: formalRelease.fileSize,
+      forceUpdate: true,
+      versionsBehind: 4,
+    },
+    installResult: {
+      ok: true,
+      mode: 'revealed',
+      installerPath: 'C:\\Users\\alice\\.dsh\\pending-updates\\rel-85-tpcowork-0.1.0-rc.85-win-x64.exe',
+    },
+  })
+  const forceRestartBtn = await screen.findByTestId('force-update-restart')
+  await act(async () => { fireEvent.click(forceRestartBtn) })
+  const modal = await screen.findByTestId('force-update-modal')
+  await waitFor(() => expect(modal.getAttribute('data-phase')).toBe('revealed'))
+  expect(within(modal).getByTestId('force-update-summary').textContent).toBe(
+    '安装包已准备好，请在打开的文件夹中双击安装，完成后重新打开 TP Cowork 即可。',
+  )
+  expect(modal.textContent).not.toMatch(/rel-85|\.exe|powershell|cmd/i)
+  expect(within(modal).getByTestId('force-update-reinstall').textContent).toBe('打开安装包')
+  await act(async () => { fireEvent.click(within(modal).getByTestId('force-update-reinstall')) })
+  expect(forceFixture.installUpdate).toHaveBeenCalledTimes(2)
+  cleanup()
+
+  createFixture({
+    initialState: {
+      phase: 'ready',
+      currentVersion: '0.1.0-rc.80',
+      platform: 'windows',
+      release: formalRelease,
+      percent: 100,
+      downloadedBytes: formalRelease.fileSize,
+      totalBytes: formalRelease.fileSize,
+      forceUpdate: true,
+      versionsBehind: 4,
+    },
+    installResult: { ok: false, error: 'launch-failed' },
+  })
+  const errRestartBtn = await screen.findByTestId('force-update-restart')
+  await act(async () => { fireEvent.click(errRestartBtn) })
+  const errModal = await screen.findByTestId('force-update-modal')
+  await waitFor(() => expect(errModal.getAttribute('data-phase')).toBe('error'))
+  expect(within(errModal).getByTestId('force-update-summary').textContent).toBe('启动安装程序失败，请重试')
+  expect(errModal.textContent).not.toMatch(/网络|rel-85|\.exe/)
 })
 
 it('allows immediate Windows force-update restart click before countdown reaches zero without double-invoking installUpdate', async () => {

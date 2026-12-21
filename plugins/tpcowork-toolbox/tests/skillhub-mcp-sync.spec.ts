@@ -97,6 +97,7 @@ describe('SkillHub-first MCP sync, hub-token auth, and seamless legacy fallback'
         endpoint: 'https://api.gildata.com/mcp-servers/juyuan',
         authMode: 'fixed',
         query: { token: 'skillhub-juyuan-secret' },
+        roles: ['finance_suite'],
       },
       {
         name: 'erp_internal',
@@ -144,8 +145,8 @@ describe('SkillHub-first MCP sync, hub-token auth, and seamless legacy fallback'
 
     // 1. Authoritative SkillHub MCPs loaded; New API never queried.
     await vi.waitFor(async () => expect((await ctx.toolboxMcp.inventory()).items).toMatchObject([
-      { id: 'juyuan-ds-mcp', label: '聚源金融数据', managed: true, authMode: 'fixed' },
-      { id: 'erp_internal', label: '内部 ERP', managed: true, authMode: 'hub-token' },
+      { id: 'juyuan-ds-mcp', label: '聚源金融数据', managed: true, authMode: 'fixed', roles: ['finance_suite'] },
+      { id: 'erp_internal', label: '内部 ERP', managed: true, authMode: 'hub-token', roles: [] },
     ]))
     expect(requests.some(r => r.path.startsWith('/modelgw/api/mcp/'))).toBe(false)
     expect(service.diagnosticSnapshot()).toMatchObject({ mcpSource: 'skillhub', mcpRevision: 'mcp-rev-1', gatewayMcpCount: 2 })

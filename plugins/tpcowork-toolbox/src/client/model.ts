@@ -39,33 +39,25 @@ const emptyLoad = <T>(): Load<T> => ({ value: null, loading: false, failed: fals
 const emptyChoice = (): Choice => ({ draft: { expectedRevision: 0, team: null, skillIds: [], mcpIds: [] }, catalog: null, phase: 'draft', context: null, unavailable: false })
 export const hasSelection = (draft: SelectionDraft): boolean => Boolean(draft.team || draft.skillIds.length || draft.mcpIds.length)
 
-function matchesOptionalMcp(itemId: string, optionalId: string): boolean {
-  const normalizedItem = itemId.trim().toLowerCase()
-  const normalizedOpt = optionalId.trim().toLowerCase()
-  if (!normalizedItem || !normalizedOpt) return false
-  if (normalizedItem === normalizedOpt
-    || normalizedItem === `${normalizedOpt}_newapi`
-    || `${normalizedItem}_newapi` === normalizedOpt) {
-    return true
-  }
-  // Base provider family tokens (e.g. "juyuan", "caihui") match gateway variants like "juyuan-ds-mcp".
-  if (!normalizedOpt.includes('-') && !normalizedOpt.includes('_')) {
-    return normalizedItem.startsWith(`${normalizedOpt}-`) || normalizedItem.startsWith(`${normalizedOpt}_`)
-  }
-  return false
-}
-
 /**
- * Resolve ready, visible MCP connectors matching a team's optionalMcpIds.
- * Supports exact identifiers, `_newapi` gateway aliases, and base-family prefixes while preserving catalog order.
+ * Resolve ready, visible MCP connectors matching a team's optionalMcpRoles (normalized lowercase
+ * exact match) or explicit optionalMcpIds (exact match), preserving catalog order.
  */
-export function matchingReadyTeamMcps(team: Pick<TeamItem, 'optionalMcpIds'>, items: readonly McpItem[] | undefined): McpItem[] {
-  if (!team.optionalMcpIds.length || !items?.length) return []
-  return items.filter(item => visibleMcp(item)
-    && item.installed
-    && item.enabled
-    && (item.readiness.state === 'ready' || (item.readiness.state === 'checking' && item.readiness.reasons.length === 0))
-    && team.optionalMcpIds.some(opt => matchesOptionalMcp(item.id, opt)))
+export function matchingReadyTeamMcps(
+  team: { optionalMcpIds?: readonly string[]; optionalMcpRoles?: readonly string[] },
+  items: readonly McpItem[] | undefined,
+): McpItem[] {
+  const wantedRoles = new Set((team.optionalMcpRoles ?? []).map(role => role.trim().toLowerCase()).filter(Boolean))
+  const wantedIds = new Set((team.optionalMcpIds ?? []).map(id => id.trim().toLowerCase()).filter(Boolean))
+  if ((!wantedRoles.size && !wantedIds.size) || !items?.length) return []
+  return items.filter(item => {
+    if (!visibleMcp(item) || !item.installed || !item.enabled) return false
+    const ready = item.readiness.state === 'ready'
+      || (item.readiness.state === 'checking' && item.readiness.reasons.length === 0)
+    if (!ready) return false
+    if (wantedRoles.size && item.roles?.some(role => wantedRoles.has(role.trim().toLowerCase()))) return true
+    return wantedIds.has(item.id.trim().toLowerCase())
+  })
 }
 
 /** Admit selected capabilities, including an explicit removal of the previous message's choices. */

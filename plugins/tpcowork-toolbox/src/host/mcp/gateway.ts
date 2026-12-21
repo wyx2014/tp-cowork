@@ -23,6 +23,7 @@ export interface HubMcpServerEntry {
   query?: Record<string, string>
   hubTokenBindings?: HubMcpTokenBinding[]
   timeoutSeconds?: number
+  roles?: string[] | null
 }
 
 export interface HubMcpCatalogResponse {
@@ -58,8 +59,21 @@ export interface GatewayMcpConnection {
   hubTokenBindings?: readonly GatewayMcpHubTokenBinding[]
   source?: 'skillhub' | 'new-api'
   timeoutSeconds?: number
+  /** Optional normalized lowercase role tags (e.g. `['finance_suite']`) assigned by SkillHub. */
+  roles?: readonly string[]
   /** Optional local expiry timestamp (ms). Defaults to Infinity when omitted (server-driven revocation). */
   expiresAt?: number
+}
+
+/** Normalize role slugs: trim, lowercase, drop empty entries, deduplicate, and sort ascending. */
+export function normalizeMcpRoles(roles: readonly string[] | null | undefined): string[] {
+  if (!roles?.length) return []
+  const unique = new Set<string>()
+  for (const raw of roles) {
+    const normalized = raw.trim().toLowerCase()
+    if (normalized) unique.add(normalized)
+  }
+  return [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
@@ -83,6 +97,7 @@ const skillHubServerSchema = z.object({
   query: z.record(queryName, queryValue).nullish(),
   hubTokenBindings: z.array(hubTokenBindingSchema).max(16).nullish(),
   timeoutSeconds: z.number().int().min(1).max(600).nullish(),
+  roles: z.array(z.string().max(64)).max(32).nullish(),
 }).passthrough()
 const myServers = z.object({ success: z.literal(true), data: z.array(z.object({ name: identifier, protocol_type: z.string() }).passthrough()) })
 const directConfig = z.object({ success: z.literal(true), data: z.object({
@@ -324,6 +339,7 @@ export function parseSkillHubMcpCatalog(
       authMode: entry.authMode,
       ...(bindings !== undefined ? { hubTokenBindings: bindings } : {}),
       ...(entry.timeoutSeconds !== undefined && entry.timeoutSeconds !== null ? { timeoutSeconds: entry.timeoutSeconds } : {}),
+      roles: normalizeMcpRoles(entry.roles),
       source: 'skillhub',
       expiresAt,
     })
