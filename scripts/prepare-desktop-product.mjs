@@ -22,7 +22,7 @@ const env = { ...process.env, TPCOWORK_HUB_ENV: process.env.TPCOWORK_HUB_ENV || 
 await rm(join(harnessRoot, 'apps/desktop/lib/tpcowork-browser'), { recursive: true, force: true })
 for (const [directory, buildArgs] of [
   ['tpcowork-ui', ['build.mjs']], ['tpcowork-browser', ['build.mjs', '--install-native']],
-  ['tpcowork-toolbox', ['build.mjs', '--install-native']], ['tpcowork-automation', ['build.mjs']], ['tpcowork-memory', ['build.mjs']], ['tpcowork-archives', ['build.mjs']], ['tpcowork-usage', ['build.mjs']], ['tpcowork-diagnostics', ['build.mjs']], ['tpcowork-experts', ['build.mjs']],
+  ['tpcowork-toolbox', ['build.mjs', '--install-native']], ['tpcowork-automation', ['build.mjs']], ['tpcowork-memory', ['build.mjs']], ['tpcowork-archives', ['build.mjs']], ['tpcowork-snapshots', ['build.mjs']], ['tpcowork-usage', ['build.mjs']], ['tpcowork-diagnostics', ['build.mjs']], ['tpcowork-experts', ['build.mjs']], ['tpcowork-web-search', ['build.mjs']],
 ]) {
   if (!product.bundles.includes(directory.replace('tpcowork-', '@tpcowork/dsh-'))) continue
   const cwd = join(productRoot, 'plugins', directory)
