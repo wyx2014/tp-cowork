@@ -229,13 +229,17 @@ describe('review: user continues a completed automation result conversation', ()
 
   it('allows a resumed user turn when automatic setup failed before the first turn started', async () => {
     const h = await harness([toolCallResponse('first-user-turn', 'cron', add({ name: '恢复后的用户提醒' })), textResponse('已创建')])
-    // Session ownership is flushed before Workspace attachment and turn entry.
-    const attach = vi.spyOn(h.project, 'attachSession').mockRejectedValueOnce(new Error('project attachment failed'))
+    // Scheduled runs stay in the virtual group instead of attaching to a project; fail right after flushing ownership and before turn entry.
+    const realFlush = h.ctx.sessions.flush.bind(h.ctx.sessions)
+    const flush = vi.spyOn(h.ctx.sessions, 'flush').mockImplementationOnce(async session => {
+      await realFlush(session)
+      throw new Error('setup failed before first turn')
+    })
     const task = (await h.ctx.automation.create({ name: '准备失败的自动任务', prompt: 'report', projectId: h.project.id,
       schedule: { frequency: 'manual' } })).tasks[0]!
     await h.ctx.automation.runNow({ id: task.id })
     const run = await h.settled(task)
-    attach.mockRestore()
+    flush.mockRestore()
     expect(run.status).toBe('error')
     expect(run.sessionId).toBeDefined()
     expect(h.adapter.requests).toHaveLength(0)

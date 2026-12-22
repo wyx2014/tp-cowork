@@ -204,7 +204,7 @@ describe('DSH automation execution', () => {
         sessionId: run.sessionId, projectId: h.workspaceA.id, originSessionId: source.agent.id })
       expect(JSON.stringify(log.events)).toContain('REPORT_SKILL_BODY')
       expect(JSON.stringify(log.events)).not.toContain('SECRET_SOURCE_CONTEXT')
-      expect(h.workspaceA.sessionIds).toContain(run.sessionId)
+      expect(h.workspaceA.sessionIds).not.toContain(run.sessionId)
       expect(h.workspaceB.sessionIds).not.toContain(run.sessionId)
       expect(h.ctx.agents.get(run.sessionId!)).toBeUndefined()
       runs.push(run)
@@ -355,7 +355,7 @@ describe('DSH automation execution', () => {
     await h.ctx.automation.runNow({ id: task.id })
     const run = await h.settled(task)
     expect(run).toMatchObject({ status: 'completed', resultType: 'conversation' })
-    expect(readded.sessionIds).toContain(run.sessionId)
+    expect(readded.sessionIds).not.toContain(run.sessionId)
     expect((await stored(h.ctx, run.sessionId!)).header.cwd).toBe(h.workspaceA.path)
   })
 

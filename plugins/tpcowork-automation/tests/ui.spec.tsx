@@ -337,7 +337,7 @@ describe('task page and detached editor', () => {
     jump(); await waitFor(() => expect(services.openSession).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(screen.queryByText(en.openFailed)).toBeNull())
     await waitFor(async () => expect((await ctx.automation.list()).tasks[0]!.runs[0]!.viewedAt).toBeTypeOf('number'))
-    expect(services.openSession).toHaveBeenLastCalledWith('existing-result', expect.stringContaining(' - Round trip'), expect.any(AbortSignal))
+    expect(services.openSession).toHaveBeenLastCalledWith('existing-result', 'Round trip · Manual', expect.any(AbortSignal))
     expect(markViewed).toHaveBeenCalledTimes(2)
     expect(services.askAssistant).not.toHaveBeenCalled()
   })
@@ -368,9 +368,10 @@ describe('task page and detached editor', () => {
     const snapshot = { items: projects.map(item => ({ workspaceId: item.id, title: item.name, path: item.path })) }
     ctx.provide('workspaces', { list: { getSnapshot: () => snapshot, subscribe: () => () => {} } })
     ctx.provide('sessions', { refresh: vi.fn(async () => {}), list: { getSnapshot: () => ({ ids: [], projectionsBySession: {} }), subscribe: () => () => {} } })
+    ctx.provide('layout', { panelInfo: { getSnapshot: () => ({ activePanelId: null }), subscribe: () => () => {} }, selectPanel: vi.fn() })
     ctx.provide('uiWorkspace', { startSession: services.askAssistant, openSession: services.openSession, registerSessionGroup: () => () => {} })
     slots.register({ name: 'root', children: { main: { kind: 'keyed', scope: 'root' }, 'sidebar.panellist': { kind: 'list', scope: 'root' } } }, () => null)
-    const plugin = await ctx.plugin({ inject: ['automation', 'slots', 'locale', 'workspaces', 'uiWorkspace'], apply: registerAutomationUi })
+    const plugin = await ctx.plugin({ inject: ['automation', 'slots', 'locale', 'layout', 'workspaces', 'uiWorkspace'], apply: registerAutomationUi })
     const entry = slots.entries('main').find(entry => entry.options.key === 'schedules')!
     expect(entry.options.priority).toBe(-20)
     expect(slots.entries('sidebar.panellist')).toHaveLength(1)
@@ -549,7 +550,7 @@ describe('task page and detached editor', () => {
     expect(screen.getByText('archived', { selector: '.tp-auto-history-task > span' })).toBeDefined()
     const unreadCard = screen.getByText('unread', { selector: '.tp-auto-history-task > span' }).closest('tr')!
     fireEvent.click(within(unreadCard).getByRole('button', { name: en.jumpToSession }))
-    await waitFor(() => expect(services.openSession).toHaveBeenCalledWith('session-unread', expect.stringContaining(' - unread'), expect.any(AbortSignal)))
+    await waitFor(() => expect(services.openSession).toHaveBeenCalledWith('session-unread', 'unread · Once', expect.any(AbortSignal)))
   })
 
   it('retries a catalog failure and never opens a conversation inferred only from a Session ID', async () => {
@@ -574,7 +575,7 @@ describe('task page and detached editor', () => {
     await screen.findByRole('heading', { name: 'Round trip' })
     fireEvent.click(screen.getByRole('tab', { name: /Run history/ }))
     fireEvent.click(screen.getAllByRole('button', { name: en.jumpToSession })[0]!)
-    await waitFor(() => expect(services.openSession).toHaveBeenCalledWith('queryable-running', expect.stringContaining(' - Round trip'), expect.any(AbortSignal)))
+    await waitFor(() => expect(services.openSession).toHaveBeenCalledWith('queryable-running', 'Round trip · Manual', expect.any(AbortSignal)))
     expect((await ctx.automation.list()).tasks[0]!.runs[0]!.viewedAt).toBeUndefined()
   })
 
