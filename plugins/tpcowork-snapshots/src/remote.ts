@@ -28,6 +28,7 @@ export const restoreSnapshotInputSchema = z.object({
 export const restoreSnapshotResultSchema = z.object({
   restored: z.array(z.string()),
   removed: z.array(z.string()),
+  revertedTurns: z.array(z.number().int().nonnegative()).optional(),
 })
 
 export type SnapshotFileInfo = z.infer<typeof snapshotFileInfoSchema>

@@ -55,24 +55,55 @@ export async function listSessionSnapshots(rootDir: string, sessionId: string): 
 }
 
 /**
- * Restore every file recorded in `<turn>.json` back to its pre-turn state:
+ * Restore the workspace back to its state right before `turn`:
+ * - Collects every persisted metadata file with `t >= turn` in ascending turn order.
+ * - Keeps the earliest recorded entry per file path (the state immediately prior to the first
+ *   mutation at or after `turn`), so each affected file is written/removed at most once.
  * - `kind: 'file'` copies the saved snapshot file back over `entry.path`.
  * - `kind: 'absent'` deletes `entry.path` because the file did not exist before that turn.
+ * - Removes metadata and snapshot directories for all reverted turns (`t >= turn`).
  */
 export async function restoreTurnSnapshot(rootDir: string, sessionId: string, turn: number): Promise<RestoreSnapshotResult> {
   const sessionDir = join(rootDir, sanitizeSegment(sessionId))
-  const metaPath = join(sessionDir, '.modify_backup_meta', `${turn}.json`)
-  const meta = JSON.parse(await readFile(metaPath, 'utf8')) as TurnMeta
-  const snapDir = resolve(sessionDir, 'modify_backup_v2', 'commits', String(turn), 'snapshots')
+  const metaDir = join(sessionDir, '.modify_backup_meta')
+  const names = await readdir(metaDir)
+
+  const targetMetas: TurnMeta[] = []
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    try {
+      const meta = JSON.parse(await readFile(join(metaDir, name), 'utf8')) as TurnMeta
+      if (typeof meta.turn === 'number' && meta.turn >= turn && meta.entries && typeof meta.entries === 'object') {
+        targetMetas.push(meta)
+      }
+    } catch {
+      // Skip unreadable metadata files.
+    }
+  }
+  targetMetas.sort((a, b) => a.turn - b.turn)
+  if (targetMetas.length === 0) {
+    throw new Error(`No snapshot metadata found for turn >= ${turn}`)
+  }
+
+  const effective = new Map<string, { entry: SnapshotEntry; sourceTurn: number }>()
+  for (const meta of targetMetas) {
+    for (const entry of Object.values(meta.entries)) {
+      if (!effective.has(entry.path)) {
+        effective.set(entry.path, { entry, sourceTurn: meta.turn })
+      }
+    }
+  }
+
   const restored: string[] = []
   const removed: string[] = []
 
-  for (const entry of Object.values(meta.entries)) {
+  for (const { entry, sourceTurn } of effective.values()) {
     if (entry.kind === 'absent') {
       await rm(entry.path, { force: true })
       removed.push(entry.path)
       continue
     }
+    const snapDir = resolve(sessionDir, 'modify_backup_v2', 'commits', String(sourceTurn), 'snapshots')
     const source = resolve(snapDir, entry.snapshotFile)
     if (!source.startsWith(`${snapDir}${process.platform === 'win32' ? '\\' : '/'}`)) {
       throw new Error(`Invalid snapshot path: ${entry.snapshotFile}`)
@@ -81,5 +112,12 @@ export async function restoreTurnSnapshot(rootDir: string, sessionId: string, tu
     await copyFile(source, entry.path)
     restored.push(entry.path)
   }
-  return { restored, removed }
+
+  const revertedTurns = targetMetas.map(meta => meta.turn)
+  for (const revertedTurn of revertedTurns) {
+    await rm(join(metaDir, `${revertedTurn}.json`), { force: true })
+    await rm(join(sessionDir, 'modify_backup_v2', 'commits', String(revertedTurn)), { recursive: true, force: true })
+  }
+
+  return { restored, removed, revertedTurns }
 }

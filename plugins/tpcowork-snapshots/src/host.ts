@@ -1,14 +1,18 @@
 /**
- * Silent WorkBuddy-style file modification backup plugin for TP Cowork.
+ * WorkBuddy-aligned file modification backup plugin for TP Cowork.
  *
- * Pure Host plugin — zero changes to deepseek-harness and no frontend UI.
- * Subscribes to public Cordis events (`fs/write-intent`, `fs/edit-intent`,
- * `tools/pre-execute`, `session/event`, `agent/turn-stopping`, `session/disposed`)
- * and stores full pre-mutation copies under:
+ * Pure Host plugin — zero changes to deepseek-harness.
+ * Combines two capture paths:
+ * 1. Fast path: intercepts `fs/write-intent` and `fs/edit-intent` for built-in file tools
+ *    (covers files inside or outside the workspace).
+ * 2. Workspace baseline diff: takes a SHA-1 content-addressed baseline at `turn/start` and
+ *    diffs at `agent/turn-stopping` / `turn/end` to capture files created, modified, or deleted
+ *    by external processes (Shell, Python scripts, LibreOffice, Playwright, etc.).
  *
- *   <rootDir>/<sessionId>/
- *     ├── modify_backup_v2/commits/<turn>/snapshots/<sha1-8>.<filename>
- *     └── .modify_backup_meta/<turn>.json
+ * Storage layout under `<rootDir>/<sessionId>/`:
+ *   ├── objects/<sha1[0:2]>/<sha1>
+ *   ├── modify_backup_v2/commits/<turn>/snapshots/<sha1-8>.<filename>
+ *   └── .modify_backup_meta/<turn>.json
  */
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
@@ -25,7 +29,19 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import z from '@deepseek-ai/schemastery'
 import { snapshotsContribution, type RestoreSnapshotResult, type SnapshotTurnSummary } from './remote.ts'
+import {
+  compileExclusionRules,
+  DEFAULT_MAX_WORKSPACE_FILES,
+  DEFAULT_THRESHOLD_MB,
+  shouldExcludePath,
+} from './rules.ts'
 import { listSessionSnapshots, restoreTurnSnapshot, sanitizeSegment, type SnapshotEntry, type TurnMeta } from './storage.ts'
+import {
+  captureBaseline,
+  diffWorkspaceToTurn,
+  materializeSnapshotFromObject,
+  type BaselineMap,
+} from './workspace.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context { tpcoworkSnapshots: SnapshotsService }
@@ -39,32 +55,61 @@ export interface Config {
   enabled: boolean
   /** Optional custom root directory; defaults to `<dshHome>/snapshots`. */
   rootDir: string
+  /** Capture workspace-wide changes made by Shell/Python/external tools via baseline diffing. */
+  captureWorkspace: boolean
+  /** Maximum single file size (MiB) eligible for backup. Defaults to 100 MiB (matching WorkBuddy). */
+  thresholdMb: number
+  /** Safety cap on workspace file count per scan; exceeding it falls back to file-tool hooks only. */
+  maxWorkspaceFiles: number
+  /** Additional relative glob patterns or absolute paths to exclude from backup. */
+  excludePatterns: string[]
 }
 
 export const Config: z<Config> = z.object({
   enabled: z.boolean().default(true),
   rootDir: z.string().default(''),
+  captureWorkspace: z.boolean().default(true),
+  thresholdMb: z.number().default(DEFAULT_THRESHOLD_MB),
+  maxWorkspaceFiles: z.number().default(DEFAULT_MAX_WORKSPACE_FILES),
+  excludePatterns: z.array(z.string()).default([]),
 })
 
 interface SessionState {
   sessionId: string
   cwd?: string
+  eligibleForWorkspace: boolean
   activeTurn: number
   pending: Promise<void>
+  baselineReady: Promise<void>
+  baseline: BaselineMap | undefined
+  workspaceTruncated: boolean
+  truncatedWarned: boolean
   capturedByTurn: Map<number, Map<string, SnapshotEntry>>
+  settledTurns: Set<number>
+}
+
+interface SnapshotsServiceOptions {
+  rootDir: string
+  onRestored: (sessionId: string, turn: number) => void
 }
 
 export class SnapshotsService extends TypertRemoteService {
   static inject = ['typert']
-  constructor(ctx: Context, private readonly rootDir: string) {
+  private readonly rootDir: string
+  private readonly onRestored: (sessionId: string, turn: number) => void
+  constructor(ctx: Context, options: SnapshotsServiceOptions) {
     super(ctx, 'tpcoworkSnapshots')
+    this.rootDir = options.rootDir
+    this.onRestored = options.onRestored
     ctx.typert.register(snapshotsContribution)
   }
   list(input: { sessionId: string }): Promise<SnapshotTurnSummary[]> {
     return listSessionSnapshots(this.rootDir, input.sessionId)
   }
-  restore(input: { sessionId: string; turn: number }): Promise<RestoreSnapshotResult> {
-    return restoreTurnSnapshot(this.rootDir, input.sessionId, input.turn)
+  async restore(input: { sessionId: string; turn: number }): Promise<RestoreSnapshotResult> {
+    const result = await restoreTurnSnapshot(this.rootDir, input.sessionId, input.turn)
+    this.onRestored(input.sessionId, input.turn)
+    return result
   }
 }
 
@@ -72,7 +117,16 @@ function isMissing(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
 }
 
-async function copyAndHashFile(source: string, destinationDir: string): Promise<{ file: string; sha1: string; size: number } | undefined> {
+function isTopLevelSession(session: Session): boolean {
+  const { origin, delegationDepth } = session.header
+  return origin !== 'subagent' && (delegationDepth ?? 0) === 0
+}
+
+async function copyAndHashFile(
+  source: string,
+  destinationDir: string,
+  maxBytes: number,
+): Promise<{ file: string; sha1: string; size: number } | { skipped: 'too-large' } | undefined> {
   let info
   try {
     info = await stat(source)
@@ -81,6 +135,7 @@ async function copyAndHashFile(source: string, destinationDir: string): Promise<
     throw error
   }
   if (!info.isFile()) return undefined
+  if (info.size > maxBytes) return { skipped: 'too-large' }
 
   await mkdir(destinationDir, { recursive: true })
   const tempPath = join(destinationDir, `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`)
@@ -125,33 +180,75 @@ export function apply(ctx: Context, config: Config): void {
   const rootDir = config.rootDir.trim() !== ''
     ? config.rootDir.trim()
     : join(resolveDshHome(), 'snapshots')
-
-  ctx.inject(['typert'], typertCtx => {
-    typertCtx.plugin(SnapshotsService, rootDir)
+  const maxBytes = Math.max(1, config.thresholdMb) * 1024 * 1024
+  const maxFiles = Math.max(1, Math.floor(config.maxWorkspaceFiles))
+  const rules = compileExclusionRules({
+    excludeRoots: [rootDir],
+    excludePatterns: config.excludePatterns,
   })
 
   const sessions = new Map<Session, SessionState>()
+  const sessionsById = new Map<string, SessionState>()
   const actors = new WeakMap<object, { state: SessionState; turn: number }>()
+
+  const onRestored = (sessionId: string, revertedFromTurn: number): void => {
+    const state = sessionsById.get(sessionId)
+    if (state === undefined) return
+    for (const turn of [...state.capturedByTurn.keys()]) {
+      if (turn >= revertedFromTurn) state.capturedByTurn.delete(turn)
+    }
+    for (const turn of [...state.settledTurns]) {
+      if (turn >= revertedFromTurn) state.settledTurns.delete(turn)
+    }
+    state.baseline = undefined
+    state.workspaceTruncated = false
+  }
+
+  ctx.inject(['typert'], typertCtx => {
+    typertCtx.plugin(SnapshotsService, { rootDir, onRestored })
+  })
 
   const getState = (session: Session): SessionState => {
     let state = sessions.get(session)
     if (state === undefined) {
+      const cwd = session.header.cwd
       state = {
         sessionId: session.id,
-        ...(session.header.cwd !== undefined ? { cwd: session.header.cwd } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
+        eligibleForWorkspace: config.captureWorkspace && cwd !== undefined && isTopLevelSession(session),
         activeTurn: 0,
         pending: Promise.resolve(),
+        baselineReady: Promise.resolve(),
+        baseline: undefined,
+        workspaceTruncated: false,
+        truncatedWarned: false,
         capturedByTurn: new Map(),
+        settledTurns: new Set(),
       }
       sessions.set(session, state)
+      sessionsById.set(session.id, state)
     }
     return state
+  }
+
+  const sessionDirFor = (state: SessionState): string => join(rootDir, sanitizeSegment(state.sessionId))
+  const objectsDirFor = (state: SessionState): string => join(sessionDirFor(state), 'objects')
+  const snapDirFor = (state: SessionState, turn: number): string =>
+    join(sessionDirFor(state), 'modify_backup_v2', 'commits', String(turn), 'snapshots')
+
+  const getTurnMap = (state: SessionState, turn: number): Map<string, SnapshotEntry> => {
+    let map = state.capturedByTurn.get(turn)
+    if (map === undefined) {
+      map = new Map()
+      state.capturedByTurn.set(turn, map)
+    }
+    return map
   }
 
   const flushMeta = async (state: SessionState, turn: number): Promise<void> => {
     const map = state.capturedByTurn.get(turn)
     if (map === undefined || map.size === 0) return
-    const metaDir = join(rootDir, sanitizeSegment(state.sessionId), '.modify_backup_meta')
+    const metaDir = join(sessionDirFor(state), '.modify_backup_meta')
     await mkdir(metaDir, { recursive: true })
     const meta: TurnMeta = {
       sessionId: state.sessionId,
@@ -160,27 +257,117 @@ export function apply(ctx: Context, config: Config): void {
       updatedAt: new Date().toISOString(),
       entries: Object.fromEntries(map.entries()),
     }
-    const metaPath = join(metaDir, `${turn}.json`)
-    await writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8')
+    await writeFile(join(metaDir, `${turn}.json`), JSON.stringify(meta, null, 2), 'utf8')
+  }
+
+  const startTurnBaseline = (state: SessionState, turn: number): void => {
+    if (!state.eligibleForWorkspace || state.cwd === undefined) return
+    const cwd = state.cwd
+    const objectsDir = objectsDirFor(state)
+    const task = state.pending.then(async () => {
+      try {
+        const result = await captureBaseline(cwd, state.baseline, objectsDir, rules, { maxBytes, maxFiles })
+        state.baseline = result.baseline
+        state.workspaceTruncated = result.truncated
+        if (result.truncated && !state.truncatedWarned) {
+          state.truncatedWarned = true
+          ctx.logger.warn(
+            `tpcowork-snapshots: workspace ${cwd} exceeds ${maxFiles} files; falling back to file-tool hooks only`,
+          )
+        }
+        if (result.skippedLarge.length > 0) {
+          ctx.logger.info(
+            `tpcowork-snapshots: skipped ${result.skippedLarge.length} file(s) > ${config.thresholdMb} MiB at turn ${turn} start`,
+          )
+        }
+      } catch (error) {
+        ctx.logger.warn(`tpcowork-snapshots: baseline capture failed (turn ${turn}): ${String(error)}`)
+      }
+    })
+    state.baselineReady = task
+    state.pending = task
+  }
+
+  const settleTurn = async (state: SessionState, turn: number): Promise<void> => {
+    if (state.settledTurns.has(turn)) return
+    state.settledTurns.add(turn)
+
+    await state.pending
+    if (!state.eligibleForWorkspace || state.cwd === undefined || state.workspaceTruncated || state.baseline === undefined) {
+      await flushMeta(state, turn)
+      return
+    }
+
+    const cwd = state.cwd
+    const objectsDir = objectsDirFor(state)
+    const snapDir = snapDirFor(state, turn)
+    const prevBaseline = state.baseline
+    try {
+      const diff = await diffWorkspaceToTurn(cwd, prevBaseline, objectsDir, rules, { maxBytes, maxFiles })
+      if (diff.truncated) {
+        state.workspaceTruncated = true
+        if (!state.truncatedWarned) {
+          state.truncatedWarned = true
+          ctx.logger.warn(
+            `tpcowork-snapshots: workspace ${cwd} exceeded ${maxFiles} files during turn ${turn} diff; skipping workspace diff`,
+          )
+        }
+      } else {
+        state.baseline = diff.nextBaseline
+        const map = getTurnMap(state, turn)
+        const capturedAt = new Date().toISOString()
+
+        for (const change of diff.changes) {
+          // Preserve earlier fast-path pre-mutation snapshot if already recorded.
+          if (map.has(change.path)) continue
+          if (change.kind === 'absent') {
+            map.set(change.path, { path: change.path, kind: 'absent', capturedAt })
+            continue
+          }
+          try {
+            const snapshotFile = await materializeSnapshotFromObject(objectsDir, change.sha1, snapDir, change.path)
+            map.set(change.path, {
+              path: change.path,
+              kind: 'file',
+              snapshotFile,
+              sha1: change.sha1,
+              size: change.size,
+              capturedAt,
+            })
+          } catch (error) {
+            ctx.logger.warn(`tpcowork-snapshots: failed to materialize snapshot for ${change.path}: ${String(error)}`)
+          }
+        }
+      }
+      if (diff.skippedLarge.length > 0) {
+        ctx.logger.info(
+          `tpcowork-snapshots: skipped ${diff.skippedLarge.length} file(s) > ${config.thresholdMb} MiB at turn ${turn} end`,
+        )
+      }
+    } catch (error) {
+      ctx.logger.warn(`tpcowork-snapshots: workspace diff failed (turn ${turn}): ${String(error)}`)
+    }
+
+    await flushMeta(state, turn)
   }
 
   const enqueueCapture = (state: SessionState, turn: number, absPath: string): Promise<void> => {
+    if (shouldExcludePath(absPath, state.cwd, rules)) return Promise.resolve()
     const task = state.pending.then(async () => {
-      let map = state.capturedByTurn.get(turn)
-      if (map === undefined) {
-        map = new Map()
-        state.capturedByTurn.set(turn, map)
-      }
+      const map = getTurnMap(state, turn)
       // Keep the first pre-mutation snapshot for this path within the turn.
       if (map.has(absPath)) return
 
-      const snapDir = join(rootDir, sanitizeSegment(state.sessionId), 'modify_backup_v2', 'commits', String(turn), 'snapshots')
+      const snapDir = snapDirFor(state, turn)
       const capturedAt = new Date().toISOString()
 
       try {
-        const copied = await copyAndHashFile(absPath, snapDir)
+        const copied = await copyAndHashFile(absPath, snapDir, maxBytes)
         if (copied === undefined) {
           map.set(absPath, { path: absPath, kind: 'absent', capturedAt })
+        } else if ('skipped' in copied) {
+          ctx.logger.info(`tpcowork-snapshots: skipped ${absPath} (> ${config.thresholdMb} MiB)`)
+          return
         } else {
           map.set(absPath, {
             path: absPath,
@@ -212,14 +399,16 @@ export function apply(ctx: Context, config: Config): void {
     if (event.type === 'turn/start') {
       const state = getState(session)
       state.activeTurn = event.data.turn
+      state.settledTurns.delete(event.data.turn)
+      startTurnBaseline(state, event.data.turn)
       return
     }
     if (event.type === 'turn/end') {
       const state = sessions.get(session)
       if (state === undefined) return
       const turn = event.data.turn
-      void state.pending.then(() => flushMeta(state, turn)).catch((error) => {
-        ctx.logger.warn(`tpcowork-snapshots: failed to flush meta on turn/end: ${String(error)}`)
+      void settleTurn(state, turn).catch((error) => {
+        ctx.logger.warn(`tpcowork-snapshots: failed to settle turn ${turn} on turn/end: ${String(error)}`)
       })
     }
   })
@@ -229,6 +418,7 @@ export function apply(ctx: Context, config: Config): void {
     if (session !== undefined) {
       const state = getState(session)
       actors.set(exec, { state, turn: state.activeTurn })
+      await state.baselineReady
     }
     return next()
   })
@@ -248,14 +438,14 @@ export function apply(ctx: Context, config: Config): void {
   ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
     const state = sessions.get(agent.session)
     if (state === undefined) return
-    await state.pending
-    await flushMeta(state, turn)
+    await settleTurn(state, turn)
   })
 
   ctx.on('session/disposed', (session) => {
     const state = sessions.get(session)
     if (state === undefined) return
     sessions.delete(session)
+    sessionsById.delete(session.id)
     void state.pending.catch(() => {})
   })
 }

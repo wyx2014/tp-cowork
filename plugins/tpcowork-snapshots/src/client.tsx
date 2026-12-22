@@ -1,11 +1,13 @@
 /**
- * Client half of `@tpcowork/dsh-snapshots`: renders a compact rollback button under
- * every completed turn that modified files via `conversation.chat.turnTail`.
+ * Client half of `@tpcowork/dsh-snapshots`: injects a WorkBuddy-style `↩` icon button
+ * into `conversation.chat.assistant-actions` for turns that modified files, with a native
+ * confirmation Modal listing the affected files.
  */
 import * as React from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { TurnLocation } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import { Button, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -16,44 +18,45 @@ import {
   restoreSnapshotResultSchema,
   snapshotsRemote,
   type RestoreSnapshotResult,
+  type SnapshotFileInfo,
   type SnapshotTurnSummary,
 } from './remote.ts'
 
-const { useEffect, useState, useSyncExternalStore } = React
+const { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } = React
 const namespace = 'tpcowork.snapshots'
 
 const en = {
   rollback: 'Revert to before this turn',
-  confirmPrompt: 'Restore files modified in this turn?',
+  modalTitle: 'Revert files to before this turn',
+  modalDesc: 'The following workspace files will be restored to their state before this turn:',
+  modalDescMulti: 'Reverting to before this turn will also undo the following {extra} turn(s). Affected files:',
+  tagRestore: 'Restore',
+  tagRemove: 'Delete new',
   confirm: 'Confirm revert',
   cancel: 'Cancel',
+  close: 'Close',
   restoring: 'Reverting…',
-  reverted: 'Reverted ({detail})',
-  restoredCount: 'restored {count}',
-  removedCount: 'removed {count}',
+  reverted: 'Reverted',
   failed: 'Revert failed, please try again.',
-  filesSummary: '{first} (+{more})',
-  tooltipRestore: 'Restore: {path}',
-  tooltipRemove: 'Remove newly created: {path}',
 } as const
 
 const zh: Record<keyof typeof en, string> = {
   rollback: '回退到此轮之前',
-  confirmPrompt: '确认恢复本轮修改的文件？',
+  modalTitle: '回退到此轮之前',
+  modalDesc: '以下工作区文件将恢复到本轮修改前的状态：',
+  modalDescMulti: '回退到本轮之前将同时撤销后续 {extra} 轮的变更，共影响以下文件：',
+  tagRestore: '恢复旧版',
+  tagRemove: '删除新建',
   confirm: '确认回退',
   cancel: '取消',
+  close: '关闭',
   restoring: '回退中…',
-  reverted: '已回退（{detail}）',
-  restoredCount: '恢复 {count} 个',
-  removedCount: '移除 {count} 个',
+  reverted: '已回退',
   failed: '回退失败，请重试。',
-  filesSummary: '{first} 等 {total} 个文件',
-  tooltipRestore: '恢复：{path}',
-  tooltipRemove: '删除本轮新建：{path}',
 }
 
 type SnapshotKey = keyof typeof en
-type Translate = (key: SnapshotKey, params?: Record<string, string | number>) => string
+type Translate = (key: SnapshotKey) => string
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap { 'tpcowork.snapshots': SnapshotKey }
@@ -72,15 +75,30 @@ export const name = 'tpcowork-snapshots-client'
 export const inject = ['remote']
 
 const css = `
-.tps-tail { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
-.tps-btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
-.tps-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-border-l2); }
-.tps-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.tps-btn-danger { border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93025) 45%, transparent); color: var(--dsw-alias-state-error-primary, #d93025); }
-.tps-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93025) 10%, transparent); }
-.tps-files { color: var(--dsw-alias-label-tertiary); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tps-ok { color: #059669; }
-.tps-err { color: var(--dsw-alias-state-error-primary, #d93025); }
+.tps-action {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: calc(28px + var(--dsh-content-font-delta, 0px));
+  height: calc(28px + var(--dsh-content-font-delta, 0px));
+  padding: 6px; border: none; border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent; color: var(--dsw-alias-label-tertiary); cursor: pointer;
+}
+.tps-action svg {
+  width: calc(15px + var(--dsh-content-font-delta, 0px));
+  height: calc(15px + var(--dsh-content-font-delta, 0px));
+}
+.tps-action:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+.tps-action:disabled { cursor: default; opacity: 0.4; }
+.tps-done { padding-left: 2px; font-size: 12px; color: #059669; white-space: nowrap; }
+.tps-modal-list { display: grid; gap: 8px; max-height: 240px; overflow-y: auto; margin: 4px 0 0; padding: 0; list-style: none; }
+.tps-modal-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); font-size: 13px; }
+.tps-modal-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-primary); }
+.tps-modal-tag { flex: none; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 500; background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent); color: var(--dsw-alias-brand-primary); }
+.tps-modal-tag[data-kind="absent"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93025) 12%, transparent); color: var(--dsw-alias-state-error-primary, #d93025); }
+.tps-modal-error { margin: 10px 0 0; font-size: 12px; color: var(--dsw-alias-state-error-primary, #d93025); }
+.tps-modal-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 `
 
 interface SessionSnapshotStore {
@@ -88,6 +106,22 @@ interface SessionSnapshotStore {
   subscribe(listener: () => void): () => void
   ensureTurn(turn: number): void
   restore(turn: number): Promise<RestoreSnapshotResult>
+}
+
+function aggregateTurnsFrom(
+  turns: ReadonlyMap<number, SnapshotTurnSummary>,
+  targetTurn: number,
+): { files: SnapshotFileInfo[]; turnCount: number } {
+  const ordered = [...turns.values()]
+    .filter(item => item.turn >= targetTurn)
+    .sort((a, b) => a.turn - b.turn)
+  const effective = new Map<string, SnapshotFileInfo>()
+  for (const summary of ordered) {
+    for (const file of summary.files) {
+      if (!effective.has(file.path)) effective.set(file.path, file)
+    }
+  }
+  return { files: [...effective.values()], turnCount: ordered.length }
 }
 
 function createSessionSnapshotStore(sessionId: string, remote: SnapshotsClientRemote): SessionSnapshotStore {
@@ -119,96 +153,134 @@ function createSessionSnapshotStore(sessionId: string, remote: SnapshotsClientRe
     restore: async turn => {
       const res = await remote.restore({ sessionId, turn })
       if (!res.ok) throw res.error
-      return restoreSnapshotResultSchema.parse(res.value)
+      const parsed = restoreSnapshotResultSchema.parse(res.value)
+      const next = new Map<number, SnapshotTurnSummary>()
+      for (const [key, value] of turns.entries()) {
+        if (key < turn) next.set(key, value)
+      }
+      turns = next
+      fetchedMaxTurn = Math.min(fetchedMaxTurn, turn - 1)
+      emit()
+      refresh()
+      return parsed
     },
   }
 }
 
-interface TurnTailProps {
-  turn: TurnLocation
+interface ActionProps {
+  messageId: MessageId
   t: Translate
   store: SessionSnapshotStore
 }
 
 function RevertIcon() {
   return (
-    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M9 14 4 9l5-5" />
       <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
     </svg>
   )
 }
 
-function SnapshotTurnTail({ turn, t, store }: TurnTailProps): React.ReactElement | null {
+function SnapshotRollbackAction({ messageId, t, store }: ActionProps): React.ReactElement | null {
+  const anchorRef = useRef<HTMLSpanElement>(null)
+  const [turn, setTurn] = useState<number | null>(null)
+  const [modalOpen, setModalOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [reverted, setReverted] = useState(false)
+
   const turns = useSyncExternalStore(
     listener => store.subscribe(listener),
     () => store.getSnapshot(),
     () => store.getSnapshot(),
   )
-  const [confirming, setConfirming] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+
+  useLayoutEffect(() => {
+    const raw = anchorRef.current?.closest('[data-turn-tail]')?.getAttribute('data-turn-tail')
+    const parsed = raw !== null && raw !== undefined ? Number(raw) : NaN
+    if (Number.isInteger(parsed) && parsed >= 0) setTurn(parsed)
+  }, [messageId])
 
   useEffect(() => {
-    store.ensureTurn(turn.turn)
-  }, [store, turn.turn])
+    if (turn !== null) store.ensureTurn(turn)
+  }, [store, turn])
 
-  const summary = turns.get(turn.turn)
-  if (!summary || summary.files.length === 0) return null
+  useEffect(() => {
+    if (!reverted) return
+    const timer = setTimeout(() => setReverted(false), 3000)
+    return () => clearTimeout(timer)
+  }, [reverted])
 
-  const first = summary.files[0]!
-  const fileLabel = summary.files.length === 1
-    ? first.name
-    : t('filesSummary', { first: first.name, more: summary.files.length - 1, total: summary.files.length })
-  const tooltip = summary.files
-    .map(file => t(file.kind === 'absent' ? 'tooltipRemove' : 'tooltipRestore', { path: file.path }))
-    .join('\n')
+  const summary = turn === null ? undefined : turns.get(turn)
+  if (!summary || summary.files.length === 0 || turn === null) {
+    return <span ref={anchorRef} style={{ display: 'none' }} aria-hidden="true" />
+  }
+
+  const aggregated = aggregateTurnsFrom(turns, turn)
+  const modalDesc = aggregated.turnCount > 1
+    ? t('modalDescMulti').replace('{extra}', String(aggregated.turnCount - 1))
+    : t('modalDesc')
 
   const handleConfirm = async () => {
-    if (busy) return
+    if (busy || turn === null) return
     setBusy(true)
-    setNotice(null)
+    setError(null)
     try {
-      const result = await store.restore(turn.turn)
-      const parts: string[] = []
-      if (result.restored.length > 0) parts.push(t('restoredCount', { count: result.restored.length }))
-      if (result.removed.length > 0) parts.push(t('removedCount', { count: result.removed.length }))
-      setConfirming(false)
-      setNotice({ ok: true, text: t('reverted', { detail: parts.join(' / ') || '0' }) })
+      await store.restore(turn)
+      setModalOpen(false)
+      setReverted(true)
     } catch {
-      setNotice({ ok: false, text: t('failed') })
+      setError(t('failed'))
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div className="tps-tail" data-testid={`snapshot-turn-tail-${turn.turn}`}>
-      {!confirming ? (
+    <>
+      <span ref={anchorRef} style={{ display: 'none' }} aria-hidden="true" />
+      <Tooltip label={t('rollback')} side="bottom">
         <button
           type="button"
-          className="tps-btn"
-          title={tooltip}
+          className="tps-action"
+          aria-label={t('rollback')}
+          data-testid={`snapshot-rollback-btn-${turn}`}
           disabled={busy}
-          onClick={() => { setNotice(null); setConfirming(true) }}
+          onClick={() => { setError(null); setModalOpen(true) }}
         >
           <RevertIcon />
-          <span>{t('rollback')}</span>
         </button>
-      ) : (
-        <>
-          <span>{t('confirmPrompt')}</span>
-          <button type="button" className="tps-btn tps-btn-danger" disabled={busy} onClick={() => { void handleConfirm() }}>
-            {t(busy ? 'restoring' : 'confirm')}
-          </button>
-          <button type="button" className="tps-btn" disabled={busy} onClick={() => setConfirming(false)}>
-            {t('cancel')}
-          </button>
-        </>
-      )}
-      <span className="tps-files" title={tooltip}>{fileLabel}</span>
-      {notice && <span className={notice.ok ? 'tps-ok' : 'tps-err'} role={notice.ok ? 'status' : 'alert'}>{notice.text}</span>}
-    </div>
+      </Tooltip>
+      {reverted && <span className="tps-done" role="status">{t('reverted')}</span>}
+      <Modal
+        open={modalOpen}
+        onClose={() => { if (!busy) setModalOpen(false) }}
+        title={t('modalTitle')}
+        description={modalDesc}
+        closeLabel={t('close')}
+        footer={(
+          <div className="tps-modal-footer">
+            <Button disabled={busy} onClick={() => setModalOpen(false)}>{t('cancel')}</Button>
+            <Button variant="primary" disabled={busy} onClick={() => { void handleConfirm() }}>
+              {t(busy ? 'restoring' : 'confirm')}
+            </Button>
+          </div>
+        )}
+      >
+        <ul className="tps-modal-list">
+          {aggregated.files.map(file => (
+            <li key={file.path} className="tps-modal-item" title={file.path}>
+              <span className="tps-modal-name">{file.name}</span>
+              <span className="tps-modal-tag" data-kind={file.kind}>
+                {t(file.kind === 'absent' ? 'tagRemove' : 'tagRestore')}
+              </span>
+            </li>
+          ))}
+        </ul>
+        {error && <p className="tps-modal-error" role="alert">{error}</p>}
+      </Modal>
+    </>
   )
 }
 
@@ -236,12 +308,12 @@ export async function apply(ctx: Context): Promise<void> {
       return store
     }
     uiCtx.effect(() => () => { stores.clear() })
-    uiCtx.effect(() => uiCtx.slots.inject('conversation.chat.turnTail', () => uiCtx.slots.register({
-      name: 'conversation.chat.turnTail',
+    uiCtx.effect(() => uiCtx.slots.inject('conversation.chat.assistant-actions', () => uiCtx.slots.register({
+      name: 'conversation.chat.assistant-actions',
       id: 'tpcowork-snapshots.rollback',
-      order: 50,
+      order: 20,
       locale: namespace,
       inject: (sessionId: SessionId) => ({ store: storeFor(sessionId), t }),
-    }, SnapshotTurnTail as (props: TurnTailProps) => React.ReactElement | null)))
+    }, SnapshotRollbackAction as (props: ActionProps) => React.ReactElement | null)))
   })
 }
