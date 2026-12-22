@@ -169,23 +169,23 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(screen.getByTestId('guide-flip').textContent).toContain('翻回正面')
   expect(screen.getByRole('heading', { name: '搭档偏好' })).toBeTruthy()
 
-  // Ocean Silk Poster back artwork & footer metadata stay aria-hidden without leaking forbidden motifs
+  // Ice Waterline back artwork & footer metadata stay aria-hidden without Concept A leftovers or forbidden motifs
   const back = screen.getByTestId('guide-card-back')
+  expect(back.querySelector('.tpcowork-pass-back-prism')?.getAttribute('aria-hidden')).toBe('true')
   expect(back.querySelector('.tpcowork-pass-back-art')?.getAttribute('aria-hidden')).toBe('true')
   expect(back.querySelector('.tpcowork-pass-back-top')?.getAttribute('aria-hidden')).toBe('true')
-  expect(back.querySelector('.tpcowork-pass-back-dash')?.getAttribute('aria-hidden')).toBe('true')
-  expect(back.querySelector('.tpcowork-pass-back-chip')?.getAttribute('aria-hidden')).toBe('true')
   expect(back.querySelector('.tpcowork-pass-back-gloss')?.getAttribute('aria-hidden')).toBe('true')
   expect(back.querySelector('.tpcowork-pass-back-footer')?.getAttribute('aria-hidden')).toBe('true')
-  expect(back.querySelector('.tpcowork-pass-back-orbit')).toBeTruthy()
-  expect(back.querySelector('.tpcowork-pass-back-star')).toBeTruthy()
-  expect(back.querySelector('.tpcowork-pass-back-watermark')).toBeTruthy()
+  expect(back.querySelectorAll('.tpcowork-pass-back-orbit')).toHaveLength(2)
+  expect(back.querySelectorAll('.tpcowork-pass-back-wave')).toHaveLength(6)
+  expect(back.querySelector('.tpcowork-pass-back-edition i')).toBeTruthy()
   expect(back.querySelector('.tpcowork-pass-back-barcode')).toBeTruthy()
+  expect(back.querySelector('.tpcowork-pass-back-stamp-ring')).toBeTruthy()
+  expect(back.querySelector('.tpcowork-pass-back-dash, .tpcowork-pass-back-chip, .tpcowork-pass-back-star, .tpcowork-pass-back-watermark')).toBeNull()
   expect(back.textContent).toContain('TP Cowork')
   expect(back.textContent).toContain('CREW PASS')
-  expect(back.textContent).toContain('CREW PASS · 01 PARTNER')
-  expect(back.textContent).toContain('随时待命，专注此刻。')
-  expect(back.textContent).toContain('TP—001')
+  expect(back.textContent).toContain('CREW PASS · TP—001')
+  expect(back.textContent).toContain('AI 办公搭档')
 
   // Only Language, Theme, and Text size fieldsets exist on the back, without px readout or per-option font overrides
   const fieldsets = dialog.querySelectorAll('.tpcowork-pass-prefs fieldset')
@@ -208,7 +208,7 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(fixture.chooseLocale).toHaveBeenCalledWith('en')
   expect(dialog.getAttribute('data-guide-side')).toBe('back')
   expect(screen.getByRole('heading', { name: 'Preferences' })).toBeTruthy()
-  expect(back.textContent).toContain('Ready whenever you are.')
+  expect(back.textContent).toContain('Your AI coworker')
   expect(screen.getByTestId('guide-start').textContent).toBe('Start with TP Cowork')
 
   fireEvent.click(dialog.querySelector('input[name="tpcowork-guide-language"][value="system"]')!)
