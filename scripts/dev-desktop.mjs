@@ -25,7 +25,7 @@ function missingDependencies(directory, sections) {
     .some(name => !existsSync(join(directory, 'node_modules', name, 'package.json'))))
 }
 
-const pluginNames = ['core', 'ui', 'workbench', 'browser', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'diagnostics', 'experts', 'pet']
+const pluginNames = ['core', 'ui', 'workbench', 'browser', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'diagnostics', 'experts', 'web-search', 'pet']
 const builtPlugins = pluginNames.filter(name => name !== 'workbench' && name !== 'pet')
 const harnessArtifacts = ['apps/desktop/lib/main.js', 'apps/desktop/lib/types/project-manager.js',
   'apps/desktop-host/lib/index.js', 'apps/cli/lib/bin.js', 'apps/web/dist/index.html']
@@ -39,7 +39,7 @@ function electronReady(harness) {
 function pluginsReady(product, harness) {
   const artifacts = ['tpcowork-core/model.js', 'tpcowork-ui/client.js', 'tpcowork-ui/upstream.css',
     'tpcowork-diagnostics/lib/host.js',
-    ...['browser', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'experts'].flatMap(name =>
+    ...['browser', 'toolbox', 'automation', 'memory', 'archives', 'usage', 'experts', 'web-search'].flatMap(name =>
       [`tpcowork-${name}/lib/host.js`, `tpcowork-${name}/lib/client.js`])]
   return artifacts.every(file => existsSync(join(product, 'plugins', file)))
     && existsSync(join(harness, 'apps/desktop/lib/tpcowork-browser/desktop.js'))
@@ -216,8 +216,12 @@ export async function runDesktop(options = {}, { run = runCommand, log = console
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
-    const { values } = parseArgs({ options: { plan: { type: 'boolean' }, help: { type: 'boolean' },
-      rebuild: { type: 'boolean' }, plugins: { type: 'boolean' }, 'plugins-only': { type: 'boolean' } } })
+    const { values } = parseArgs({
+      options: {
+        plan: { type: 'boolean' }, help: { type: 'boolean' },
+        rebuild: { type: 'boolean' }, plugins: { type: 'boolean' }, 'plugins-only': { type: 'boolean' }
+      }
+    })
     if (values.help) console.log('npm run dev           一键启动：自动检测插件或底座自上次构建以来的改动并重建，其余复用已有构建\nnpm run dev:plugins   强制重建产品插件并启动\nnpm run dev:rebuild   强制完整重建底座和插件并启动\nnpm run dev -- --plan 查看启动步骤，不执行构建或启动')
     else if (values.plan) console.log(JSON.stringify(desktopPlan({ ...values, pluginsOnly: values['plugins-only'] }).steps, null, 2))
     else {

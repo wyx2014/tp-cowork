@@ -16,8 +16,10 @@ const plugins = {
   automation: ['tpcowork-automation', '@tpcowork/dsh-automation'],
   memory: ['tpcowork-memory', '@tpcowork/dsh-memory'],
   archives: ['tpcowork-archives', '@tpcowork/dsh-archives'],
+  snapshots: ['tpcowork-snapshots', '@tpcowork/dsh-snapshots'],
   usage: ['tpcowork-usage', '@tpcowork/dsh-usage'],
   diagnostics: ['tpcowork-diagnostics', '@tpcowork/dsh-diagnostics'],
+  'web-search': ['tpcowork-web-search', '@tpcowork/dsh-web-search'],
   'computer-use': ['tpcowork-computer-use', '@tpcowork/dsh-computer-use'],
   pet: ['dsh-pet', 'dsh-pet'],
 };

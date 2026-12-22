@@ -1,10 +1,22 @@
 /** Plugin-wide terminal observation and system notification delivery. */
 import type { ClientRemote } from '@deepseek-ai/dsh-api-gateway/client'
 import type { AutomationCatalog } from './ui-state.ts'
-import type { AutomationRunRequest, ScheduledTask } from './types.ts'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { AutomationExecutionMode, AutomationRunRequest, ScheduleFrequency, ScheduledTask } from './types.ts'
 import { changeFrameSchema } from './changes.ts'
 
-export interface RunNotice extends AutomationRunRequest { taskName: string; status: 'completed' | 'error' }
+export interface RunNotice extends AutomationRunRequest {
+  taskName: string
+  status: 'completed' | 'error'
+  executionMode: AutomationExecutionMode
+  prompt: string
+  frequency: ScheduleFrequency
+  taskActive: boolean
+  hasConversation: boolean
+  conversationId?: SessionId | undefined
+  error?: string | undefined
+  completedAt?: number | undefined
+}
 export interface DesktopNotice { title: string; body: string; target: AutomationRunRequest; open(): void; closed?(): void }
 export type DesktopDelivery = (notice: DesktopNotice) => (() => void) | undefined
 
@@ -49,7 +61,22 @@ export class RunNotificationTracker {
     for (const task of tasks) for (const run of task.runs) {
       if (run.status === 'running' || this.terminal.has(run.id)) continue
       this.terminal.add(run.id)
-      if (this.initialized && run.viewedAt === undefined && !run.skippedReason) notices.push({ taskId: task.id, runId: run.id, taskName: task.name, status: run.status })
+      if (this.initialized && run.viewedAt === undefined && !run.skippedReason) {
+        notices.push({
+          taskId: task.id,
+          runId: run.id,
+          taskName: task.name,
+          status: run.status,
+          executionMode: task.executionMode,
+          prompt: task.prompt,
+          frequency: task.schedule.frequency,
+          taskActive: task.status === 'active',
+          hasConversation: run.resultType === 'conversation' && run.conversationAvailable,
+          ...(run.conversationId ?? run.sessionId ? { conversationId: run.conversationId ?? run.sessionId } : {}),
+          ...(run.error ? { error: run.error } : {}),
+          ...(run.completedAt !== undefined ? { completedAt: run.completedAt } : {}),
+        })
+      }
     }
     this.initialized = true
     return notices
@@ -59,6 +86,8 @@ export class RunNotificationTracker {
 interface MonitorOptions {
   open(target: AutomationRunRequest): void
   text(notice: RunNotice): { title: string; body: string }
+  /** In-app reminder popup delivered even while the window is focused. */
+  inApp?(notice: RunNotice): void
   /** Desktop shell notifications; absent in a plain browser. */
   notifications?: SystemNotifications
   deliver?: DesktopDelivery
@@ -103,6 +132,8 @@ export class AutomationRunMonitor {
     if (this.stopped || !snapshot.catalog || snapshot.loading || snapshot.error) return
     for (const notice of this.tracker.consume(snapshot.catalog.tasks)) {
       if (!notificationsEnabled()) continue
+      try { this.options.inApp?.(notice) }
+      catch (error) { this.options.report(error) }
       const notifications = this.options.notifications
       // A muted notice skips the bridge, which cannot be silenced, and is shown by the page while it is unfocused.
       const muted = !notificationSoundEnabled() && typeof Notification !== 'undefined' && Notification.permission === 'granted'

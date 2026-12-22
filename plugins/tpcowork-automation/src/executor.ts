@@ -331,7 +331,7 @@ export class DshAutomationExecutor implements AutomationExecutor {
       await this.bindSkill(agent, task, signal)
       this.requireConnectors(agent, task)
       await this.ctx.sessions.flush(agent.session)
-      if (workspace) await workspace.attachSession(sessionId)
+      // Keep all scheduled run sessions in the virtual "Scheduled tasks" group; cwd still uses workspace.path.
       signal.throwIfAborted()
       const connectors = task.mcpPresets?.map(preset => preset.name) ?? []
       agent.followup(createUserMessage({

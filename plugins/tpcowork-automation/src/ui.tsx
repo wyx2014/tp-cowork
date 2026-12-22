@@ -23,6 +23,9 @@ import { openRunSession } from './open-run-session.ts'
 import { AutomationCatalog } from './ui-state.ts'
 import { AutomationRunMonitor, type SystemNotifications } from './run-monitor.ts'
 import { AutomationIcon } from './AutomationIcon.tsx'
+import { AutomationReminderToast, createReminderToastStore } from './AutomationReminderToast.tsx'
+import { AutomationSessionHeader, createHistoryDrawerStore } from './AutomationSessionHeader.tsx'
+import { AutomationRunHistoryDrawer } from './AutomationRunHistoryDrawer.tsx'
 import { isUnread } from './run-history.ts'
 import { registerAutomationSessionGroup } from './session-groups.ts'
 
@@ -104,17 +107,94 @@ export function registerAutomationUi(ctx: Context, remote?: Pick<ClientRemote, '
       error => ctx.logger.warn('Automation result title update failed; existing conversation remains readable.', error)),
   }
   const t = ctx.locale.bind(namespace)
-  registerAutomationSessionGroup(ctx, t)
+  registerAutomationSessionGroup(ctx, t, catalog)
   const notifications = (globalThis as { dshDesktop?: { notifications?: SystemNotifications } }).dshDesktop?.notifications
+  const toastStore = createReminderToastStore()
+  const drawerStore = createHistoryDrawerStore()
+  const openRunTarget = (target: { taskId: import('./types.ts').AutomationTaskId; runId: import('./types.ts').AutomationRunId }) => {
+    catalog.openRun(target)
+    ctx.layout.selectPanel('schedules' as MainPanelId)
+  }
+  const openTaskTarget = (taskId: import('./types.ts').AutomationTaskId) => {
+    drawerStore.close()
+    catalog.openTask(taskId)
+    ctx.layout.selectPanel('schedules' as MainPanelId)
+  }
+  let openController: AbortController | undefined
+  const openConversationTarget = (sessionId: import('@deepseek-ai/dsh-session/types').SessionId, title: string) => {
+    openController?.abort()
+    openController = new AbortController()
+    void services.openSession(sessionId, title, openController.signal).catch(error => {
+      ctx.logger.warn('Automation result session open failed.', error)
+    })
+  }
   const monitor = new AutomationRunMonitor(catalog, {
     ...(remote ? { remote } : {}),
     ...(notifications ? { notifications } : {}),
-    text: notice => ({ title: t(notice.status === 'error' ? 'notificationError' : 'notificationCompleted'), body: notice.taskName }),
-    open: target => { catalog.openRun(target); ctx.layout.selectPanel('schedules' as MainPanelId) },
+    text: notice => ({ title: t(notice.status === 'error' ? 'notificationError' : notice.executionMode === 'reminder' ? 'toastReminderTitle' : 'notificationCompleted'), body: notice.taskName }),
+    inApp: notice => toastStore.push(notice),
+    open: openRunTarget,
     report: error => ctx.logger.warn('Automation notification channel unavailable; catalog polling remains active.', error),
   })
-  ctx.effect(() => () => monitor.dispose())
+  ctx.effect(() => {
+    const uncatalog = catalog.subscribe(() => {
+      const tasks = catalog.getSnapshot().catalog?.tasks
+      if (tasks) toastStore.prune(tasks)
+    })
+    const unpanel = ctx.layout.panelInfo.subscribe(() => {
+      if (ctx.layout.panelInfo.getSnapshot().activePanelId !== null) drawerStore.close()
+    })
+    return () => {
+      uncatalog()
+      unpanel()
+      openController?.abort()
+      toastStore.clear()
+      drawerStore.close()
+      return monitor.dispose()
+    }
+  })
   ctx.on('connection/reset', () => { monitor.reconnect(); catalog.invalidate() })
+  const ReminderToasts = () => {
+    React.useSyncExternalStore(listener => ctx.locale.subscribe(listener), () => ctx.locale.getSnapshot())
+    return (
+      <AutomationReminderToast
+        store={toastStore}
+        catalog={catalog}
+        automation={automation}
+        openRun={openRunTarget}
+        openTask={openTaskTarget}
+        openConversation={openConversationTarget}
+        t={t}
+      />
+    )
+  }
+  const HistoryDrawer = () => {
+    const locale = React.useSyncExternalStore(listener => ctx.locale.subscribe(listener), () => ctx.locale.getSnapshot())
+    return (
+      <AutomationRunHistoryDrawer
+        drawer={drawerStore}
+        catalog={catalog}
+        automation={automation}
+        locale={locale.active}
+        openRun={openRunTarget}
+        openConversation={openConversationTarget}
+        t={t}
+      />
+    )
+  }
+  const SessionHeader = (props: { sessionId?: string }) => {
+    React.useSyncExternalStore(listener => ctx.locale.subscribe(listener), () => ctx.locale.getSnapshot())
+    return (
+      <AutomationSessionHeader
+        sessionId={props.sessionId}
+        catalog={catalog}
+        automation={automation}
+        drawer={drawerStore}
+        openTask={openTaskTarget}
+        t={t}
+      />
+    )
+  }
   const Page = () => {
     const locale = React.useSyncExternalStore(listener => ctx.locale.subscribe(listener), () => ctx.locale.getSnapshot())
     return <AutomationPage services={services} t={t} locale={locale.active} />
@@ -126,4 +206,13 @@ export function registerAutomationUi(ctx: Context, remote?: Pick<ClientRemote, '
   }
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'schedules', priority: -20, locale: namespace }, Page))
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'schedules', priority: -20, order: 10, locale: namespace, label: () => t('title') }, Icon))
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'tpcowork-automation.reminder-toast', locale: namespace }, ReminderToasts))
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'tpcowork-automation.history-drawer', locale: namespace }, HistoryDrawer))
+  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+    name: 'conversation.session.header.utilities',
+    id: 'tpcowork-automation.session-header',
+    order: -10,
+    locale: namespace,
+    inject: sessionId => ({ sessionId }),
+  }, SessionHeader))
 }

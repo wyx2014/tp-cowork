@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { AutomationCatalog } from '../src/ui-state.ts'
 import { AutomationRunMonitor, NOTIFICATIONS_ENABLED_KEY, RunNotificationTracker, desktopDelivery } from '../src/run-monitor.ts'
+import { createReminderToastStore, nextTomorrowNineIso, parseCustomSnoozeMinutes } from '../src/AutomationReminderToast.tsx'
+import { findTaskRunBySession, taskToggleState } from '../src/AutomationSessionHeader.tsx'
+import { collapseSessionsByTask } from '../src/session-groups.ts'
+import { runTitle } from '../src/run-history.ts'
 import { payloadSchema } from '../src/schemas.ts'
 import { watchChanges } from '../src/changes.ts'
 import type { AutomationServiceApi, ScheduleTasksPayload } from '../src/types.ts'
@@ -164,4 +168,83 @@ it('does not request permission, focuses the window on native click, and disable
   const dispose = desktopDelivery(notice)!
   instance.onclick!(); expect(focus).toHaveBeenCalledOnce(); expect(open).toHaveBeenCalledOnce()
   dispose(); expect(instance.onclick).toBeNull()
+})
+
+it('delivers rich reminder notices to inApp and prunes acknowledged runs', async () => {
+  const store = createReminderToastStore()
+  let current = empty()
+  const list = vi.fn(async () => current)
+  const catalog = new AutomationCatalog(service(list))
+  const monitor = new AutomationRunMonitor(catalog, {
+    open: vi.fn(),
+    text: notice => ({ title: notice.status, body: notice.taskName }),
+    inApp: notice => store.push(notice),
+    deliver: () => undefined,
+    report: vi.fn(),
+  })
+  await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+  current = payload('completed')
+  await catalog.refresh()
+  expect(store.getSnapshot()).toHaveLength(1)
+  expect(store.getSnapshot()[0]).toMatchObject({
+    taskId: 'task',
+    runId: 'run',
+    taskName: 'Report',
+    status: 'completed',
+    executionMode: 'agent',
+    frequency: 'manual',
+    taskActive: true,
+    hasConversation: false,
+  })
+  store.prune(payload('completed', 99).tasks)
+  expect(store.getSnapshot()).toEqual([])
+  await monitor.dispose()
+})
+
+it('validates custom snooze minutes, computes tomorrow 09:00, and respects popup toggle', () => {
+  expect(parseCustomSnoozeMinutes('15')).toBe(15)
+  expect(parseCustomSnoozeMinutes('0')).toBeNull()
+  expect(parseCustomSnoozeMinutes('1441')).toBeNull()
+  expect(parseCustomSnoozeMinutes('abc')).toBeNull()
+  const tomorrow = new Date(nextTomorrowNineIso(new Date(2026, 11, 19, 18, 0).getTime()))
+  expect(tomorrow.getDate()).toBe(20)
+  expect(tomorrow.getHours()).toBe(9)
+  expect(tomorrow.getMinutes()).toBe(0)
+  const store = createReminderToastStore({ popupEnabled: false, soundEnabled: false, autoDismissSeconds: 0 })
+  store.push({ taskId: 't' as never, runId: 'r' as never, taskName: 'Demo', status: 'completed', executionMode: 'reminder', prompt: 'Hi', frequency: 'once', taskActive: true, hasConversation: false })
+  expect(store.getSnapshot()).toEqual([])
+})
+
+it('matches automation task runs by session id and emits openTask target sequence', () => {
+  const data = payload('completed')
+  data.tasks[0]!.runs[0]!.conversationId = 'sess-123' as never
+  const match = findTaskRunBySession(data.tasks, 'sess-123')
+  expect(match?.task.id).toBe('task')
+  data.tasks[0]!.originSessionId = 'origin-456' as never
+  expect(findTaskRunBySession(data.tasks, 'origin-456')?.task.id).toBe('task')
+  expect(findTaskRunBySession(data.tasks, 'other')).toBeUndefined()
+  const catalog = new AutomationCatalog(service(async () => data))
+  catalog.openTask('task' as never)
+  expect(catalog.getSnapshot().editTask).toMatchObject({ taskId: 'task', sequence: 1 })
+  catalog.dispose()
+})
+
+it('collapses multiple run sessions of the same task to the latest run while preserving unmatched sessions', () => {
+  const data = payload('completed')
+  const task = data.tasks[0]!
+  task.runs = [
+    { ...task.runs[0]!, id: 'r1' as never, runId: 'r1' as never, startedAt: 100, conversationId: 's1' as never },
+    { ...task.runs[0]!, id: 'r2' as never, runId: 'r2' as never, startedAt: 200, conversationId: 's2' as never },
+  ]
+  expect(collapseSessionsByTask(['s1', 'legacy-unmatched', 's2'], data.tasks)).toEqual(['legacy-unmatched', 's2'])
+  task.schedule = { frequency: 'daily', time: { hour: 9, minute: 0 } }
+  expect(runTitle({ task, run: task.runs[1]! }, 'zh-CN')).toBe('Report · 每天')
+  expect(runTitle({ task, run: task.runs[1]! }, 'en-US')).toBe('Report · Daily')
+})
+
+it('shows disabled off toggle for completed one-time tasks and hides toggle for manual tasks', () => {
+  expect(taskToggleState('completed', 'once')).toEqual({ visible: true, active: false, disabled: true, labelKey: 'taskExpired' })
+  expect(taskToggleState('active', 'once')).toEqual({ visible: true, active: true, disabled: false, labelKey: 'pause' })
+  expect(taskToggleState('paused', 'daily')).toEqual({ visible: true, active: false, disabled: false, labelKey: 'resume' })
+  expect(taskToggleState('active', 'manual')).toEqual({ visible: false, active: true, disabled: false, labelKey: 'pause' })
 })

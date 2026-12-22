@@ -30,9 +30,20 @@ export function AutomationPage({ services, t, locale }: AutomationPageProps) {
     const timer = window.setInterval(() => { void catalog.refresh() }, 2000)
     return () => { window.clearInterval(timer); catalog.dispose() }
   }, [catalog])
+  const lastEditSeq = React.useRef<number | undefined>(undefined)
   React.useEffect(() => {
     if (state.target) { setTab('runs'); setEditor(undefined); setDeleting(undefined) }
   }, [state.target])
+  React.useEffect(() => {
+    const req = state.editTask
+    if (!req || req.sequence === lastEditSeq.current) return
+    const task = state.catalog?.tasks.find(item => item.id === req.taskId)
+    if (!task) return
+    lastEditSeq.current = req.sequence
+    setDeleting(undefined)
+    const { name, description, prompt, schedule, skillName, workspacePath, projectId, mcpPresets, executionMode, modelSelection, permissionPreset } = task
+    setEditor({ id: task.id, draft: structuredClone({ name, description, prompt, schedule, skillName, workspacePath, projectId, mcpPresets, executionMode, modelSelection, permissionPreset }) })
+  }, [state.editTask, state.catalog])
   const allTasks = [...(state.catalog?.tasks ?? [])].sort((a, b) => b.createdAt - a.createdAt)
   const tasks = allTasks.filter(task => !isArchivedOneTimeTask(task))
   const runs = collectRuns(allTasks)

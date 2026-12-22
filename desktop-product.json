@@ -16,9 +16,11 @@
     "@tpcowork/dsh-automation",
     "@tpcowork/dsh-memory",
     "@tpcowork/dsh-archives",
+    "@tpcowork/dsh-snapshots",
     "@tpcowork/dsh-usage",
     "@tpcowork/dsh-diagnostics",
     "@tpcowork/dsh-experts",
+    "@tpcowork/dsh-web-search",
     "dsh-pet"
   ]
 }

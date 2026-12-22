@@ -1,0 +1,4 @@
+- insert:
+    - id: tpcowork-web-search
+      name: '@tpcowork/dsh-web-search'
+

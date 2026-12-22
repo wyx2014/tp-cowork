@@ -1,5 +1,5 @@
 /** Pure run presentation shared by the history list and result navigation. */
-import type { ScheduledTask, ScheduledTaskRun } from './types.ts'
+import type { ScheduleFrequency, ScheduledTask, ScheduledTaskRun } from './types.ts'
 
 export interface RunEntry { task: ScheduledTask; run: ScheduledTaskRun }
 export type RunFilter = 'all' | 'running' | 'completed' | 'error' | 'unread'
@@ -14,9 +14,14 @@ export function isUnread(run: ScheduledTaskRun): boolean { return run.status !==
 export function canOpenResult(run: ScheduledTaskRun): boolean {
   return run.resultType === 'conversation' && run.conversationAvailable && Boolean(run.conversationId) && !run.unavailableReason
 }
-/** Stable run title independent of model-generated Session titles. */
-export function runTitle({ task, run }: RunEntry, locale: string): string {
-  return `${new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(run.startedAt)} - ${task.name}`
+const frequencyLabels: Record<'zh' | 'en', Record<ScheduleFrequency, string>> = {
+  zh: { once: '一次', hourly: '每小时', daily: '每天', weekly: '每周', monthly: '每月', weekdays: '工作日', manual: '手动', custom: '自定义' },
+  en: { once: 'Once', hourly: 'Hourly', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', weekdays: 'Weekdays', manual: 'Manual', custom: 'Custom' },
+}
+/** Stable task-first run title with frequency suffix, matching the collapsed sidebar group. */
+export function runTitle({ task }: RunEntry, locale: string): string {
+  const lang = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+  return `${task.name} · ${frequencyLabels[lang][task.schedule.frequency]}`
 }
 export function matchesFilter(run: ScheduledTaskRun, filter: RunFilter): boolean {
   return filter === 'all' || (filter === 'unread' ? isUnread(run) : run.status === filter)
@@ -24,7 +29,8 @@ export function matchesFilter(run: ScheduledTaskRun, filter: RunFilter): boolean
 /** Search and counts use the same population before applying the selected status. */
 export function searchRuns(entries: readonly RunEntry[], query: string, locale: string): RunEntry[] {
   const needle = query.trim().toLocaleLowerCase(locale)
-  return entries.filter(entry => !needle || [runTitle(entry, locale), entry.task.description, entry.task.prompt, entry.run.error, entry.run.skippedReason]
+  const fmt = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })
+  return entries.filter(entry => !needle || [runTitle(entry, locale), fmt.format(entry.run.startedAt), entry.task.description, entry.task.prompt, entry.run.error, entry.run.skippedReason]
     .some(value => value?.toLocaleLowerCase(locale).includes(needle)))
 }
 /** Group by the viewer's local calendar date, including DST boundaries. */

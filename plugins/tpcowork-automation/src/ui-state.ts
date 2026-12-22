@@ -1,5 +1,5 @@
 /** Shared catalog: refreshes never touch editor drafts or overwrite newer mutations. */
-import type { AutomationServiceApi, AutomationRunRequest, ScheduledTask, ScheduleTaskDraft, ScheduleTasksPayload } from './types.ts'
+import type { AutomationServiceApi, AutomationRunRequest, AutomationTaskId, ScheduledTask, ScheduleTaskDraft, ScheduleTasksPayload } from './types.ts'
 
 /** Match source archive policy using the latest run, regardless of transport array order. */
 export function isArchivedOneTimeTask(task: ScheduledTask): boolean {
@@ -14,7 +14,7 @@ export function newDraft(): ScheduleTaskDraft {
   at.setHours(9, 0, 0, 0)
   return { name: '', prompt: '', schedule: { frequency: 'once', at: at.toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }, mcpPresets: [] }
 }
-export interface CatalogSnapshot { catalog?: ScheduleTasksPayload; loading: boolean; pending: boolean; error: boolean; failure?: string | undefined; target?: AutomationRunRequest & { sequence: number } }
+export interface CatalogSnapshot { catalog?: ScheduleTasksPayload; loading: boolean; pending: boolean; error: boolean; failure?: string | undefined; target?: AutomationRunRequest & { sequence: number }; editTask?: { taskId: AutomationTaskId; sequence: number } }
 function failureCode(reason: unknown): string | undefined {
   return reason !== null && typeof reason === 'object' && 'code' in reason && typeof reason.code === 'string' ? reason.code : undefined
 }
@@ -56,6 +56,8 @@ export class AutomationCatalog {
   invalidate(): void { if (!this.snapshot.pending) this.generation++; void this.refresh() }
   /** Select a specific retained run without constructing a conversation. */
   openRun(target: AutomationRunRequest): void { this.publish({ target: { ...target, sequence: ++this.targetSequence } }); this.invalidate() }
+  /** Open a specific task directly in the editor. */
+  openTask(taskId: AutomationTaskId): void { this.publish({ editTask: { taskId, sequence: ++this.targetSequence } }); this.invalidate() }
   private keepViewed(catalog: ScheduleTasksPayload): ScheduleTasksPayload {
     const viewed = new Map(this.snapshot.catalog?.tasks.flatMap(task => task.runs.map(run => [run.id, run.viewedAt] as const)))
     return { ...catalog, tasks: catalog.tasks.map(task => ({ ...task, runs: task.runs.map(run => {
