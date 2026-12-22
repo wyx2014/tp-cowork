@@ -336,7 +336,7 @@ it('simulates elastic pull-down bounce, entry drop, and 180° lanyard twist coup
   expect(Math.abs((rig.sim.twist * 180) / Math.PI)).toBeLessThan(2)
 })
 
-it('keeps dragging live under prefers-reduced-motion, settles on release without accidental flip, and blocks native dragstart', () => {
+it('skips automatic entry motion under prefers-reduced-motion while preserving full drag rebound and flip twist physics', () => {
   const originalMatchMedia = window.matchMedia
   const originalRAF = window.requestAnimationFrame
   const originalCancelRAF = window.cancelAnimationFrame
@@ -350,14 +350,16 @@ it('keeps dragging live under prefers-reduced-motion, settles on release without
     return id
   })
   const cancelRaf = vi.fn((id: number) => { pendingFrames.delete(id) })
-  const flushFrames = (count: number, startNow: number) => {
+  const flushFrames = (maxCount: number, startNow: number, onStep?: () => void) => {
     let now = startNow
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < maxCount && pendingFrames.size > 0; i++) {
       now += 16
       const batch = [...pendingFrames.values()]
       pendingFrames.clear()
       for (const cb of batch) cb(now)
+      onStep?.()
     }
+    return now
   }
   window.matchMedia = vi.fn((query: string) => ({
     matches: query.includes('prefers-reduced-motion'),
@@ -392,7 +394,7 @@ it('keeps dragging live under prefers-reduced-motion, settles on release without
     front.dispatchEvent(dragEvent)
     expect(dragEvent.defaultPrevented).toBe(true)
 
-    // Entry animation stays settled under reduced motion (zero queued frames).
+    // (a) Initial open skips automatic entry drop animation under reduced motion (zero queued frames).
     expect(pendingFrames.size).toBe(0)
     const restY = Number(stage.getAttribute('data-pass-hang-y'))
     expect(restY).toBeCloseTo(116, 0)
@@ -401,25 +403,51 @@ it('keeps dragging live under prefers-reduced-motion, settles on release without
       x: 490, y: 129, left: 490, top: 129, right: 790, bottom: 551, width: 300, height: 422, toJSON: () => ({}),
     } as DOMRect)
 
-    // Dragging the card downward follows the pointer even when prefers-reduced-motion: reduce matches.
-    const t0 = performance.now()
+    // (b) Dragging down stretches the pass, releasing plays full upward rebound overshoot, then settles and stops rAF.
+    let now = performance.now()
     fireEvent.pointerDown(front, { isPrimary: true, button: 0, pointerId: 1, clientX: 640, clientY: 280 })
     fireEvent.pointerMove(stage, { isPrimary: true, button: 0, pointerId: 1, clientX: 640, clientY: 430 })
     expect(dialog.classList.contains('tpcowork-guide-dragging')).toBe(true)
-    flushFrames(12, t0)
+    now = flushFrames(16, now)
     expect(Number(stage.getAttribute('data-pass-hang-y')) - restY).toBeGreaterThan(60)
 
-    // Releasing settles cleanly back to rest on the front face (never misclassified as a flip tap) with zero queued rAF.
     fireEvent.pointerUp(stage, { isPrimary: true, button: 0, pointerId: 1, clientX: 640, clientY: 430 })
     expect(dialog.classList.contains('tpcowork-guide-dragging')).toBe(false)
     expect(dialog.getAttribute('data-guide-side')).toBe('front')
+    expect(pendingFrames.size).toBeGreaterThan(0)
+    let minReboundY = Infinity
+    now = flushFrames(360, now, () => {
+      const y = Number(stage.getAttribute('data-pass-hang-y'))
+      if (y < minReboundY) minReboundY = y
+    })
+    expect(minReboundY).toBeLessThan(restY - 25)
     expect(Number(stage.getAttribute('data-pass-hang-y'))).toBeCloseTo(116, 0)
     expect(pendingFrames.size).toBe(0)
 
-    // A stationary tap still flips immediately to the back face without queuing autonomous spin frames.
-    fireEvent.pointerDown(front, { isPrimary: true, button: 0, pointerId: 2, clientX: 640, clientY: 280 })
-    fireEvent.pointerUp(stage, { isPrimary: true, button: 0, pointerId: 2, clientX: 640, clientY: 280 })
+    // (c) Clicking flip runs the full 0°→90°→180° lanyard twist animation, settles on back (~180°), and stops rAF.
+    fireEvent.click(screen.getByTestId('guide-flip'))
     expect(dialog.getAttribute('data-guide-side')).toBe('back')
+    expect(pendingFrames.size).toBeGreaterThan(0)
+    let sawMidFlipToBack = false
+    now = flushFrames(360, now, () => {
+      const deg = Math.abs(Number(stage.getAttribute('data-pass-twist-deg')))
+      if (deg >= 65 && deg <= 115) sawMidFlipToBack = true
+    })
+    expect(sawMidFlipToBack).toBe(true)
+    expect(Math.abs(Number(stage.getAttribute('data-pass-twist-deg')))).toBeGreaterThan(175)
+    expect(pendingFrames.size).toBe(0)
+
+    // (d) Flipping again unwinds through 65°–115° back to front (< 5°) and stops rAF.
+    fireEvent.click(screen.getByTestId('guide-flip'))
+    expect(dialog.getAttribute('data-guide-side')).toBe('front')
+    expect(pendingFrames.size).toBeGreaterThan(0)
+    let sawMidFlipToFront = false
+    flushFrames(360, now, () => {
+      const deg = Math.abs(Number(stage.getAttribute('data-pass-twist-deg')))
+      if (deg >= 65 && deg <= 115) sawMidFlipToFront = true
+    })
+    expect(sawMidFlipToFront).toBe(true)
+    expect(Math.abs(Number(stage.getAttribute('data-pass-twist-deg')))).toBeLessThan(5)
     expect(pendingFrames.size).toBe(0)
   } finally {
     window.matchMedia = originalMatchMedia

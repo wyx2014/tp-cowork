@@ -491,44 +491,87 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
     localStorage.getItem('tpcowork-locale-system'),
   ])).toEqual(['skipped', 'true'])
 
-  // Legacy incomplete storage state safely opens the partner pass and supports dragging & crisp flips under reduced motion.
+  // Under reduced motion: (a) initial open skips automatic entry drop with zero rAF,
+  // (b) drag-down release rebounds past rest then settles with zero rAF,
+  // (c) flip twists through 65°-115° to back (~180°) and stops rAF,
+  // (d) flipping back unwinds to front (< 5°) and stops rAF.
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.evaluate(() => localStorage.setItem('tpcowork.first-run-guide.v1', 'purpose'))
   await page.reload()
   await guide.waitFor()
-  const rmStage = guide.getByTestId('guide-stage')
-  const rmRestY = Number(await rmStage.getAttribute('data-pass-hang-y'))
-  const rmFrontBox = await guide.getByTestId('guide-card-front').boundingBox()
-  await page.mouse.move(rmFrontBox.x + rmFrontBox.width * 0.5, rmFrontBox.y + rmFrontBox.height * 0.36)
-  await page.mouse.down()
-  await page.mouse.move(rmFrontBox.x + rmFrontBox.width * 0.5, rmFrontBox.y + rmFrontBox.height * 0.36 + 150, { steps: 10 })
-  await expect.poll(async () => Number(await rmStage.getAttribute('data-pass-hang-y')) - rmRestY, { timeout: 2500 }).toBeGreaterThan(60)
-  expect(await guide.evaluate(el => el.classList.contains('tpcowork-guide-dragging'))).toBe(true)
-  await page.mouse.up()
-  expect(await guide.getAttribute('data-guide-side')).toBe('front')
-  expect(Number(await rmStage.getAttribute('data-pass-hang-y'))).toBeCloseTo(116, 0)
-  const rmIdleFrames = await page.evaluate(async () => {
+  const countIdleFrames = async (ms = 300) => page.evaluate(async duration => {
     let count = 0
     const orig = window.requestAnimationFrame
     window.requestAnimationFrame = cb => { count++; return orig.call(window, cb) }
-    await new Promise(resolve => setTimeout(resolve, 250))
+    await new Promise(resolve => setTimeout(resolve, duration))
     window.requestAnimationFrame = orig
     return count
-  })
-  expect(rmIdleFrames).toBe(0)
-  const rmGripBox = await guide.getByTestId('guide-grip').boundingBox()
-  await page.mouse.move(rmGripBox.x + rmGripBox.width * 0.5, rmGripBox.y + 60)
+  }, ms)
+  const rmStage = guide.getByTestId('guide-stage')
+  const rmRestY = Number(await rmStage.getAttribute('data-pass-hang-y'))
+  expect(rmRestY).toBeCloseTo(116, 0)
+  expect(await countIdleFrames(300)).toBe(0)
+
+  const rmFrontBox = await guide.getByTestId('guide-card-front').boundingBox()
+  await page.mouse.move(rmFrontBox.x + rmFrontBox.width * 0.5, rmFrontBox.y + rmFrontBox.height * 0.36)
   await page.mouse.down()
-  await page.mouse.move(rmGripBox.x + rmGripBox.width * 0.5 + 85, rmGripBox.y + 135, { steps: 10 })
-  await expect.poll(async () => Math.hypot(
-    Number(await rmStage.getAttribute('data-pass-hang-x')),
-    Number(await rmStage.getAttribute('data-pass-hang-y')) - rmRestY,
-  ), { timeout: 2500 }).toBeGreaterThan(45)
+  await page.mouse.move(rmFrontBox.x + rmFrontBox.width * 0.5, rmFrontBox.y + rmFrontBox.height * 0.36 + 165, { steps: 12 })
+  await expect.poll(async () => Number(await rmStage.getAttribute('data-pass-hang-y')) - rmRestY, { timeout: 2500 }).toBeGreaterThan(75)
+  expect(await guide.evaluate(el => el.classList.contains('tpcowork-guide-dragging'))).toBe(true)
   await page.mouse.up()
+  const rmReboundMinY = await page.evaluate(async () => {
+    const stageEl = document.querySelector('[data-testid="guide-stage"]')
+    const start = performance.now()
+    let minY = Infinity
+    while (performance.now() - start < 750) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const y = Number(stageEl?.getAttribute('data-pass-hang-y'))
+      if (Number.isFinite(y) && y < minY) minY = y
+    }
+    return minY
+  })
+  expect(rmReboundMinY).toBeLessThan(rmRestY - 25)
+  await waitForPassSettled(page)
   expect(await guide.getAttribute('data-guide-side')).toBe('front')
   expect(Number(await rmStage.getAttribute('data-pass-hang-y'))).toBeCloseTo(116, 0)
+  expect(await countIdleFrames(300)).toBe(0)
+
   await guide.getByTestId('guide-flip').click()
-  expect(await guide.getAttribute('data-guide-side')).toBe('back')
+  const rmFlipToBackMid = await page.evaluate(async () => {
+    const stageEl = document.querySelector('[data-testid="guide-stage"]')
+    const start = performance.now()
+    let sawMid = false
+    while (performance.now() - start < 900) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const deg = Math.abs(Number(stageEl?.getAttribute('data-pass-twist-deg')))
+      if (deg >= 65 && deg <= 115) sawMid = true
+    }
+    return sawMid
+  })
+  expect(rmFlipToBackMid).toBe(true)
+  await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
+  await waitForPassSettled(page)
+  expect(Math.abs(Number(await rmStage.getAttribute('data-pass-twist-deg')))).toBeGreaterThan(175)
+  expect(await countIdleFrames(300)).toBe(0)
+
+  await guide.getByTestId('guide-flip').click()
+  const rmFlipToFrontMid = await page.evaluate(async () => {
+    const stageEl = document.querySelector('[data-testid="guide-stage"]')
+    const start = performance.now()
+    let sawMid = false
+    while (performance.now() - start < 900) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const deg = Math.abs(Number(stageEl?.getAttribute('data-pass-twist-deg')))
+      if (deg >= 65 && deg <= 115) sawMid = true
+    }
+    return sawMid
+  })
+  expect(rmFlipToFrontMid).toBe(true)
+  await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
+  await waitForPassSettled(page)
+  expect(Math.abs(Number(await rmStage.getAttribute('data-pass-twist-deg')))).toBeLessThan(5)
+  expect(await countIdleFrames(300)).toBe(0)
+
   await guide.getByTestId('guide-start').click()
   await guide.waitFor({ state: 'detached' })
   expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBe('done')

@@ -807,6 +807,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       let half = 320;
       let themeDark = latestRef.current.isDark;
       let arrived = false;
+      let autoMotion = false;
 
       // Software depth buffer for the multi-node twisted twill strap, brushed clamp, and dual slot rings.
       // Sized generously so full downward elastic stretches and sideways swings never clip.
@@ -1267,6 +1268,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       };
 
       const settle = () => {
+        autoMotion = false;
         stop();
         physics.place(sideReverse, false);
         paint();
@@ -1275,8 +1277,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       const stepFrame = now => {
         frame = 0;
         if (disposed) return;
-        // Direct user-initiated drag stays live even under reduced motion; autonomous motion settles immediately.
-        if ((!hand && reducedQuery.matches) || !isVisibleSurface()) {
+        if (!isVisibleSurface()) {
           settle();
           return;
         }
@@ -1298,7 +1299,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       };
 
       const play = () => {
-        if ((!hand && reducedQuery.matches) || !isVisibleSurface() || typeof win.requestAnimationFrame !== 'function') {
+        if (!isVisibleSurface() || typeof win.requestAnimationFrame !== 'function') {
           settle();
           return;
         }
@@ -1327,6 +1328,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         arrived = true;
         stop();
         if (!reducedQuery.matches && isVisibleSurface() && typeof win.requestAnimationFrame === 'function') {
+          autoMotion = true;
           physics.place(sideReverse, true);
           paint();
           play();
@@ -1337,9 +1339,10 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
 
       const turn = (direction, keyboard = false) => {
         if (hand || disposed) return;
+        autoMotion = false;
         const next = !sideReverse;
         setSide(next, keyboard);
-        if (reducedQuery.matches || !isVisibleSurface() || typeof win.requestAnimationFrame !== 'function') {
+        if (!isVisibleSurface() || typeof win.requestAnimationFrame !== 'function') {
           settle();
           return;
         }
@@ -1407,6 +1410,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
           try { stage.setPointerCapture(event.pointerId); } catch (_error) { /* Synthetic test event */ }
         }
         event.preventDefault();
+        autoMotion = false;
         play();
       };
 
@@ -1435,6 +1439,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         const qSpin = pqAxisAngle({ x: 0, y: 0, z: 0, w: 1 }, 0, 1, 0, spinAngle);
         pqMul(sim.grab.rotation, qSpin, g.baseQuat);
         event.preventDefault();
+        autoMotion = false;
         play();
       };
 
@@ -1502,7 +1507,8 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       };
 
       const onReducedChange = () => {
-        if (reducedQuery.matches && !hand) settle();
+        // Cancel an in-progress automatic entry drop without interrupting user-initiated drag/flip physics.
+        if (reducedQuery.matches && autoMotion && !hand) settle();
       };
 
       const onKeyDown = event => {
