@@ -57,6 +57,8 @@ export function createFirstRunGuideState(storage = globalThis.localStorage) {
 }
 
 // Studio coordinates for the 3D lanyard and badge rig: CSS pixels, +y down, +z toward the viewer.
+// Physics runs internally in Lanyard.jsx's right-handed +y-up unit space (1 card height = 2.25 units),
+// then converts cleanly at the render boundary via (x, -y, z) * PASS_UNIT_SCALE.
 const PASS_PI = Math.PI;
 const PASS_D = 1160;
 const PASS_CY = 270;
@@ -65,8 +67,45 @@ const PASS_W = 300;
 const PASS_EDGE = 3.4;
 const PASS_PIN = 13;
 const PASS_REST = 116;
-const PASS_AXES = ['swing', 'roll', 'lift', 'pitch', 'yaw', 'bend'];
-const PASS_VELOCITY_LIMITS = { swing: 2.9, roll: 1.5, lift: 240, pitch: 1.1, yaw: 6, bend: 170 };
+const PASS_UNIT_SCALE = PASS_H / 2.25;
+const PASS_PHYS_W = PASS_W / PASS_UNIT_SCALE;
+const PASS_PHYS_H = 2.25;
+const PASS_PHYS_T = 0.032;
+const PASS_PHYS_HANG_Y = PASS_PHYS_H / 2 - PASS_PIN / PASS_UNIT_SCALE;
+const PASS_PHYS_REST_EQ = PASS_REST / PASS_UNIT_SCALE;
+const PASS_JOINTS = 4;
+const PASS_NODE_WEIGHT = 1 / 0.05;
+const PASS_MAX_STEP = 1 / 960;
+const PASS_SOLVER_ITERS = 2;
+const PASS_SAMPLES = 50;
+const PASS_FLIP_SPIN = 8.6;
+const PASS_CLAMP_REACH = 35;
+const PASS_CLAMP_TUCK = 11;
+// Tuned against Lanyard.jsx's tension-only tanh+spring+one-sided-damping law so resting gravity
+// equilibrium lands exactly at 116px, +95px downward stretch rebounds cleanly to ~46px with slack
+// bow, and click flips overshoot gently to ~202° before settling squarely at 180°.
+const PASS_PHYSICS = Object.freeze({
+  gravity: 28,
+  hold: 45,
+  stiffness: 64 * PASS_JOINTS,
+  spring: 72 * PASS_JOINTS,
+  bandDamping: 26,
+  linearDrag: 1.75,
+  angularDrag: 2.1,
+  air: 0.16,
+  broadside: 0.5,
+  spinAir: 0.035,
+  nodeDrag: 2.8,
+  nodeAir: 0.25,
+  twist: 42,
+  twistDamping: 5.2,
+  grip: 48,
+  gripDamping: 7.5,
+  restTotalPx: 91.2,
+});
+const PASS_REST_SEG = PASS_PHYSICS.restTotalPx / PASS_UNIT_SCALE / PASS_JOINTS;
+const PASS_MAX_PULL_DOWN = 132;
+const PASS_DRAG_X_LIMIT = 240;
 
 const passClamp = (x, min, max) => Math.max(min, Math.min(max, x));
 const passMix = (a, b, t) => a + (b - a) * t;
@@ -86,21 +125,393 @@ const passScreen = a => {
   const s = PASS_D / (PASS_D - a[2]);
   return [a[0] * s, PASS_CY + (a[1] - PASS_CY) * s, s];
 };
-const passBasis = (roll, pitch, yaw) => {
-  const c = Math.cos(roll);
-  const s = Math.sin(roll);
-  const d = Math.cos(pitch);
-  const h = Math.sin(pitch);
-  const m = Math.cos(yaw);
-  const n = Math.sin(yaw);
-  return [
-    [c * m + s * h * n, -s * m + c * h * n, -d * n],
-    [s * d, c * d, h],
-    [c * n - s * h * m, -s * n - c * h * m, d * m],
-  ];
-};
 const passPos = (p, x, y, z, u, v, n) => passShift(passShift(passShift(p, u, x), v, y), n, z);
 const passHere = (p, x, y, z) => passPos(p.o, x, y, z, p.u, p.v, p.n);
+
+// Mutable 3D vector & quaternion helpers for zero-allocation substeps inside the physics loop.
+const pv3 = (x = 0, y = 0, z = 0) => ({ x, y, z });
+const pvCopy = (o, a) => { o.x = a.x; o.y = a.y; o.z = a.z; return o; };
+const pvAddS = (o, a, s) => { o.x += a.x * s; o.y += a.y * s; o.z += a.z * s; return o; };
+const pvSub = (o, a, b) => { o.x = a.x - b.x; o.y = a.y - b.y; o.z = a.z - b.z; return o; };
+const pvCross = (o, a, b) => {
+  const x = a.y * b.z - a.z * b.y;
+  const y = a.z * b.x - a.x * b.z;
+  const z = a.x * b.y - a.y * b.x;
+  o.x = x; o.y = y; o.z = z;
+  return o;
+};
+const pvDot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+const pvLenSq = a => pvDot(a, a);
+const pvLen = a => Math.sqrt(pvLenSq(a));
+const pqCopy = (o, q) => { o.x = q.x; o.y = q.y; o.z = q.z; o.w = q.w; return o; };
+const pqNorm = q => {
+  const l = Math.hypot(q.x, q.y, q.z, q.w) || 1;
+  q.x /= l; q.y /= l; q.z /= l; q.w /= l;
+  return q;
+};
+const pqInv = (o, q) => { o.x = -q.x; o.y = -q.y; o.z = -q.z; o.w = q.w; return o; };
+const pqMul = (o, a, b) => {
+  const ax = a.x, ay = a.y, az = a.z, aw = a.w;
+  const bx = b.x, by = b.y, bz = b.z, bw = b.w;
+  o.x = ax * bw + aw * bx + ay * bz - az * by;
+  o.y = ay * bw + aw * by + az * bx - ax * bz;
+  o.z = az * bw + aw * bz + ax * by - ay * bx;
+  o.w = aw * bw - ax * bx - ay * by - az * bz;
+  return o;
+};
+const pqAxisAngle = (o, ax, ay, az, angle) => {
+  const half = angle * 0.5;
+  const s = Math.sin(half);
+  o.x = ax * s; o.y = ay * s; o.z = az * s; o.w = Math.cos(half);
+  return o;
+};
+const pqApply = (o, v, q) => {
+  const { x, y, z } = v;
+  const { x: qx, y: qy, z: qz, w: qw } = q;
+  const ix = qw * x + qy * z - qz * y;
+  const iy = qw * y + qz * x - qx * z;
+  const iz = qw * z + qx * y - qy * x;
+  const iw = -qx * x - qy * y - qz * z;
+  o.x = ix * qw + iw * -qx + iy * -qz - iz * -qy;
+  o.y = iy * qw + iw * -qy + iz * -qx - ix * -qz;
+  o.z = iz * qw + iw * -qz + ix * -qy - iy * -qx;
+  return o;
+};
+/** Convert a right-handed +y-up body quaternion to CSS/studio (+y-down) orthonormal columns [u, v, n]. */
+function passBasisFromQuat(q) {
+  const u = pqApply(pv3(), { x: 1, y: 0, z: 0 }, q);
+  const v = pqApply(pv3(), { x: 0, y: -1, z: 0 }, q);
+  const n = pqApply(pv3(), { x: 0, y: 0, z: 1 }, q);
+  return [
+    [u.x, -u.y, u.z],
+    [v.x, -v.y, v.z],
+    [n.x, -n.y, n.z],
+  ];
+}
+
+/** Sample a smooth centripetal Catmull-Rom curve through 3D control points. */
+function passSampleSpline(controls, count) {
+  const n = controls.length;
+  if (n < 2) return controls.map(p => [p[0], p[1], p[2]]);
+  const out = [];
+  const segCount = n - 1;
+  const alpha = 0.5;
+  const knotDelta = (a, b) => Math.max(1e-3, Math.pow(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), alpha));
+  const lerpPt = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  const extStart = [controls[0][0] * 2 - controls[1][0], controls[0][1] * 2 - controls[1][1], controls[0][2] * 2 - controls[1][2]];
+  const extEnd = [controls[n - 1][0] * 2 - controls[n - 2][0], controls[n - 1][1] * 2 - controls[n - 2][1], controls[n - 1][2] * 2 - controls[n - 2][2]];
+  const get = i => (i < 0 ? extStart : i >= n ? extEnd : controls[i]);
+  for (let i = 0; i < count; i++) {
+    const f = (i / (count - 1)) * segCount;
+    const idx = Math.min(segCount - 1, Math.floor(f));
+    const localT = f - idx;
+    const p0 = get(idx - 1);
+    const p1 = get(idx);
+    const p2 = get(idx + 1);
+    const p3 = get(idx + 2);
+    const t0 = 0;
+    const t1 = t0 + knotDelta(p0, p1);
+    const t2 = t1 + knotDelta(p1, p2);
+    const t3 = t2 + knotDelta(p2, p3);
+    const t = t1 + (t2 - t1) * localT;
+    const a1 = lerpPt(p0, p1, (t - t0) / (t1 - t0));
+    const a2 = lerpPt(p1, p2, (t - t1) / (t2 - t1));
+    const a3 = lerpPt(p2, p3, (t - t2) / (t3 - t2));
+    const b1 = lerpPt(a1, a2, (t - t0) / (t2 - t0));
+    const b2 = lerpPt(a2, a3, (t - t1) / (t3 - t1));
+    out.push(lerpPt(b1, b2, (t - t1) / (t2 - t1)));
+  }
+  return out;
+}
+
+/**
+ * Pure physics kernel mirroring Lanyard.jsx's elastic tension-only rope chain + rigid card body.
+ * Exported for deterministic unit verification in Node/JSDOM without WebGL or DOM dependencies.
+ */
+export function createPartnerPassSimulation() {
+  const vectors = () => Array.from({ length: PASS_JOINTS + 1 }, () => pv3());
+  const sim = {
+    nodes: vectors(),
+    previous: vectors(),
+    velocities: vectors(),
+    lengths: new Float64Array(PASS_JOINTS),
+    impulses: new Float64Array(PASS_JOINTS),
+    rest: PASS_REST_SEG,
+    anchor: pv3(0, 0, 0),
+    body: {
+      position: pv3(),
+      previous: pv3(),
+      velocity: pv3(),
+      quaternion: { x: 0, y: 0, z: 0, w: 1 },
+      previousQuaternion: { x: 0, y: 0, z: 0, w: 1 },
+      angular: pv3(),
+      mass: 1,
+      inverseInertia: pv3(
+        12 / (PASS_PHYS_H * PASS_PHYS_H + PASS_PHYS_T * PASS_PHYS_T),
+        12 / (PASS_PHYS_W * PASS_PHYS_W + PASS_PHYS_T * PASS_PHYS_T),
+        12 / (PASS_PHYS_W * PASS_PHYS_W + PASS_PHYS_H * PASS_PHYS_H),
+      ),
+      hang: pv3(0, PASS_PHYS_HANG_Y, 0),
+    },
+    grab: null,
+    turn: 0,
+    twist: 0,
+    twistRaw: 0,
+    calm: 0,
+  };
+  const scratch = {
+    a: pv3(), b: pv3(), c: pv3(), d: pv3(), e: pv3(), f: pv3(), g: pv3(), pin: pv3(),
+    q: { x: 0, y: 0, z: 0, w: 1 }, r: { x: 0, y: 0, z: 0, w: 1 },
+  };
+  const applyInverseInertia = (body, vec, out) => {
+    pqInv(scratch.r, body.quaternion);
+    pqApply(out, vec, scratch.r);
+    out.x *= body.inverseInertia.x;
+    out.y *= body.inverseInertia.y;
+    out.z *= body.inverseInertia.z;
+    return pqApply(out, out, body.quaternion);
+  };
+  const rotateBody = (q, w) => {
+    const { x: qx, y: qy, z: qz, w: qw } = q;
+    q.x += 0.5 * (w.x * qw + w.y * qz - w.z * qy);
+    q.y += 0.5 * (w.y * qw + w.z * qx - w.x * qz);
+    q.z += 0.5 * (w.z * qw + w.x * qy - w.y * qx);
+    q.w += 0.5 * (-w.x * qx - w.y * qy - w.z * qz);
+    pqNorm(q);
+  };
+  const bodyWeight = (body, r, normal) => {
+    pvCross(scratch.c, r, normal);
+    return 1 / body.mass + pvDot(scratch.c, applyInverseInertia(body, scratch.c, scratch.d));
+  };
+  const pushBody = (body, r, impulse) => {
+    pvAddS(body.position, impulse, 1 / body.mass);
+    pvCross(scratch.e, r, impulse);
+    rotateBody(body.quaternion, applyInverseInertia(body, scratch.e, scratch.f));
+  };
+  const solveSegment = (i, h) => {
+    const { nodes, body } = sim;
+    const a = nodes[i];
+    const wa = i === 0 ? 0 : PASS_NODE_WEIGHT;
+    const last = i === PASS_JOINTS - 1;
+    const r = scratch.g;
+    let b = nodes[i + 1];
+    if (last) {
+      pqApply(r, body.hang, body.quaternion);
+      b = pvCopy(scratch.b, body.position);
+      pvAddS(b, r, 1);
+    }
+    pvSub(scratch.a, b, a);
+    const length = pvLen(scratch.a);
+    const stretch = length - sim.rest;
+    if (stretch <= 0 || length < 1e-9) return;
+    scratch.a.x /= length; scratch.a.y /= length; scratch.a.z /= length;
+    const wb = last ? bodyWeight(body, r, scratch.a) : PASS_NODE_WEIGHT;
+    const rate = (length - sim.lengths[i]) / h;
+    const tension =
+      PASS_PHYSICS.hold * Math.tanh((PASS_PHYSICS.stiffness * stretch) / PASS_PHYSICS.hold)
+      + PASS_PHYSICS.spring * stretch
+      + PASS_PHYSICS.bandDamping * Math.max(0, rate);
+    const room = tension * h * h - sim.impulses[i];
+    if (room <= 0) return;
+    const lambda = Math.min(stretch / (wa + wb), room);
+    sim.impulses[i] += lambda;
+    if (wa) pvAddS(a, scratch.a, lambda * wa);
+    if (last) {
+      scratch.a.x *= -lambda; scratch.a.y *= -lambda; scratch.a.z *= -lambda;
+      pushBody(body, r, scratch.a);
+    } else {
+      pvAddS(b, scratch.a, -lambda * wb);
+    }
+  };
+  const solvePin = (body, grab, target) => {
+    const r = pqApply(scratch.g, grab.local, body.quaternion);
+    pvSub(scratch.a, target, body.position);
+    pvAddS(scratch.a, r, -1);
+    const distance = pvLen(scratch.a);
+    if (distance < 1e-9) return;
+    scratch.a.x /= distance; scratch.a.y /= distance; scratch.a.z /= distance;
+    const lambda = distance / bodyWeight(body, r, scratch.a);
+    scratch.a.x *= lambda; scratch.a.y *= lambda; scratch.a.z *= lambda;
+    pushBody(body, r, scratch.a);
+  };
+  const place = (reverse = false, intro = false) => {
+    const { nodes, previous, velocities, body, anchor } = sim;
+    nodes[0].x = anchor.x; nodes[0].y = anchor.y; nodes[0].z = anchor.z;
+    const turnAngle = reverse ? PASS_PI : 0;
+    if (intro) {
+      const startY = -24 / PASS_UNIT_SCALE;
+      const swayX = 26 / PASS_UNIT_SCALE;
+      const bowX = 14 / PASS_UNIT_SCALE;
+      for (let i = 1; i <= PASS_JOINTS; i++) {
+        const f = i / PASS_JOINTS;
+        nodes[i].x = swayX * f + bowX * Math.sin(PASS_PI * f);
+        nodes[i].y = startY * f;
+        nodes[i].z = 0.03 * Math.sin(PASS_PI * f);
+      }
+      const qZ = pqAxisAngle({ x: 0, y: 0, z: 0, w: 1 }, 0, 0, 1, 0.06);
+      const qY = pqAxisAngle({ x: 0, y: 0, z: 0, w: 1 }, 0, 1, 0, -0.14);
+      pqMul(body.quaternion, qZ, qY);
+    } else {
+      for (let i = 1; i <= PASS_JOINTS; i++) {
+        nodes[i].x = 0;
+        nodes[i].y = -PASS_PHYS_REST_EQ * (i / PASS_JOINTS);
+        nodes[i].z = 0;
+      }
+      pqAxisAngle(body.quaternion, 0, 1, 0, turnAngle);
+    }
+    const hangOffset = pqApply(scratch.a, body.hang, body.quaternion);
+    pvSub(body.position, nodes[PASS_JOINTS], hangOffset);
+    pvCopy(body.previous, body.position);
+    pqCopy(body.previousQuaternion, body.quaternion);
+    body.velocity.x = body.velocity.y = body.velocity.z = 0;
+    body.angular.x = body.angular.y = body.angular.z = 0;
+    for (let i = 0; i <= PASS_JOINTS; i++) {
+      pvCopy(previous[i], nodes[i]);
+      velocities[i].x = velocities[i].y = velocities[i].z = 0;
+    }
+    for (let i = 0; i < PASS_JOINTS; i++) {
+      pvSub(scratch.a, nodes[i + 1], nodes[i]);
+      sim.lengths[i] = Math.max(sim.rest, pvLen(scratch.a));
+    }
+    sim.turn = turnAngle;
+    sim.twist = intro ? -0.28 : turnAngle;
+    sim.twistRaw = intro ? -0.28 : turnAngle;
+    if (sim.twistRaw > PASS_PI) sim.twistRaw -= PASS_PI * 2;
+    else if (sim.twistRaw < -PASS_PI) sim.twistRaw += PASS_PI * 2;
+    sim.grab = null;
+    sim.calm = 0;
+  };
+  const step = dt => {
+    if (!(dt > 0)) return;
+    const steps = Math.max(1, Math.ceil(dt / PASS_MAX_STEP - 1e-6));
+    const h = dt / steps;
+    const { nodes, previous, velocities, body } = sim;
+    const nodeDrag = Math.exp(-PASS_PHYSICS.nodeDrag * h);
+    const linearDrag = Math.exp(-PASS_PHYSICS.linearDrag * h);
+    const angularDrag = Math.exp(-PASS_PHYSICS.angularDrag * h);
+    const grab = sim.grab;
+    for (let s = 0; s < steps; s++) {
+      for (let i = 1; i < PASS_JOINTS; i++) {
+        const v = velocities[i];
+        v.y -= PASS_PHYSICS.gravity * h;
+        pvCopy(previous[i], nodes[i]);
+        pvAddS(nodes[i], v, h);
+      }
+      pvCopy(body.previous, body.position);
+      pqCopy(body.previousQuaternion, body.quaternion);
+      const q = body.quaternion;
+      if (grab) {
+        pqInv(scratch.r, q);
+        pqMul(scratch.q, grab.rotation, scratch.r);
+        if (scratch.q.w < 0) {
+          scratch.q.x = -scratch.q.x; scratch.q.y = -scratch.q.y;
+          scratch.q.z = -scratch.q.z; scratch.q.w = -scratch.q.w;
+        }
+        scratch.a.x = scratch.q.x * 2 * PASS_PHYSICS.grip - body.angular.x * PASS_PHYSICS.gripDamping;
+        scratch.a.y = scratch.q.y * 2 * PASS_PHYSICS.grip - body.angular.y * PASS_PHYSICS.gripDamping;
+        scratch.a.z = scratch.q.z * 2 * PASS_PHYSICS.grip - body.angular.z * PASS_PHYSICS.gripDamping;
+        pvAddS(body.angular, applyInverseInertia(body, scratch.a, scratch.b), h);
+      }
+      // Track cumulative unwrapped twist around the card's vertical spindle axis relative to camera.
+      const up = pqApply(scratch.a, { x: 0, y: 1, z: 0 }, q);
+      scratch.b.x = -up.x * up.z; scratch.b.y = -up.y * up.z; scratch.b.z = 1 - up.z * up.z;
+      if (pvLenSq(scratch.b) > 1e-3) {
+        const facing = pqApply(scratch.d, { x: 0, y: 0, z: 1 }, q);
+        const raw = Math.atan2(pvDot(pvCross(scratch.e, scratch.b, facing), up), pvDot(scratch.b, facing));
+        let turned = raw - sim.twistRaw;
+        if (turned > PASS_PI) turned -= PASS_PI * 2;
+        else if (turned < -PASS_PI) turned += PASS_PI * 2;
+        sim.twist += turned;
+        sim.twistRaw = raw;
+      }
+      if (!grab) {
+        const spin = pvDot(body.angular, up);
+        pvAddS(body.angular, up, (PASS_PHYSICS.twist * (sim.turn - sim.twist) - PASS_PHYSICS.twistDamping * spin) * h);
+      }
+      body.velocity.y -= PASS_PHYSICS.gravity * h;
+      pvAddS(body.position, body.velocity, h);
+      scratch.f.x = body.angular.x * h;
+      scratch.f.y = body.angular.y * h;
+      scratch.f.z = body.angular.z * h;
+      rotateBody(body.quaternion, scratch.f);
+
+      sim.impulses.fill(0);
+      if (grab) {
+        const t = (s + 1) / steps;
+        scratch.pin.x = grab.from.x + (grab.target.x - grab.from.x) * t;
+        scratch.pin.y = grab.from.y + (grab.target.y - grab.from.y) * t;
+        scratch.pin.z = grab.from.z + (grab.target.z - grab.from.z) * t;
+      }
+      for (let it = 0; it < PASS_SOLVER_ITERS; it++) {
+        for (let i = 0; i < PASS_JOINTS; i++) solveSegment(i, h);
+        if (grab) solvePin(body, grab, scratch.pin);
+      }
+      for (let i = 1; i < PASS_JOINTS; i++) {
+        const v = pvSub(velocities[i], nodes[i], previous[i]);
+        const speed = pvLen(v) / h;
+        const k = (nodeDrag / h) / (1 + PASS_PHYSICS.nodeAir * speed * h);
+        v.x *= k; v.y *= k; v.z *= k;
+      }
+      pvSub(body.velocity, body.position, body.previous);
+      body.velocity.x /= h; body.velocity.y /= h; body.velocity.z /= h;
+      pqInv(scratch.r, body.previousQuaternion);
+      pqMul(scratch.q, body.quaternion, scratch.r);
+      const sign = (2 / h) * (scratch.q.w < 0 ? -1 : 1);
+      body.angular.x = scratch.q.x * sign;
+      body.angular.y = scratch.q.y * sign;
+      body.angular.z = scratch.q.z * sign;
+
+      const normal = pqApply(scratch.a, { x: 0, y: 0, z: 1 }, body.quaternion);
+      const across = pvDot(body.velocity, normal);
+      const alX = body.velocity.x - normal.x * across;
+      const alY = body.velocity.y - normal.y * across;
+      const alZ = body.velocity.z - normal.z * across;
+      const alK = 1 / (1 + PASS_PHYSICS.air * Math.hypot(alX, alY, alZ) * h);
+      const acK = 1 / (1 + PASS_PHYSICS.broadside * Math.abs(across) * h);
+      body.velocity.x = (alX * alK + normal.x * across * acK) * linearDrag;
+      body.velocity.y = (alY * alK + normal.y * across * acK) * linearDrag;
+      body.velocity.z = (alZ * alK + normal.z * across * acK) * linearDrag;
+      const angK = angularDrag / (1 + PASS_PHYSICS.spinAir * pvLen(body.angular) * h);
+      body.angular.x *= angK; body.angular.y *= angK; body.angular.z *= angK;
+      if (pvLenSq(body.velocity) > 3600) {
+        const k = 60 / pvLen(body.velocity);
+        body.velocity.x *= k; body.velocity.y *= k; body.velocity.z *= k;
+      }
+      if (pvLenSq(body.angular) > 1600) {
+        const k = 40 / pvLen(body.angular);
+        body.angular.x *= k; body.angular.y *= k; body.angular.z *= k;
+      }
+      pqApply(nodes[PASS_JOINTS], body.hang, body.quaternion);
+      pvAddS(nodes[PASS_JOINTS], body.position, 1);
+      for (let i = 0; i < PASS_JOINTS; i++) {
+        pvSub(scratch.a, nodes[i + 1], nodes[i]);
+        sim.lengths[i] = pvLen(scratch.a);
+      }
+    }
+    if (grab) pvCopy(grab.from, grab.target);
+    let energy = pvLenSq(body.velocity) + pvLenSq(body.angular) * 0.3;
+    for (let i = 1; i < PASS_JOINTS; i++) energy += pvLenSq(velocities[i]) * 0.05;
+    const twistResidual = Math.abs(sim.turn - sim.twist);
+    const hangDrift = Math.hypot(nodes[PASS_JOINTS].x, -nodes[PASS_JOINTS].y - PASS_PHYS_REST_EQ);
+    sim.calm = (energy < 1.2e-3 && twistResidual < 0.008 && hangDrift < 0.008) ? sim.calm + dt : 0;
+  };
+  const flip = direction => {
+    const body = sim.body;
+    const up = pqApply(scratch.a, { x: 0, y: 1, z: 0 }, body.quaternion);
+    const dir = direction < 0 ? -1 : 1;
+    if (sim.turn === 0) sim.turn = PASS_PI * dir;
+    else sim.turn = 0;
+    const spinDir = Math.sign(sim.turn - sim.twist) || dir;
+    pvAddS(body.angular, up, PASS_FLIP_SPIN * spinDir);
+    // Tapping a hanging badge imparts a small upward hop and side recoil so the webbing visibly reacts.
+    body.velocity.y += 0.85;
+    body.velocity.x += spinDir * 0.42;
+    sim.calm = 0;
+    return spinDir;
+  };
+  place(false, false);
+  return { sim, place, step, flip };
+}
 
 function passRoundPoints(hw, hh, r, cy) {
   const path = [];
@@ -140,64 +551,97 @@ function passHull(points) {
 
 let cachedPassCloth = null;
 
-/** Generate one woven twill lanyard period lazily on first canvas render. */
+/** Generate paired front (printed) and reverse (woven slate-navy) twill lanyard tiles lazily. */
 function getPassCloth(doc) {
   if (cachedPassCloth) return cachedPassCloth;
   if (!doc || typeof doc.createElement !== 'function') return null;
-  const tile = doc.createElement('canvas');
   const k = 4;
-  const w = tile.width = 44 * k;
-  const h = tile.height = 96 * k;
-  let ctx;
-  try {
-    ctx = tile.getContext('2d');
-  } catch (_error) {
-    return null;
-  }
-  if (!ctx) return null;
-  ctx.scale(k, k);
-  const dye = ctx.createLinearGradient(0, 0, 44, 0);
-  for (const [at, tint] of [
-    [0, '#071031'], [0.036, '#405b97'], [0.078, '#18264c'], [0.15, '#273c72'],
-    [0.38, '#23447e'], [0.75, '#1f3566'], [0.92, '#13274f'], [0.96, '#485f97'], [1, '#08132e'],
-  ]) {
-    dye.addColorStop(at, tint);
-  }
-  ctx.fillStyle = dye;
-  ctx.fillRect(0, 0, 44, 96);
-  ctx.lineWidth = 0.58;
-  ctx.strokeStyle = '#9db7e08a';
-  ctx.setLineDash([1.25, 1.5]);
-  ctx.beginPath();
-  ctx.moveTo(4, 0);
-  ctx.lineTo(4, 96);
-  ctx.moveTo(40, 0);
-  ctx.lineTo(40, 96);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.translate(22, 11);
-  ctx.rotate(PASS_PI / 2);
-  ctx.lineCap = ctx.lineJoin = 'round';
-  ctx.strokeStyle = '#e0efff';
-  ctx.lineWidth = 2.45;
-  if (typeof Path2D === 'function') {
-    ctx.stroke(new Path2D('M6-.6 8.5 4H13L15.5 0 13-4H7.5M10 .5 7.5-4H3L.5 0 3 4H8.5'));
-  }
-  ctx.font = '650 11px -apple-system,BlinkMacSystemFont,Arial,sans-serif';
-  ctx.fillStyle = '#f0f8ff';
-  ctx.fillText('TP Cowork', 21, 3.85, 54);
-  const pixels = ctx.getImageData(0, 0, w, h).data;
-  for (let y = 0, i = 0; y < h; y++) {
-    for (let x = 0; x < w; x++, i += 4) {
-      const off = (Math.floor(x / 5) % 2) * PASS_PI;
-      const a = y * PASS_PI / 4;
-      const b = x * PASS_PI / 3;
-      const grain = 6.7 * Math.sin(a + off) + 4.6 * Math.sin(b) + 4.3 * Math.cos((x + y) * 0.74)
-        + 3.8 * Math.cos(a * 2) + 3.6 * Math.sin(x * y * 231.87);
-      for (let c = 0; c < 3; c++) pixels[i + c] += grain;
+  const w = 44 * k;
+  const h = 96 * k;
+  const paintTile = isBack => {
+    const tile = doc.createElement('canvas');
+    tile.width = w;
+    tile.height = h;
+    let ctx;
+    try {
+      ctx = tile.getContext('2d');
+    } catch (_error) {
+      return null;
     }
-  }
-  cachedPassCloth = { w, h, pixels };
+    if (!ctx) return null;
+    ctx.scale(k, k);
+    const dye = ctx.createLinearGradient(0, 0, 44, 0);
+    const stops = isBack
+      ? [
+          [0, '#04091b'], [0.04, '#24365e'], [0.09, '#0f1933'], [0.18, '#17274b'],
+          [0.45, '#192d57'], [0.78, '#142344'], [0.91, '#0d1935'], [0.96, '#2b3e68'], [1, '#050b1f'],
+        ]
+      : [
+          [0, '#071031'], [0.036, '#405b97'], [0.078, '#18264c'], [0.15, '#273c72'],
+          [0.38, '#23447e'], [0.75, '#1f3566'], [0.92, '#13274f'], [0.96, '#485f97'], [1, '#08132e'],
+        ];
+    for (const [at, tint] of stops) dye.addColorStop(at, tint);
+    ctx.fillStyle = dye;
+    ctx.fillRect(0, 0, 44, 96);
+    ctx.lineWidth = isBack ? 0.72 : 0.58;
+    ctx.strokeStyle = isBack ? '#7c98c47a' : '#9db7e08a';
+    ctx.setLineDash([1.25, 1.5]);
+    ctx.beginPath();
+    ctx.moveTo(4, 0);
+    ctx.lineTo(4, 96);
+    ctx.moveTo(40, 0);
+    ctx.lineTo(40, 96);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (isBack) {
+      // Subtle center herringbone ridge so the reverse side reads unmistakably as woven fabric.
+      ctx.strokeStyle = '#334d8048';
+      ctx.lineWidth = 0.7;
+      for (let y = 0; y < 96; y += 6) {
+        ctx.beginPath();
+        ctx.moveTo(10, y);
+        ctx.lineTo(22, y + 3.5);
+        ctx.lineTo(34, y);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#536f9c55';
+      ctx.font = '600 9.5px -apple-system,BlinkMacSystemFont,Arial,sans-serif';
+      ctx.save();
+      ctx.translate(22, 16);
+      ctx.rotate(PASS_PI / 2);
+      ctx.scale(1, -1);
+      ctx.fillText('TP—001', 12, 3.2, 46);
+      ctx.restore();
+    } else {
+      ctx.translate(22, 11);
+      ctx.rotate(PASS_PI / 2);
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#e0efff';
+      ctx.lineWidth = 2.45;
+      if (typeof Path2D === 'function') {
+        ctx.stroke(new Path2D('M6-.6 8.5 4H13L15.5 0 13-4H7.5M10 .5 7.5-4H3L.5 0 3 4H8.5'));
+      }
+      ctx.font = '650 11px -apple-system,BlinkMacSystemFont,Arial,sans-serif';
+      ctx.fillStyle = '#f0f8ff';
+      ctx.fillText('TP Cowork', 21, 3.85, 54);
+    }
+    const pixels = ctx.getImageData(0, 0, w, h).data;
+    for (let y = 0, i = 0; y < h; y++) {
+      for (let x = 0; x < w; x++, i += 4) {
+        const off = (Math.floor(x / 5) % 2) * PASS_PI;
+        const a = y * PASS_PI / 4;
+        const b = x * PASS_PI / 3;
+        const grain = 6.7 * Math.sin(a + off) + 4.6 * Math.sin(b) + 4.3 * Math.cos((x + (isBack ? -y : y)) * 0.74)
+          + 3.8 * Math.cos(a * 2) + 3.6 * Math.sin(x * y * 231.87);
+        for (let c = 0; c < 3; c++) pixels[i + c] += grain;
+      }
+    }
+    return pixels;
+  };
+  const pixels = paintTile(false);
+  const backPixels = paintTile(true);
+  if (!pixels || !backPixels) return null;
+  cachedPassCloth = { w, h, pixels, backPixels };
   return cachedPassCloth;
 }
 
@@ -364,17 +808,20 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       let themeDark = latestRef.current.isDark;
       let arrived = false;
 
-      // Software depth buffer for the woven twill strap, brushed clamp, and dual steel slot rings.
+      // Software depth buffer for the multi-node twisted twill strap, brushed clamp, and dual slot rings.
+      // Sized generously so full downward elastic stretches and sideways swings never clip.
       let metalContext = null;
       let cloth = null;
       let layer = null;
       let rgba = null;
       let depth = null;
-      const density = 2.5;
-      const HW = 260;
-      const HH = 196;
+      const density = 2;
+      const HW = 680;
+      const HH = 360;
       const tw = HW * density;
       const th = HH * density;
+      let prevDirty = { x0: 0, y0: 0, x1: tw - 1, y1: th - 1 };
+      let nextDirty = { x0: tw, y0: th, x1: -1, y1: -1 };
       try {
         metalContext = hardwareCanvas.getContext('2d');
       } catch (_error) {
@@ -392,8 +839,8 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
 
       let rimContext = null;
       const rimScale = 2;
-      const rimW = 900;
-      const rimH = 590;
+      const rimW = 960;
+      const rimH = 760;
       try {
         rimContext = rim.getContext('2d');
       } catch (_error) {
@@ -411,12 +858,28 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         return [(p[0] + HW / 2) * density, p[1] * density, p[2], a, b, c];
       };
 
+      const clearBuffer = () => {
+        const { x0, y0, x1, y1 } = prevDirty;
+        if (x1 < x0 || y1 < y0) return;
+        for (let y = y0; y <= y1; y++) {
+          const row = y * tw;
+          depth.fill(0, row + x0, row + x1 + 1);
+          rgba.fill(0, row + x0, row + x1 + 1);
+        }
+      };
+
       const triangle = (a, b, c, mode) => {
         const x0 = Math.max(0, Math.ceil(Math.min(a[0], b[0], c[0]) - 0.5));
         const x1 = Math.min(tw - 1, Math.floor(Math.max(a[0], b[0], c[0]) - 0.5));
         const y0 = Math.max(0, Math.ceil(Math.min(a[1], b[1], c[1]) - 0.5));
         const y1 = Math.min(th - 1, Math.floor(Math.max(a[1], b[1], c[1]) - 0.5));
         if (x1 < x0 || y1 < y0) return;
+        if (mode !== 0) {
+          if (x0 < nextDirty.x0) nextDirty.x0 = x0;
+          if (y0 < nextDirty.y0) nextDirty.y0 = y0;
+          if (x1 > nextDirty.x1) nextDirty.x1 = x1;
+          if (y1 > nextDirty.y1) nextDirty.y1 = y1;
+        }
         const ux = b[0] - a[0];
         const uy = b[1] - a[1];
         const vx = c[0] - a[0];
@@ -439,11 +902,12 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
             const p = a[3] * l + b[3] * u + c[3] * v;
             const q = a[4] * l + b[4] * u + c[4] * v;
             const r = a[5] * l + b[5] * u + c[5] * v;
-            if (mode === 2 && cloth) {
+            if ((mode === 2 || mode === 3) && cloth) {
               const px = passClamp(p | 0, 0, cloth.w - 1);
-              const py = passClamp(q | 0, 0, cloth.h - 1);
+              const wrappedQ = ((q % cloth.h) + cloth.h) % cloth.h;
+              const py = passClamp(wrappedQ | 0, 0, cloth.h - 1);
               const offset = 4 * (px + py * cloth.w);
-              const tex = cloth.pixels;
+              const tex = mode === 3 ? cloth.backPixels : cloth.pixels;
               rgba[index] = 0xff000000
                 | (Math.min(255, tex[offset + 2] * r) << 16)
                 | (Math.min(255, tex[offset + 1] * r) << 8)
@@ -465,8 +929,12 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         for (let j = 0; j <= rows; j++) {
           const row = [];
           for (let i = 0; i <= columns; i++) {
-            row[i] = make(i / columns, j / rows, i, j);
-            if (i && j) quad(prev[i - 1], prev[i], row[i], row[i - 1], m);
+            const sideOrVert = make(i / columns, j / rows, i, j);
+            row[i] = sideOrVert;
+            if (i && j) {
+              const mode = typeof m === 'function' ? m(prev[i - 1], prev[i], row[i], row[i - 1], i, j) : m;
+              quad(prev[i - 1], prev[i], row[i], row[i - 1], mode);
+            }
           }
           prev = row;
         }
@@ -485,10 +953,14 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       };
 
       const steel = (pt, n, level = 1) => {
-        const k = 2 * n[2];
-        const x = k * n[0];
-        const y = k * n[1];
-        const z = k * n[2] - 1;
+        // Flip normal hemisphere toward viewer so back-facing brushed steel stays gleaming during 180° flips.
+        const nz = n[2] < 0 ? -n[2] : n[2];
+        const nx = n[2] < 0 ? -n[0] : n[0];
+        const ny = n[2] < 0 ? -n[1] : n[1];
+        const k = 2 * nz;
+        const x = k * nx;
+        const y = k * ny;
+        const z = k * nz - 1;
         const ry = y + 0.19 * x - 0.08 * z;
         const rx = x - 0.14 * y + 0.17 * z;
         let f = 135 - 62 * ry + 26 * Math.cos(rx * 7.1) + 16 * Math.cos(ry * 16);
@@ -511,15 +983,15 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         });
       };
 
-      const clampBody = (o, u, v, n, twist) => {
+      const clampBody = (o, u, v, n, twist, halfWidth) => {
         const center = passShift(o, v, -21.8);
         const to = (x, y, z) => passPos(center, x, y, z, u, v, n);
-        const width = 25;
+        const width = Math.max(21.5, halfWidth + 3);
         const height = 12.3;
         const r = 5.7;
         const profile = [
-          [-0.4, -3.5, 0.95], [0, -2.7, 0.64], [0, 2.4, 0.79], [-0.25, 3.2, 0.86],
-          [-1, 3.85, 1.19], [-1.55, 4, 0.91], [-1.9, 3.78, 0.54], [-2.25, 3.6, 0.98],
+          [-2.25, -3.6, 0.92], [-1.55, -4, 0.88], [-0.4, -3.5, 0.95], [0, -2.7, 0.68],
+          [0, 2.7, 0.78], [-0.4, 3.5, 0.92], [-1.55, 4, 0.91], [-2.25, 3.6, 0.98],
         ];
         const rc = (i, pad = 0) => {
           const side = Math.min(3, Math.floor(i / 8));
@@ -533,70 +1005,144 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         grid(32, profile.length - 1, (_s, _t, i, j) => {
           const [inset, z, shade] = profile[j];
           const [x, y, a] = rc(i > 31 ? 0 : i, inset);
-          const normal = passCombine(passCombine(u, Math.cos(a), v, Math.sin(a)), Math.cos((j - 2) * 0.48), n, Math.sin((j - 2) * 0.48));
+          const tiltZ = ((j - 3.5) / 3.5) * 1.15;
+          const normal = passCombine(passCombine(u, Math.cos(a), v, Math.sin(a)), Math.cos(tiltZ), n, Math.sin(tiltZ));
           return steel(to(x, y, z), normal, shade);
         });
         const hInner = height - 2.2;
         const rad = r - 2.2;
-        grid(42, 20, (s, tVal) => {
-          const y = (tVal * 2 - 1) * hInner;
-          const yd = Math.max(0, Math.abs(y) - hInner + rad);
-          const x = (s * 2 - 1) * (width - r + Math.sqrt(Math.max(0, rad * rad - yd * yd)));
-          const a = x + twist * 16 - y * 0.17;
-          let brightness = 155 + 34 * Math.cos(a * 0.29) + 15 * Math.cos(a * 0.52)
-            + 29 * passClamp(1 - Math.abs(a + 16) * 0.27, 0, 1)
-            + 21 * passClamp(1 - Math.abs(a - 10) * 0.21, 0, 1);
-          brightness = passClamp(brightness + 18 * Math.cos(tVal * PASS_PI) + 3 * Math.cos(tVal * 253), 57, 234);
-          return vertex(to(x, y, 3.62), brightness * 0.955, brightness + 1, brightness + 14);
-        });
+        // Render both front (+3.62) and back (-3.62) brushed plates so the clamp stays solid through 180° flips.
+        for (const plateZ of [3.62, -3.62]) {
+          const plateShade = plateZ > 0 ? 1 : 0.94;
+          grid(36, 16, (s, tVal) => {
+            const y = (tVal * 2 - 1) * hInner;
+            const yd = Math.max(0, Math.abs(y) - hInner + rad);
+            const x = (s * 2 - 1) * (width - r + Math.sqrt(Math.max(0, rad * rad - yd * yd)));
+            const a = x + twist * 16 - y * 0.17;
+            let brightness = 155 + 34 * Math.cos(a * 0.29) + 15 * Math.cos(a * 0.52)
+              + 29 * passClamp(1 - Math.abs(a + 16) * 0.27, 0, 1)
+              + 21 * passClamp(1 - Math.abs(a - 10) * 0.21, 0, 1);
+            brightness = passClamp((brightness + 18 * Math.cos(tVal * PASS_PI) + 3 * Math.cos(tVal * 253)) * plateShade, 57, 234);
+            return vertex(to(x, y, plateZ), brightness * 0.955, brightness + 1, brightness + 14);
+          });
+        }
         link(passShift(o, v, -3.8), u, v, 6.9, 2.1, false);
       };
 
       const ribbon = p => {
         const O = p.o;
-        const last = passNorm([O[0] * 0.77 - p.flex * 1.8, O[1] + 6, O[2] - p.fold]);
-        const end = passShift(O, last, -29);
-        const a = [0, 0, -3];
-        const b = [end[0] * 0.25 + p.flex * 0.79, Math.max(12, end[1] * 0.32), end[2] * 0.4 + p.fold];
-        const c = passShift(end, last, -Math.max(14, (end[1] + 6) * 0.36));
-        const twist = p.twist;
-        let center;
-        let axis;
-        let normal;
-        let width;
-        let tangent;
-        const length = Math.sqrt(passDot(end, end));
-        grid(12, 43, (s, _t, i, j) => {
-          const tVal = Math.max(0, (j - 1) / 42);
-          if (i === 0) {
-            const f = 1 - tVal;
-            center = passCombine(passCombine(a, f * f * f, b, 3 * f * f * tVal), 1, passCombine(c, 3 * f * tVal * tVal, end, tVal * tVal * tVal), 1);
-            const d = passCombine(passCombine(a, -f * f, b, f * f - 2 * f * tVal), 1, passCombine(c, 2 * f * tVal - tVal * tVal, end, tVal * tVal), 1);
-            tangent = passNorm(d);
-            const horizontal = passNorm([tangent[1], -tangent[0], 0]);
-            const slope = twist * tVal + 0.14 * Math.sin(PASS_PI * tVal) * p.flex / 22;
-            axis = passCombine(horizontal, Math.cos(slope), passCross(horizontal, tangent), -Math.sin(slope));
-            normal = passCross(axis, tangent);
-            width = 22 - passClamp((O[1] - PASS_REST) * 0.052, -0.6, 1.3) * Math.sin(PASS_PI * tVal);
-          }
+        const nodes = p.nodes;
+        const reach = PASS_CLAMP_REACH;
+        let guide = nodes.length - 2;
+        while (guide > 0) {
+          const gn = nodes[guide];
+          if (Math.hypot(gn[0] - O[0], gn[1] - O[1], gn[2] - O[2]) >= reach * 1.1) break;
+          guide--;
+        }
+        const rawAxis = [O[0] - nodes[guide][0], O[1] - nodes[guide][1], O[2] - nodes[guide][2]];
+        const axis = passDot(rawAxis, rawAxis) > 1e-4 ? passNorm(rawAxis) : p.v;
+        const mouth = passShift(O, axis, -reach);
+        const tuck = passShift(O, axis, -PASS_CLAMP_TUCK);
+        // Extend slightly above viewport top so aggressive sideways swings never reveal a cut top edge.
+        const controls = [[0, -34, 0]];
+        for (let i = 0; i <= guide; i++) controls.push(nodes[i]);
+        controls.push(mouth, tuck);
+        const samples = passSampleSpline(controls, PASS_SAMPLES);
+        const arc = new Float64Array(PASS_SAMPLES);
+        let topIdx = 0;
+        for (let i = 1; i < PASS_SAMPLES; i++) {
+          const dx = samples[i][0] - samples[i - 1][0];
+          const dy = samples[i][1] - samples[i - 1][1];
+          const dz = samples[i][2] - samples[i - 1][2];
+          arc[i] = arc[i - 1] + Math.hypot(dx, dy, dz);
+          if (samples[i][1] <= 0) topIdx = i;
+        }
+        const totalArc = arc[PASS_SAMPLES - 1] || 1;
+        const topArc = arc[topIdx];
+        const visibleArc = Math.max(24, totalArc - topArc);
+        const held = passClamp(1 - (reach - PASS_CLAMP_TUCK) / visibleArc, 0.52, 0.88);
+        // Poisson-like narrowing under downward stretch; relaxes slightly during slack rebound.
+        const stretchRatio = passClamp(visibleArc / PASS_REST, 0.72, 2.3);
+        const halfWidth = passClamp(22 / Math.pow(stretchRatio, 0.27), 16.5, 23.2);
+        const twistTotal = p.twist;
+        // Inject a subtle lateral fabric bow only when compressed below rest so straight vertical rebounds ripple naturally.
+        const slackPx = Math.max(0, PASS_PHYSICS.restTotalPx - Math.hypot(O[0], O[1], O[2]));
+        const slackBow = Math.min(22, slackPx * 0.65);
+
+        const sampleNormalZ = new Float32Array(PASS_SAMPLES);
+        const sampleFrames = [];
+        let prevSide = [1, 0, 0];
+        let endAcross = [1, 0, 0];
+        let endNormal = [0, 0, 1];
+        for (let i = 0; i < PASS_SAMPLES; i++) {
+          const prevPt = samples[Math.max(0, i - 1)];
+          const nextPt = samples[Math.min(PASS_SAMPLES - 1, i + 1)];
+          const tangent = passNorm([nextPt[0] - prevPt[0], nextPt[1] - prevPt[1], nextPt[2] - prevPt[2]]);
+          const rawSide = passCross([0, 0, 1], tangent);
+          let side = passDot(rawSide, rawSide) > 1e-8 ? passNorm(rawSide) : prevSide;
+          if (passDot(side, prevSide) < 0) side = [-side[0], -side[1], -side[2]];
+          prevSide = side;
+          const uVis = passClamp((arc[i] - topArc) / visibleArc, 0, 1);
+          const angle = -twistTotal * Math.pow(Math.min(1, uVis / held), 1.38);
+          const baseFacing = passCross(tangent, side);
+          const across = passCombine(side, Math.cos(angle), baseFacing, Math.sin(angle));
+          const normal = passNorm(passCross(across, tangent));
+          const bowAmt = slackBow * Math.sin(PASS_PI * uVis);
+          const center = bowAmt > 0.01
+            ? [samples[i][0] + side[0] * bowAmt * 0.72, samples[i][1], samples[i][2] + bowAmt * 0.85]
+            : samples[i];
+          sampleNormalZ[i] = normal[2];
+          sampleFrames.push({ center, across, tangent, normal, uVis, distFromEnd: totalArc - arc[i] });
+          endAcross = across;
+          endNormal = normal;
+        }
+
+        const ribbonCols = 12;
+        const rows = PASS_SAMPLES - 1;
+        grid(ribbonCols, rows, (s, _t, _i, j) => {
+          const frame = sampleFrames[j];
           const x = s * 2 - 1;
-          const point = passShift(passShift(j ? center : passShift(center, tangent, -37), axis, x * width), normal, 1 - x * x);
-          const light = 1.02 + 0.12 * Math.cos(3.6 * tVal + twist * 3) + 0.12 * Math.sin(4.2 * s - tVal - twist * 3)
-            - 0.33 * Math.abs(normal[0] - 0.12 * x) - 0.35 * Math.abs(normal[1]);
-          const vTex = passClamp((96 - (1 - tVal) * (length * 0.9 + 11.5)) / 96, 0, 1);
-          return vertex(point, s * ((cloth?.w ?? 1) - 1), vTex * ((cloth?.h ?? 1) - 1), passClamp(light, 0.55, 1.24));
-        }, 2);
-        clampBody(O, axis, tangent, normal, twist);
+          const edgeBend = 1 - x * x;
+          const point = passShift(passShift(frame.center, frame.across, x * halfWidth), frame.normal, edgeBend * 1.15);
+          const nz = frame.normal[2];
+          const absNz = Math.abs(nz);
+          const sign = nz >= 0 ? 1 : -1;
+          const sx = x * 0.36;
+          // Edge-on darkening plus satin sheen across the helical fold so 3D twist catches light unmistakably.
+          const edgeHighlight = Math.abs(x) > 0.88 ? 0.14 : 0;
+          const foldSheen = 0.22 * Math.exp(-Math.pow((absNz - 0.52) / 0.24, 2));
+          const light = 0.62 + 0.38 * absNz + foldSheen + edgeHighlight
+            + 0.10 * Math.cos(3.6 * frame.uVis + twistTotal * 2.1)
+            + 0.08 * Math.sin(4.2 * s - frame.uVis - twistTotal * 2.1)
+            - 0.24 * Math.abs(frame.normal[0] * sign - sx)
+            - 0.14 * Math.abs(frame.normal[1]);
+          // Anchor print just above the clamp mouth so the full TP emblem + wordmark stay clear of the jaws at rest
+          // and tile seamlessly along the full strap when stretched downward.
+          const vTex = 88 - (frame.distFromEnd - PASS_CLAMP_REACH);
+          const vPix = cloth ? (vTex / 96) * cloth.h : 0;
+          return vertex(point, s * ((cloth?.w ?? 1) - 1), vPix, passClamp(light, 0.42, 1.28));
+        }, (_a, _b, _c, _d, _i, j) => (sampleNormalZ[j - 1] + sampleNormalZ[j] >= 0 ? 2 : 3));
+
+        const clampAcross = passNorm(passShift(endAcross, axis, -passDot(endAcross, axis)));
+        const clampFacing = passNorm(passCross(clampAcross, axis));
+        clampBody(O, clampAcross, axis, clampFacing, twistTotal, halfWidth);
       };
 
       const renderHardware = p => {
         if (!metalContext || !layer || !rgba || !depth) return;
-        depth.fill(0);
-        rgba.fill(0);
+        clearBuffer();
+        nextDirty = { x0: tw, y0: th, x1: -1, y1: -1 };
         occlude(p);
         ribbon(p);
         link(passShift(p.o, p.v, 17.5), passCombine(p.u, 0.6, p.n, 0.8), p.v, 17.5, 2.9, true);
-        metalContext.putImageData(layer, 0, 0);
+        const rx0 = Math.max(0, Math.min(prevDirty.x0, nextDirty.x0));
+        const ry0 = Math.max(0, Math.min(prevDirty.y0, nextDirty.y0));
+        const rx1 = Math.min(tw - 1, Math.max(prevDirty.x1, nextDirty.x1));
+        const ry1 = Math.min(th - 1, Math.max(prevDirty.y1, nextDirty.y1));
+        if (rx1 >= rx0 && ry1 >= ry0) {
+          metalContext.putImageData(layer, 0, 0, rx0, ry0, rx1 - rx0 + 1, ry1 - ry0 + 1);
+        }
+        prevDirty = nextDirty;
       };
 
       const renderEdgeWall = p => {
@@ -637,28 +1183,47 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         rimContext.restore();
       };
 
-      const makePose = (o, b, a, y, flex = 0, twist = 0, fold = 0) => {
-        const [u, v, n] = passBasis(b, a, y);
+      const physics = createPartnerPassSimulation();
+      const { sim } = physics;
+      let hand = null;
+      let frame = 0;
+      let last = 0;
+
+      const buildPose = () => {
+        const [u, v, n] = passBasisFromQuat(sim.body.quaternion);
+        const hang = sim.nodes[PASS_JOINTS];
+        const o = [hang.x * PASS_UNIT_SCALE, -hang.y * PASS_UNIT_SCALE, hang.z * PASS_UNIT_SCALE];
+        const nodes = sim.nodes.map(node => [node.x * PASS_UNIT_SCALE, -node.y * PASS_UNIT_SCALE, node.z * PASS_UNIT_SCALE]);
         const isFront = n[2] * (PASS_D - o[2]) - n[0] * o[0] + n[1] * (PASS_CY - o[1]) > 0;
-        return { o, u, v, n, b, a, y, front: isFront, flex, twist, fold };
+        return { o, u, v, n, nodes, front: isFront, twist: sim.twist, dark: themeDark };
       };
 
       const draw = p => {
-        p.dark = themeDark;
         const [x, y, z] = p.o;
+        const { u, v, n } = p;
         const side = p.front ? 1 : -1;
-        card.style.transform = `translate3d(${x}px,${y + PASS_PIN}px,${z}px) rotateZ(${-p.b}rad) rotateX(${p.a}rad) rotateY(${p.y}rad)`;
-        cast.style.transform = `translateY(284px) perspective(1160px) translateY(-270px) translate3d(${x}px,${y}px,${z}px) rotateZ(${-p.b}rad) rotateX(${p.a}rad) rotateY(${p.y}rad) translate(-150px,13px)`;
-        cast.style.opacity = String(1 - 0.39 * Math.abs(p.u[2]));
-        const offset = p.n[0] * side + p.a * 0.45 + x / 350;
+        const mat = `matrix3d(${u[0].toFixed(6)},${u[1].toFixed(6)},${u[2].toFixed(6)},0,${v[0].toFixed(6)},${v[1].toFixed(6)},${v[2].toFixed(6)},0,${n[0].toFixed(6)},${n[1].toFixed(6)},${n[2].toFixed(6)},0,0,0,0,1)`;
+        card.style.transform = `translate3d(${x.toFixed(2)}px,${(y + PASS_PIN).toFixed(2)}px,${z.toFixed(2)}px) ${mat}`;
+        cast.style.transform = `translateY(284px) perspective(1160px) translateY(-270px) translate3d(${x.toFixed(2)}px,${y.toFixed(2)}px,${z.toFixed(2)}px) ${mat} translate(-150px,13px)`;
+        cast.style.opacity = String(1 - 0.39 * Math.abs(u[2]));
+        const pitch = Math.asin(passClamp(v[2], -1, 1));
+        const offset = n[0] * side + pitch * 0.45 + x / 350;
         card.style.setProperty('--tpcowork-pass-light-x', `${offset * 82}px`);
         card.style.setProperty('--tpcowork-pass-holo', `${16 + offset * 275}deg`);
         card.style.setProperty('--tpcowork-pass-lines', p.dark ? '0.47' : '1');
-        card.style.setProperty('--tpcowork-pass-light', String((p.dark ? 0.21 : 0.77) + 0.26 * Math.abs(p.u[2])));
+        card.style.setProperty('--tpcowork-pass-light', String((p.dark ? 0.21 : 0.77) + 0.26 * Math.abs(u[2])));
         card.style.setProperty('--tpcowork-pass-shade1', String(passClamp(-offset * 0.19, 0, 0.23)));
         card.style.setProperty('--tpcowork-pass-shade2', String(passClamp(offset * 0.19, 0, 0.23)));
-        grip.style.height = `${Math.hypot(x, y)}px`;
-        grip.style.transform = `translateX(-32px) rotate(${-Math.atan2(x, y)}rad)`;
+        grip.style.height = `${Math.max(40, Math.hypot(x, y)).toFixed(1)}px`;
+        grip.style.transform = `translateX(-32px) rotate(${(-Math.atan2(x, Math.max(1, y))).toFixed(4)}rad)`;
+        // Keep the moving badge layer above the CTA buttons while stretched or bouncing across them.
+        const displaced = Boolean(hand) || Math.hypot(x, y - PASS_REST) > 8;
+        stage.classList.toggle('tpcowork-pass-stage-elevated', displaced);
+        // Expose lightweight read-only pose metrics for automated physics tests without leaking globals.
+        stage.dataset.passHangX = x.toFixed(1);
+        stage.dataset.passHangY = y.toFixed(1);
+        stage.dataset.passStretch = (Math.hypot(x, y) - PASS_REST).toFixed(1);
+        stage.dataset.passTwistDeg = ((p.twist * 180) / PASS_PI).toFixed(1);
         renderEdgeWall(p);
         renderHardware(p);
       };
@@ -686,81 +1251,9 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         return true;
       };
 
-      const still = () => ({ swing: 0, roll: 0, lift: 0, pitch: 0, yaw: 0, bend: 0 });
-      let joint = still();
-      let velocity = still();
-      let goal = 0;
-      let hand = null;
-      let frame = 0;
-      let last = 0;
-
-      const calm = () => {
-        goal = sideReverse ? PASS_PI : 0;
-        joint = still();
-        joint.yaw = goal;
-        velocity = still();
-      };
-
-      const rig = () => {
-        const j = joint;
-        const s = passClamp(j.swing, -0.73, 0.73);
-        const r = passClamp(j.roll, -0.39, 0.39);
-        const l = passClamp(j.lift, -42, 19);
-        const pitch = passClamp(j.pitch, -0.34, 0.28);
-        const flex = passClamp(j.bend, -26, 26);
-        const twist = passClamp(Math.sin(j.yaw) * 0.45 - s * 0.19 + velocity.yaw * 0.009, -0.58, 0.58);
-        const reach = PASS_REST + 6 + l;
-        const test = factor => {
-          const angle = s * factor;
-          const o = [reach * Math.sin(angle), reach * Math.cos(angle) - 6, -PASS_EDGE + Math.abs(s) * 5 - Math.abs(l) * 0.29];
-          const p = makePose(o, r * factor, pitch, j.yaw, flex, twist, Math.max(0, -l * 0.65) + Math.sin(j.yaw) * 6);
-          let largest = 0;
-          let bottom = 0;
-          for (const x of [-149, 149]) {
-            for (const y of [PASS_PIN, PASS_H + PASS_PIN]) {
-              for (const z of [-PASS_EDGE, PASS_EDGE]) {
-                const xy = passScreen(passHere(p, x, y, z));
-                largest = Math.max(largest, Math.abs(xy[0]));
-                bottom = Math.max(bottom, xy[1]);
-              }
-            }
-          }
-          p.o[1] -= Math.max(0, bottom - 570);
-          p.fits = largest <= Math.min(half - 6, 440);
-          return p;
-        };
-        let p = test(1);
-        if (!p.fits) {
-          let low = 0;
-          let high = 1;
-          for (let i = 0; i < 8; i++) {
-            const mid = (low + high) / 2;
-            if (test(mid).fits) low = mid;
-            else high = mid;
-          }
-          p = test(low);
-        }
-        return p;
-      };
-
       const paint = () => {
         if (disposed) return;
-        draw(rig());
-      };
-
-      const advance = dt => {
-        const j = joint;
-        const v = velocity;
-        const step = (key, force) => {
-          v[key] += force * dt;
-          j[key] += v[key] * dt;
-        };
-        step('swing', -65 * Math.sin(j.swing) - 6.45 * v.swing);
-        step('roll', -119 * Math.sin(j.roll - 0.33 * j.swing) - 8.6 * v.roll - 0.87 * v.swing);
-        step('pitch', -115 * j.pitch - 9 * v.pitch);
-        step('lift', -181 * j.lift - 12.9 * v.lift);
-        step('yaw', 154 * (goal - j.yaw) - 18.25 * v.yaw);
-        step('bend', 200 * (-j.swing * 11 - v.swing * 3 - j.bend) - 14 * v.bend);
+        draw(buildPose());
       };
 
       const stop = () => {
@@ -773,50 +1266,41 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
 
       const settle = () => {
         stop();
-        calm();
+        physics.place(sideReverse, false);
         paint();
       };
 
       const stepFrame = now => {
         frame = 0;
         if (disposed) return;
-        if (hand) {
-          paint();
-          return;
-        }
         if (reducedQuery.matches || !isVisibleSurface()) {
           settle();
           return;
         }
-        let elapsed = Math.min(0.055, Math.max(0, (now - last) / 1000));
+        const elapsed = passClamp((now - last) / 1000, 1 / 240, 1 / 30);
         last = now;
-        while (elapsed > 0) {
-          const dt = Math.min(elapsed, 1 / 180);
-          advance(dt);
-          elapsed -= dt;
+        physics.step(elapsed);
+        const body = sim.body;
+        if (!Number.isFinite(body.position.x + body.position.y + body.position.z + body.quaternion.w)) {
+          physics.place(sideReverse, false);
         }
-        const j = joint;
-        const v = velocity;
-        const active = Math.abs(j.yaw - goal) + Math.abs(v.yaw) * 0.075 > 0.0035
-          || Math.abs(j.swing) + Math.abs(v.swing) * 0.11 + Math.abs(j.roll) + Math.abs(v.roll) * 0.08 > 0.0018
-          || Math.abs(j.lift) + Math.abs(v.lift) * 0.06 + Math.abs(j.bend) * 0.4 + Math.abs(v.bend) * 0.03 > 0.23
-          || Math.abs(j.pitch) + Math.abs(v.pitch) * 0.095 > 0.0025;
-        if (!active) {
+        paint();
+        if (!sim.grab && sim.calm > 0.25) {
           settle();
           return;
         }
-        paint();
         if (typeof win.requestAnimationFrame === 'function') {
           frame = win.requestAnimationFrame(stepFrame);
         }
       };
 
       const play = () => {
-        stop();
         if (reducedQuery.matches || !isVisibleSurface() || typeof win.requestAnimationFrame !== 'function') {
           settle();
           return;
         }
+        sim.calm = 0;
+        if (frame) return;
         last = win.performance ? win.performance.now() : Date.now();
         frame = win.requestAnimationFrame(stepFrame);
       };
@@ -839,30 +1323,44 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       const arrive = () => {
         arrived = true;
         stop();
-        calm();
         if (!reducedQuery.matches && isVisibleSurface() && typeof win.requestAnimationFrame === 'function') {
-          Object.assign(joint, { swing: 0.089, roll: 0.013, lift: -35, pitch: -0.108, yaw: -0.26, bend: 7 });
-          Object.assign(velocity, { swing: 0.17, lift: 190, yaw: 1.2 });
+          physics.place(sideReverse, true);
+          paint();
+          play();
+        } else {
+          settle();
         }
-        paint();
-        if (!reducedQuery.matches && isVisibleSurface()) play();
       };
 
       const turn = (direction, keyboard = false) => {
         if (hand || disposed) return;
         const next = !sideReverse;
-        let dir = direction;
-        if (Math.abs(joint.yaw - goal) > 0.5 * PASS_PI) {
-          dir = Math.sign(joint.yaw - goal) || dir;
-        }
-        goal += dir * PASS_PI;
         setSide(next, keyboard);
-        velocity.yaw = dir * 5.8;
-        velocity.swing = dir * 0.36;
-        velocity.roll = -dir * 0.21;
-        velocity.pitch = -0.46;
-        velocity.lift = -8;
+        if (reducedQuery.matches || !isVisibleSurface() || typeof win.requestAnimationFrame !== 'function') {
+          settle();
+          return;
+        }
+        physics.flip(direction);
         play();
+      };
+
+      const toPhysTarget = (clientX, clientY, g) => {
+        const dx = (clientX - g.x) / scale;
+        const dy = (clientY - g.y) / scale;
+        // Nonlinear rubbery resistance on extreme downward stretches so pulling feels taut and never escapes viewport.
+        const maxDown = Math.min(PASS_MAX_PULL_DOWN, Math.max(82, (root.clientHeight / Math.max(0.5, scale)) - (PASS_REST + PASS_PIN + PASS_H) + 84));
+        const maxX = Math.min(PASS_DRAG_X_LIMIT, Math.max(96, half - PASS_W * 0.28));
+        const softDx = maxX * Math.tanh(dx / Math.max(110, maxX * 0.92));
+        const softDy = dy >= 0
+          ? maxDown * Math.tanh(dy / 118)
+          : 78 * Math.tanh(dy / 88);
+        return {
+          dx,
+          dy,
+          x: (g.startPos.x + softDx) / PASS_UNIT_SCALE,
+          y: -(g.startPos.y + softDy) / PASS_UNIT_SCALE,
+          z: 0,
+        };
       };
 
       const onPointerDown = event => {
@@ -877,79 +1375,75 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         const rect = (face || grip).getBoundingClientRect();
         const u = passClamp((event.clientX - rect.left) / Math.max(1, rect.width) * 2 - 1, -1, 1);
         const v = passClamp((event.clientY - rect.top) / Math.max(1, rect.height), 0, 1);
+        const local = tether
+          ? pv3(0, PASS_PHYS_HANG_Y, 0)
+          : pv3(u * PASS_PHYS_W * 0.45, PASS_PHYS_H * (0.5 - v), 0);
+        const worldAnchor = pqApply(pv3(), local, sim.body.quaternion);
+        pvAddS(worldAnchor, sim.body.position, 1);
+        const baseQuat = pqCopy({ x: 0, y: 0, z: 0, w: 1 }, sim.body.quaternion);
+        sim.grab = {
+          local,
+          rotation: pqCopy({ x: 0, y: 0, z: 0, w: 1 }, baseQuat),
+          from: pvCopy(pv3(), worldAnchor),
+          target: pvCopy(pv3(), worldAnchor),
+        };
         hand = {
           id: event.pointerId,
           x: event.clientX,
           y: event.clientY,
-          lastX: event.clientX,
-          lastY: event.clientY,
           tether,
           u,
           v,
-          origin: { ...joint },
+          baseQuat,
+          startPos: { x: worldAnchor.x * PASS_UNIT_SCALE, y: -worldAnchor.y * PASS_UNIT_SCALE },
           at: event.timeStamp,
-          last: event.timeStamp,
           edgeDrag: false,
           moved: false,
         };
-        stop();
         if (typeof stage.setPointerCapture === 'function') {
           try { stage.setPointerCapture(event.pointerId); } catch (_error) { /* Synthetic test event */ }
         }
         event.preventDefault();
+        play();
       };
 
       const onPointerMove = event => {
         const g = hand;
-        if (!g || g.id !== event.pointerId) return;
-        const dx = (event.clientX - g.x) / scale;
-        const dy = (event.clientY - g.y) / scale;
+        if (!g || g.id !== event.pointerId || !sim.grab) return;
+        const rawDx = (event.clientX - g.x) / scale;
+        const rawDy = (event.clientY - g.y) / scale;
         if (!g.moved) {
-          if (Math.hypot(dx, dy) < 5.5) return;
+          if (Math.hypot(rawDx, rawDy) < 5.5) return;
           g.moved = true;
-          velocity = still();
           root.classList.add('tpcowork-guide-dragging');
         }
-        // Pulling an outer edge across the center twists the badge around its spindle.
-        const crossed = !g.tether && dx * g.u < 0;
+        // Pulling an outer edge across the center rotates the badge around its spindle and twists the strap live.
+        const crossed = !g.tether && rawDx * g.u < 0;
         const edgeWeight = crossed ? passClamp((Math.abs(g.u) - 0.48) / 0.21, 0, 1) : 0;
-        const amount = 1 - edgeWeight * 0.67;
-        const slide = Math.tanh(dx / (g.tether ? 111 : 125 + g.v * 56)) * amount;
-        const q = g.origin;
-        const dt = passClamp((event.timeStamp - g.last) / 1000, 0.006, 0.065);
-        const lift = (dy > 0 ? 17 : 39) * Math.tanh(dy / (dy > 0 ? 65 : 83));
-        const yaw = passMix((g.tether ? 0.24 : 0.82) * Math.tanh(dx / 158), passClamp(dx * PASS_PI / 204, -PASS_PI * 0.99, PASS_PI * 0.99), edgeWeight);
-        const desired = {
-          swing: q.swing + 0.71 * slide,
-          roll: q.roll + (g.tether ? 0.065 : 0.34) * slide,
-          lift: q.lift + lift,
-          pitch: q.pitch - 0.23 * Math.tanh(dy / 85) - 0.07 * Math.abs(slide),
-          yaw: q.yaw + yaw,
-          bend: q.bend - 15 * slide + Math.tanh(dx / 35) * Math.max(0, -lift) * 0.18,
-        };
-        for (const k of PASS_AXES) {
-          const rate = passClamp((desired[k] - joint[k]) / dt, -PASS_VELOCITY_LIMITS[k], PASS_VELOCITY_LIMITS[k]);
-          velocity[k] = passMix(velocity[k], rate, 0.51);
-        }
-        g.last = event.timeStamp;
-        g.lastX = event.clientX;
-        g.lastY = event.clientY;
         g.edgeDrag = edgeWeight > 0.34;
-        joint = desired;
-        if (!frame) {
-          if (typeof win.requestAnimationFrame === 'function') frame = win.requestAnimationFrame(stepFrame);
-          else paint();
-        }
+        const target = toPhysTarget(event.clientX, event.clientY, g);
+        const sideWeight = 1 - edgeWeight * 0.65;
+        sim.grab.target.x = g.startPos.x / PASS_UNIT_SCALE + (target.x - g.startPos.x / PASS_UNIT_SCALE) * sideWeight;
+        sim.grab.target.y = target.y;
+        sim.grab.target.z = target.z;
+        const spinAngle = g.edgeDrag
+          ? passClamp((rawDx * PASS_PI) / 204, -PASS_PI * 0.99, PASS_PI * 0.99)
+          : (g.tether ? 0.14 : 0.42) * Math.tanh(rawDx / 170);
+        const qSpin = pqAxisAngle({ x: 0, y: 0, z: 0, w: 1 }, 0, 1, 0, spinAngle);
+        pqMul(sim.grab.rotation, qSpin, g.baseQuat);
         event.preventDefault();
+        play();
       };
 
       const onPointerRelease = event => {
         if (!hand || hand.id !== event.pointerId) return;
         const g = hand;
         const cancelled = event.type !== 'pointerup';
-        if (!cancelled && g.moved && (g.lastX !== event.clientX || g.lastY !== event.clientY)) {
+        if (!cancelled && g.moved && event.clientX != null && event.clientY != null) {
           onPointerMove(event);
         }
+        const twistDelta = sim.twist - sim.turn;
+        sim.grab = null;
         hand = null;
         root.classList.remove('tpcowork-guide-dragging');
         if (typeof stage.hasPointerCapture === 'function' && stage.hasPointerCapture(event.pointerId)) {
@@ -963,11 +1457,9 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
           }
           return;
         }
-        const strength = cancelled ? 0 : passClamp(1 - (event.timeStamp - g.last - 20) / 90, 0, 1);
-        for (const k of PASS_AXES) velocity[k] *= strength;
-        const rotation = joint.yaw - goal + velocity.yaw * 0.041;
-        if (!cancelled && g.edgeDrag && Math.abs(rotation) > PASS_PI * 0.485) {
-          goal += Math.sign(rotation) * PASS_PI;
+        if (!cancelled && g.edgeDrag && Math.abs(twistDelta) > PASS_PI * 0.42) {
+          const dir = Math.sign(twistDelta) || 1;
+          sim.turn = sim.turn === 0 ? PASS_PI * dir : 0;
           setSide(!sideReverse, false);
         }
         play();
@@ -1096,8 +1588,10 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       return () => {
         disposed = true;
         stop();
+        sim.grab = null;
         hand = null;
         controllerRef.current = null;
+        stage.classList.remove('tpcowork-pass-stage-elevated');
         root.classList.remove('tpcowork-guide-dragging');
         stage.removeEventListener('pointerdown', onPointerDown);
         stage.removeEventListener('pointermove', onPointerMove);

@@ -1583,6 +1583,10 @@ body[data-tpcowork-ui] .tpcowork-pass-options input:focus-visible + span {
   outline: 2px solid var(--tpcowork-pass-focus, #285cd2);
   outline-offset: 1px;
 }
+body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging .tpcowork-pass-stage,
+body[data-tpcowork-ui] .tpcowork-pass-stage.tpcowork-pass-stage-elevated {
+  z-index: 4;
+}
 body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging,
 body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging * {
   cursor: grabbing !important;

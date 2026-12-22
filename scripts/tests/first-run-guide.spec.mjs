@@ -132,25 +132,126 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await assertStartButtonLayout('和 TP Cowork 开工')
   await shot('1-front-light-zh')
 
-  // Drag the badge horizontally and verify transform moves during drag and settles back afterward.
+  // Drag the badge downward to stretch the elastic lanyard, hold, then release and verify real upward rebound overshoot.
   const frontBox = await guide.getByTestId('guide-card-front').boundingBox()
   expect(frontBox).toBeTruthy()
+  const stage = guide.getByTestId('guide-stage')
   const restTransform = await guide.getByTestId('guide-card').evaluate(el => el.style.transform)
-  await page.mouse.move(frontBox.x + frontBox.width * 0.5, frontBox.y + frontBox.height * 0.5)
+  const restHangY = Number(await stage.getAttribute('data-pass-hang-y'))
+  await page.mouse.move(frontBox.x + frontBox.width * 0.5, frontBox.y + frontBox.height * 0.45)
   await page.mouse.down()
-  await page.mouse.move(frontBox.x + frontBox.width * 0.5 + 110, frontBox.y + frontBox.height * 0.5 - 24, { steps: 10 })
-  await page.waitForTimeout(80)
+  await page.mouse.move(frontBox.x + frontBox.width * 0.5, frontBox.y + frontBox.height * 0.45 + 165, { steps: 12 })
+  await expect.poll(async () => Number(await stage.getAttribute('data-pass-hang-y')) - restHangY, { timeout: 2500 }).toBeGreaterThan(75)
+  const stretchedTransform = await guide.getByTestId('guide-card').evaluate(el => el.style.transform)
+  expect(stretchedTransform).not.toBe(restTransform)
+  await page.mouse.up()
+  // Track minimum hangY across the next ~650ms to assert real upward spring bounce past rest.
+  const reboundMetrics = await page.evaluate(async () => {
+    const stageEl = document.querySelector('[data-testid="guide-stage"]')
+    const start = performance.now()
+    let minY = Infinity
+    let maxAfterBounce = -Infinity
+    let sawPeak = false
+    while (performance.now() - start < 700) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const y = Number(stageEl?.getAttribute('data-pass-hang-y'))
+      if (Number.isFinite(y)) {
+        if (y < minY) minY = y
+        if (y < 90) sawPeak = true
+        if (sawPeak && y > maxAfterBounce) maxAfterBounce = y
+      }
+    }
+    return { minY, maxAfterBounce }
+  })
+  expect(reboundMetrics.minY).toBeLessThan(restHangY - 25)
+  await waitForPassSettled(page)
+  expect(await guide.getAttribute('data-guide-side')).toBe('front')
+
+  // Drag the badge diagonally sideways and verify transform moves and settles cleanly.
+  const sideBox = await guide.getByTestId('guide-card-front').boundingBox()
+  expect(sideBox).toBeTruthy()
+  await page.mouse.move(sideBox.x + sideBox.width * 0.5, sideBox.y + sideBox.height * 0.5)
+  await page.mouse.down()
+  await page.mouse.move(sideBox.x + sideBox.width * 0.5 + 150, sideBox.y + sideBox.height * 0.5 + 32, { steps: 10 })
+  await expect.poll(async () => Math.abs(Number(await stage.getAttribute('data-pass-hang-x'))), { timeout: 2500 }).toBeGreaterThan(60)
   const draggedTransform = await guide.getByTestId('guide-card').evaluate(el => el.style.transform)
   expect(draggedTransform).not.toBe(restTransform)
   await page.mouse.up()
   await waitForPassSettled(page)
   expect(await guide.getAttribute('data-guide-side')).toBe('front')
 
+  // Click flip injects torque & twists the lanyard through 65°-115° with visible strap width change, settling near 180°.
+  const measureStrapMidWidth = async () => guide.evaluate(el => {
+    const canvas = el.querySelector('[data-testid="guide-hardware"]')
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) return 0
+    const rowY = Math.round(62 * (canvas.height / 360))
+    const data = ctx.getImageData(0, rowY, canvas.width, 1).data
+    let first = -1
+    let last = -1
+    for (let x = 0; x < canvas.width; x++) {
+      if (data[x * 4 + 3] > 200) {
+        if (first < 0) first = x
+        last = x
+      }
+    }
+    return first < 0 ? 0 : (last - first) / (canvas.width / 680)
+  })
+  const restStrapWidth = await measureStrapMidWidth()
+  expect(restStrapWidth).toBeGreaterThan(36)
+  await guide.getByTestId('guide-flip').click()
+  const flipSample = await page.evaluate(async () => {
+    const stageEl = document.querySelector('[data-testid="guide-stage"]')
+    const canvas = document.querySelector('[data-testid="guide-hardware"]')
+    const ctx = canvas?.getContext('2d')
+    const start = performance.now()
+    let sawMid = false
+    let minWidthAtMid = Infinity
+    let midTwist = 0
+    while (performance.now() - start < 900) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const deg = Math.abs(Number(stageEl?.getAttribute('data-pass-twist-deg')))
+      if (deg >= 65 && deg <= 115 && canvas && ctx) {
+        sawMid = true
+        midTwist = deg
+        // Sample the middle region of the strap to find the narrowest twisted pinch point.
+        for (const cssY of [48, 56, 64, 72, 80, 88]) {
+          const rowY = Math.round(cssY * (canvas.height / 360))
+          const data = ctx.getImageData(0, rowY, canvas.width, 1).data
+          let first = -1
+          let last = -1
+          for (let x = 0; x < canvas.width; x++) {
+            if (data[x * 4 + 3] > 200) {
+              if (first < 0) first = x
+              last = x
+            }
+          }
+          if (first >= 0) {
+            const w = (last - first) / (canvas.width / 680)
+            if (w < minWidthAtMid) minWidthAtMid = w
+          }
+        }
+      }
+    }
+    return { sawMid, midTwist, minWidthAtMid }
+  })
+  expect(flipSample.sawMid).toBe(true)
+  expect(flipSample.minWidthAtMid).toBeLessThan(restStrapWidth * 0.65)
+  await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
+  await waitForPassSettled(page)
+  expect(Math.abs(Number(await stage.getAttribute('data-pass-twist-deg')))).toBeGreaterThan(175)
+  // Flip back to front before testing edge-drag flip.
+  await guide.getByTestId('guide-flip').click()
+  await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
+  await waitForPassSettled(page)
+  expect(Math.abs(Number(await stage.getAttribute('data-pass-twist-deg')))).toBeLessThan(5)
+
   // Edge drag across center flips the badge to the back face.
   const postDragBox = await guide.getByTestId('guide-card-front').boundingBox()
   await page.mouse.move(postDragBox.x + postDragBox.width * 0.9, postDragBox.y + postDragBox.height * 0.52)
   await page.mouse.down()
-  await page.mouse.move(postDragBox.x + postDragBox.width * 0.08, postDragBox.y + postDragBox.height * 0.52, { steps: 14 })
+  await page.mouse.move(postDragBox.x + postDragBox.width * 0.08, postDragBox.y + postDragBox.height * 0.52, { steps: 16 })
+  await page.waitForTimeout(160)
   await page.mouse.up()
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
   await waitForPassSettled(page)

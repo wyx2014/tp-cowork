@@ -10,6 +10,7 @@ import {
   FIRST_RUN_THEMES,
   createFirstRunGuide,
   createFirstRunGuideState,
+  createPartnerPassSimulation,
   isFirstRunGuideCompleted,
 } from '../src/first-run-guide.js'
 
@@ -252,4 +253,85 @@ it('supports extra registered locales and non-preset Appearance font sizes clean
   expect(screen.getByTestId('guide-card-back').textContent).not.toMatch(/\b\d+\s*px\b/i)
   const fontInputs = [...dialog.querySelectorAll('input[name="tpcowork-guide-font"]')] as HTMLInputElement[]
   expect(fontInputs.every(input => !input.checked)).toBe(true)
+})
+
+it('simulates elastic pull-down bounce, entry drop, and 180° lanyard twist coupling on flip', () => {
+  const scale = 422 / 2.25
+  const hangY = 2.25 / 2 - 13 / scale
+  const restPx = 116
+  const rig = createPartnerPassSimulation()
+
+  // Resting equilibrium sits right at 116px under gravity with finite strap tension stretch.
+  for (let i = 0; i < 180; i++) rig.step(1 / 60)
+  const eqY = -rig.sim.nodes[4].y * scale
+  expect(eqY).toBeGreaterThan(114)
+  expect(eqY).toBeLessThan(118)
+
+  // Entry drop starts elevated above rest, bounces past rest, and settles cleanly.
+  rig.place(false, true)
+  const dropStartY = -rig.sim.nodes[4].y * scale
+  expect(dropStartY).toBeLessThan(40)
+  let dropMaxY = -Infinity
+  let dropMinAfterPeak = Infinity
+  let sawDropPeak = false
+  for (let i = 0; i < 240; i++) {
+    rig.step(1 / 60)
+    const y = -rig.sim.nodes[4].y * scale
+    if (y > dropMaxY) dropMaxY = y
+    if (y > eqY + 12) sawDropPeak = true
+    if (sawDropPeak && y < dropMinAfterPeak) dropMinAfterPeak = y
+  }
+  expect(dropMaxY - restPx).toBeGreaterThan(15)
+  expect(dropMinAfterPeak - restPx).toBeLessThan(-6)
+
+  // Pulling down +95px stretches the chain, and releasing yields a clear upward overshoot and secondary bounce.
+  rig.place(false, false)
+  rig.sim.grab = {
+    local: { x: 0, y: 0, z: 0 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+    from: { x: 0, y: rig.sim.body.position.y, z: 0 },
+    target: { x: 0, y: -(restPx + 95) / scale - hangY, z: 0 },
+  }
+  for (let i = 0; i < 18; i++) rig.step(1 / 60)
+  const stretchedY = -rig.sim.nodes[4].y * scale
+  expect(stretchedY - restPx).toBeGreaterThan(85)
+  rig.sim.grab = null
+  let minY = Infinity
+  let secondMaxY = -Infinity
+  let settledFrame = 0
+  for (let i = 1; i <= 300; i++) {
+    rig.step(1 / 60)
+    const y = -rig.sim.nodes[4].y * scale
+    if (y < minY) minY = y
+    if (i > 12 && y > secondMaxY) secondMaxY = y
+    if (!settledFrame && rig.sim.calm > 0.25) settledFrame = i
+  }
+  expect(minY).toBeGreaterThan(10)
+  expect(minY - restPx).toBeLessThan(-40)
+  expect(secondMaxY - restPx).toBeGreaterThan(12)
+  expect(settledFrame).toBeGreaterThan(0)
+
+  // Flipping injects spin and a slight hop, passes through 65°-115°, settles twisted 180°, and flips back to 0°.
+  rig.place(false, false)
+  rig.flip(1)
+  let sawMidTwist = false
+  let minFlipY = Infinity
+  let maxTwistDeg = 0
+  for (let i = 0; i < 240; i++) {
+    rig.step(1 / 60)
+    const deg = (rig.sim.twist * 180) / Math.PI
+    const y = -rig.sim.nodes[4].y * scale
+    if (deg >= 65 && deg <= 115) sawMidTwist = true
+    if (y < minFlipY) minFlipY = y
+    if (deg > maxTwistDeg) maxTwistDeg = deg
+  }
+  expect(sawMidTwist).toBe(true)
+  expect(minFlipY).toBeLessThan(restPx - 4)
+  expect(maxTwistDeg).toBeGreaterThan(185)
+  expect((rig.sim.twist * 180) / Math.PI).toBeGreaterThan(178)
+  expect((rig.sim.twist * 180) / Math.PI).toBeLessThan(182)
+
+  rig.flip(-1)
+  for (let i = 0; i < 240; i++) rig.step(1 / 60)
+  expect(Math.abs((rig.sim.twist * 180) / Math.PI)).toBeLessThan(2)
 })
