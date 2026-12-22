@@ -1467,36 +1467,124 @@ body[data-tpcowork-ui] .tpcowork-pass-ink-shade {
 }
 body[data-tpcowork-ui] .tpcowork-pass-back {
   transform: rotateY(180deg) translateZ(3.4px);
-  background: var(--tpcowork-pass-back-bg, radial-gradient(ellipse 64% 23% at 100% 2%, #abdafba8, transparent), linear-gradient(151deg, #d7e8ff, #f9fbff 48%, #eff5ff));
-  padding: 53px 21px 24px;
+  color: var(--tpcowork-pass-navy, #142b56);
+  background: var(--tpcowork-pass-back-bg, radial-gradient(ellipse 68% 42% at 92% 4%, rgba(168, 212, 252, 0.62), transparent 64%), radial-gradient(ellipse 64% 40% at 14% 92%, rgba(190, 216, 255, 0.56), transparent 66%), linear-gradient(154deg, #deebff 0%, #f7faff 48%, #e9f2ff 100%));
+  padding: 0;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-prism {
+  position: absolute;
+  inset: 0 0 auto auto;
+  width: 112px;
+  height: 110px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-prism::before {
+  content: "";
+  position: absolute;
+  right: -44px;
+  top: 38px;
+  width: 148px;
+  height: 28px;
+  transform: rotate(-47deg);
+  background: linear-gradient(0deg, transparent, rgba(196, 255, 255, 0.52) 30%, rgba(235, 255, 214, 0.6) 40%, rgba(255, 253, 233, 0.72) 48%, rgba(255, 220, 234, 0.56) 56%, rgba(238, 218, 255, 0.4) 64%, transparent 90%);
+  mask-image: radial-gradient(ellipse closest-side, #000 18%, transparent);
+  -webkit-mask-image: radial-gradient(ellipse closest-side, #000 18%, transparent);
+  opacity: var(--tpcowork-pass-back-prism-opacity, 0.58);
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-art {
+  position: absolute;
+  inset: 0;
+  width: 300px;
+  height: 422px;
+  z-index: 1;
+  pointer-events: none;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-orbit {
+  stroke: var(--tpcowork-pass-back-orbit, rgba(102, 142, 204, 0.3));
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-wave {
+  stroke: var(--tpcowork-pass-back-wave, rgba(98, 144, 214, 0.24));
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-gloss {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background: linear-gradient(128deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.04) 24%, transparent 48%, rgba(255, 255, 255, 0.03) 76%, rgba(255, 255, 255, 0.08) 100%);
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-content {
+  position: relative;
+  z-index: 3;
+  height: 100%;
+  padding: 0 21px;
+  display: flex;
+  flex-direction: column;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 42px;
+  padding-top: 2px;
+  flex: none;
+  pointer-events: none;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-brand {
+  font-size: calc(11.5px + 0px);
+  font-weight: 670;
+  letter-spacing: -0.03em;
+  color: var(--tpcowork-pass-textblue, #29466f);
+  white-space: nowrap;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-edition {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--tpcowork-pass-mono);
+  font-size: calc(6.6px + 0px);
+  font-weight: 500;
+  letter-spacing: 0.15em;
+  color: var(--tpcowork-pass-back-muted, #5673a0);
+  white-space: nowrap;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-edition i {
+  display: block;
+  width: 8px;
+  height: 4.5px;
+  background: repeating-linear-gradient(135deg, currentColor 0 1.4px, transparent 1.4px 2.8px);
+  opacity: 0.75;
 }
 body[data-tpcowork-ui] .tpcowork-pass-back-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-inline: 2px;
-  line-height: 1.3;
-  min-height: 32px;
+  min-height: 30px;
+  margin-top: 8px;
+  flex: none;
 }
 body[data-tpcowork-ui] .tpcowork-pass-back-head h2 {
   margin: 0;
-  font-size: calc(var(--tpcowork-pass-card-fz) + 8px);
+  font-size: calc(21px + (var(--tpcowork-pass-card-fz) - 14px) * 0.75);
   letter-spacing: -0.025em;
   font-weight: 670;
+  line-height: 1.25;
+  color: var(--tpcowork-pass-navy, #142b56);
 }
 body[data-tpcowork-ui] .tpcowork-pass-back-head svg {
-  width: 27px;
-  height: 27px;
+  width: 25px;
+  height: 25px;
 }
 body[data-tpcowork-ui] .tpcowork-pass-prefs {
   position: relative;
   display: grid;
-  gap: 19px;
-  margin-top: 19px;
+  gap: 14px;
+  margin-top: 15px;
 }
 body[data-tpcowork-ui] .tpcowork-pass-prefs[data-compact="true"] {
-  gap: 11px;
-  margin-top: 12px;
+  gap: 9px;
+  margin-top: 10px;
 }
 body[data-tpcowork-ui] .tpcowork-pass-prefs fieldset {
   border: 0;
@@ -1507,20 +1595,21 @@ body[data-tpcowork-ui] .tpcowork-pass-prefs fieldset {
 body[data-tpcowork-ui] .tpcowork-pass-prefs legend {
   float: left;
   display: flex;
-  gap: 7px;
+  gap: 6px;
   width: 100%;
   align-items: center;
-  height: 23px;
-  line-height: 1.3;
+  height: 19px;
+  line-height: 1.25;
   padding: 0 2px;
-  font-size: var(--tpcowork-pass-card-fz);
+  font-size: calc(12.5px + (var(--tpcowork-pass-card-fz) - 14px) * 0.5);
   font-weight: 590;
   color: var(--tpcowork-pass-navy, #142b56);
-  margin-bottom: 7px;
+  margin-bottom: 5px;
 }
 body[data-tpcowork-ui] .tpcowork-pass-prefs legend svg {
-  width: 17px;
-  height: 17px;
+  width: 15px;
+  height: 15px;
+  color: var(--tpcowork-pass-textblue, #29466f);
 }
 body[data-tpcowork-ui] .tpcowork-pass-options {
   display: grid;
@@ -1528,19 +1617,19 @@ body[data-tpcowork-ui] .tpcowork-pass-options {
   clear: both;
   gap: 3px;
   padding: 4px;
-  border-radius: 13px;
-  background: var(--tpcowork-pass-options-bg, #365d9a12);
-  box-shadow: var(--tpcowork-pass-options-shadow, inset 0 1px 1.5px #24396013, 0 1px 0 #ffffff99);
+  border-radius: 12px;
+  background: var(--tpcowork-pass-options-bg, rgba(54, 93, 154, 0.07));
+  box-shadow: var(--tpcowork-pass-options-shadow, inset 0 1px 1.5px rgba(36, 57, 96, 0.075), 0 1px 0 rgba(255, 255, 255, 0.72));
 }
 body[data-tpcowork-ui] .tpcowork-pass-options label {
   position: relative;
-  height: 39px;
+  height: 34px;
   cursor: pointer;
   touch-action: manipulation;
   min-width: 0;
 }
 body[data-tpcowork-ui] .tpcowork-pass-prefs[data-compact="true"] .tpcowork-pass-options label {
-  height: 34px;
+  height: 30px;
 }
 body[data-tpcowork-ui] .tpcowork-pass-options input {
   appearance: none;
@@ -1565,25 +1654,88 @@ body[data-tpcowork-ui] .tpcowork-pass-options span {
   gap: 5px;
   width: 100%;
   height: 100%;
-  font-weight: 490;
+  font-weight: 500;
   color: var(--tpcowork-pass-faded, #354e78);
-  font-size: calc(var(--tpcowork-pass-card-fz) - 1px);
+  font-size: calc(12.5px + (var(--tpcowork-pass-card-fz) - 14px) * 0.35);
   pointer-events: none;
-  border-radius: 9px;
-  transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
+  border-radius: 8.5px;
+  transition: color 0.14s, background-color 0.14s, box-shadow 0.14s;
 }
 body[data-tpcowork-ui] .tpcowork-pass-options label:hover input:not(:checked) + span {
-  background: var(--tpcowork-pass-option-hover, #ffffff66);
+  background: var(--tpcowork-pass-option-hover, rgba(255, 255, 255, 0.5));
 }
 body[data-tpcowork-ui] .tpcowork-pass-options input:checked + span {
   background: var(--tpcowork-pass-option-checked-bg, #ffffff);
-  box-shadow: 0 1px 2px #162a4a20, 0 3px 8px -3px #182f512e, inset 0 1px 0 #fff3;
+  box-shadow: var(--tpcowork-pass-option-checked-shadow, 0 1px 3px rgba(22, 42, 74, 0.12), 0 3px 8px -3px rgba(24, 47, 81, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.6));
   color: var(--tpcowork-pass-option-checked-ink, #193e7b);
   font-weight: 620;
 }
 body[data-tpcowork-ui] .tpcowork-pass-options input:focus-visible + span {
   outline: 2px solid var(--tpcowork-pass-focus, #285cd2);
   outline-offset: 1px;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-footer {
+  margin-top: auto;
+  padding: 10px 0 18px;
+  border-top: 1px solid var(--tpcowork-pass-hairline, #95b0d674);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: none;
+  pointer-events: none;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-code {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-barcode {
+  width: 66px;
+  height: 14px;
+  color: var(--tpcowork-pass-textblue, #29466f);
+  opacity: 0.85;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-serial {
+  font-family: var(--tpcowork-pass-mono);
+  font-size: calc(7.4px + 0px);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0.08em;
+  color: var(--tpcowork-pass-back-muted, #5673a0);
+  white-space: nowrap;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-stamp {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--tpcowork-pass-back-muted, #5673a0);
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-role {
+  font-size: calc(9px + (var(--tpcowork-pass-card-fz) - 14px) * 0.25);
+  font-weight: 540;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+body[data-tpcowork-ui] .tpcowork-guide:lang(en) .tpcowork-pass-back-role {
+  letter-spacing: 0;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-stamp-ring {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--tpcowork-pass-hairline, #95b0d674);
+  background: var(--tpcowork-pass-back-stamp-bg, rgba(255, 255, 255, 0.28));
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+body[data-tpcowork-ui] .tpcowork-pass-back-stamp-ring svg {
+  width: 14px;
+  height: 14px;
 }
 body[data-tpcowork-ui] .tpcowork-guide.tpcowork-guide-dragging .tpcowork-pass-stage,
 body[data-tpcowork-ui] .tpcowork-pass-stage.tpcowork-pass-stage-elevated {
