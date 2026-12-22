@@ -532,28 +532,100 @@
     "dark": "#c4daf7"
   },
   "--tpcowork-pass-back-bg": {
-    "light": "radial-gradient(ellipse 64% 23% at 100% 2%, #abdafba8, transparent), linear-gradient(151deg, #d7e8ff, #f9fbff 48%, #eff5ff)",
-    "dark": "radial-gradient(ellipse 64% 23% at 100% 2%, #286586a8, transparent), linear-gradient(151deg, #243d68, #1d2c46 48%, #1b2c44)"
+    "light": "radial-gradient(ellipse 92% 48% at 88% 12%, rgba(78, 138, 232, 0.34), transparent 62%), radial-gradient(ellipse 75% 42% at 14% 78%, rgba(45, 102, 196, 0.28), transparent 68%), linear-gradient(156deg, #163a7a 0%, #0d2658 46%, #08183a 100%)",
+    "dark": "radial-gradient(ellipse 85% 44% at 88% 10%, rgba(56, 114, 212, 0.24), transparent 60%), radial-gradient(ellipse 72% 40% at 14% 80%, rgba(28, 68, 140, 0.22), transparent 68%), linear-gradient(156deg, #0f2144 0%, #09152d 50%, #050c1b 100%)"
+  },
+  "--tpcowork-pass-back-shadow": {
+    "light": "inset 0 0 0 .85px rgba(176, 210, 255, 0.48), inset 0 0 0 2px rgba(255, 255, 255, 0.1), inset 0 -3px 6px rgba(2, 8, 24, 0.48), inset 0 2px 4px rgba(180, 218, 255, 0.2)",
+    "dark": "inset 0 0 0 .85px rgba(164, 198, 245, 0.4), inset 0 0 0 2px rgba(255, 255, 255, 0.08), inset 0 -3px 6px rgba(0, 0, 0, 0.56), inset 0 2px 4px rgba(154, 196, 250, 0.14)"
+  },
+  "--tpcowork-pass-back-inner-border": {
+    "light": "rgba(186, 218, 255, 0.14)",
+    "dark": "rgba(156, 196, 248, 0.11)"
+  },
+  "--tpcowork-pass-back-eye-border": {
+    "light": "rgba(186, 218, 255, 0.42)",
+    "dark": "rgba(150, 190, 245, 0.28)"
+  },
+  "--tpcowork-pass-back-ink": {
+    "light": "#f4f8ff",
+    "dark": "#edf4ff"
+  },
+  "--tpcowork-pass-back-brand": {
+    "light": "#e4f0ff",
+    "dark": "#dceaff"
+  },
+  "--tpcowork-pass-back-soft": {
+    "light": "#c9def8",
+    "dark": "#b6cceb"
+  },
+  "--tpcowork-pass-back-muted": {
+    "light": "#9ebfe8",
+    "dark": "#84a7d4"
+  },
+  "--tpcowork-pass-back-accent": {
+    "light": "#8bc0ff",
+    "dark": "#6ba8f5"
+  },
+  "--tpcowork-pass-back-accent-glow": {
+    "light": "0 0 12px rgba(139, 192, 255, 0.45)",
+    "dark": "0 0 12px rgba(107, 168, 245, 0.34)"
+  },
+  "--tpcowork-pass-back-chip-bg": {
+    "light": "rgba(10, 24, 56, 0.55)",
+    "dark": "rgba(6, 15, 36, 0.65)"
+  },
+  "--tpcowork-pass-back-chip-border": {
+    "light": "rgba(164, 206, 255, 0.24)",
+    "dark": "rgba(142, 184, 242, 0.2)"
+  },
+  "--tpcowork-pass-back-divider": {
+    "light": "rgba(164, 198, 245, 0.34)",
+    "dark": "rgba(142, 180, 235, 0.24)"
+  },
+  "--tpcowork-pass-back-barcode": {
+    "light": "rgba(212, 232, 255, 0.86)",
+    "dark": "rgba(192, 218, 252, 0.78)"
+  },
+  "--tpcowork-pass-back-art-opacity": {
+    "light": "1",
+    "dark": "0.78"
+  },
+  "--tpcowork-pass-back-focus": {
+    "light": "#8fc8ff",
+    "dark": "#90caff"
   },
   "--tpcowork-pass-options-bg": {
-    "light": "#365d9a12",
-    "dark": "#07142880"
+    "light": "rgba(7, 22, 54, 0.42)",
+    "dark": "rgba(4, 10, 22, 0.62)"
+  },
+  "--tpcowork-pass-options-border": {
+    "light": "rgba(152, 194, 248, 0.16)",
+    "dark": "rgba(128, 170, 230, 0.16)"
   },
   "--tpcowork-pass-options-shadow": {
-    "light": "inset 0 1px 1.5px #24396013, 0 1px 0 #ffffff99",
-    "dark": "inset 0 1px 1.5px #09122161, 0 1px 0 #ffffff1c"
+    "light": "inset 0 1px 2px rgba(3, 10, 28, 0.4)",
+    "dark": "inset 0 1px 2px rgba(0, 0, 0, 0.5)"
+  },
+  "--tpcowork-pass-option-ink": {
+    "light": "#c2d8f5",
+    "dark": "#abc3e4"
   },
   "--tpcowork-pass-option-hover": {
-    "light": "#ffffff66",
-    "dark": "#ffffff0d"
+    "light": "rgba(255, 255, 255, 0.08)",
+    "dark": "rgba(160, 200, 255, 0.08)"
   },
   "--tpcowork-pass-option-checked-bg": {
-    "light": "#ffffff",
-    "dark": "#375073"
+    "light": "#f4f8ff",
+    "dark": "#3b639e"
   },
   "--tpcowork-pass-option-checked-ink": {
-    "light": "#193e7b",
-    "dark": "#ffffff"
+    "light": "#0f2c64",
+    "dark": "#f4f9ff"
+  },
+  "--tpcowork-pass-option-checked-shadow": {
+    "light": "0 2px 6px rgba(3, 12, 34, 0.34), inset 0 1px 0 #ffffff",
+    "dark": "0 2px 6px rgba(0, 0, 0, 0.45), inset 0 0 0 0.5px rgba(190, 222, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22)"
   },
   "--tpcowork-search-match-bg": {
     "light": "rgba(255, 212, 59, 0.45)",

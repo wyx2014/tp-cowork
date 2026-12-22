@@ -117,6 +117,76 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   expect(canvasPixels.hardware).toBeGreaterThan(200)
   expect(canvasPixels.rim).toBeGreaterThan(50)
 
+  const assertBackLayout = async expectedMotto => {
+    const metrics = await guide.evaluate((el, motto) => {
+      const back = el.querySelector('[data-testid="guide-card-back"]')
+      if (!back) return null
+      const backRect = back.getBoundingClientRect()
+      const eyeRect = back.querySelector('.tpcowork-pass-eye')?.getBoundingClientRect()
+      const brandRect = back.querySelector('.tpcowork-pass-back-brand')?.getBoundingClientRect()
+      const editionRect = back.querySelector('.tpcowork-pass-back-edition')?.getBoundingClientRect()
+      const footer = back.querySelector('.tpcowork-pass-back-footer')
+      const footerRect = footer?.getBoundingClientRect()
+      const lastFs = back.querySelector('.tpcowork-pass-prefs fieldset:last-of-type')
+      const lastFsRect = lastFs?.getBoundingClientRect()
+      const decorSelectors = [
+        '.tpcowork-pass-back-art',
+        '.tpcowork-pass-back-top',
+        '.tpcowork-pass-back-dash',
+        '.tpcowork-pass-back-chip',
+        '.tpcowork-pass-back-footer',
+        '.tpcowork-pass-back-gloss',
+      ]
+      const decorAudit = decorSelectors.map(sel => {
+        const node = back.querySelector(sel)
+        return {
+          sel,
+          exists: Boolean(node),
+          ariaHidden: node?.getAttribute('aria-hidden') === 'true',
+          pointerNone: node ? getComputedStyle(node).pointerEvents === 'none' : false,
+        }
+      })
+      const truncatedOptions = [...back.querySelectorAll('.tpcowork-pass-options span')]
+        .filter(span => span.scrollWidth > span.clientWidth + 1)
+        .map(span => span.textContent?.trim())
+      const mottoEl = back.querySelector('.tpcowork-pass-back-motto')
+      const serialEl = back.querySelector('.tpcowork-pass-back-serial')
+      return {
+        decorValid: decorAudit.every(item => item.exists && item.ariaHidden && item.pointerNone),
+        hasOrbitStarMark: Boolean(
+          back.querySelector('.tpcowork-pass-back-orbit')
+          && back.querySelector('.tpcowork-pass-back-star')
+          && back.querySelector('.tpcowork-pass-back-watermark')
+          && back.querySelector('.tpcowork-pass-back-barcode'),
+        ),
+        motto: mottoEl?.textContent?.trim(),
+        expectedMotto: motto,
+        stamp: back.querySelector('.tpcowork-pass-back-meta-label')?.textContent?.trim(),
+        serial: serialEl?.textContent?.trim(),
+        clearOfSlot: Boolean(eyeRect && brandRect && editionRect && brandRect.right < eyeRect.left - 4 && editionRect.left > eyeRect.right + 4),
+        noCardOverflow: back.scrollHeight <= back.clientHeight + 1 && back.scrollWidth <= back.clientWidth + 1,
+        noOptionTruncate: truncatedOptions.length === 0,
+        noFooterOverlap: Boolean(lastFsRect && footerRect && lastFsRect.bottom <= footerRect.top - 4),
+        footerInside: Boolean(footerRect && footerRect.bottom <= backRect.bottom + 1 && footerRect.right <= backRect.right + 1),
+        noFooterClip: Boolean(mottoEl && serialEl && mottoEl.scrollWidth <= mottoEl.clientWidth + 1 && serialEl.scrollWidth <= serialEl.clientWidth + 1),
+      }
+    }, expectedMotto)
+    expect(metrics).toEqual({
+      decorValid: true,
+      hasOrbitStarMark: true,
+      motto: expectedMotto,
+      expectedMotto,
+      stamp: 'CREW PASS · 01 PARTNER',
+      serial: 'TP—001',
+      clearOfSlot: true,
+      noCardOverflow: true,
+      noOptionTruncate: true,
+      noFooterOverlap: true,
+      footerInside: true,
+      noFooterClip: true,
+    })
+  }
+
   const shot = async name => {
     await waitForPassSettled(page)
     await page.screenshot({ path: join(artifacts, `${name}.png`) })
@@ -357,6 +427,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   expect(new Set(optionFontSizes.font).size).toBe(1)
   expect(optionFontSizes.font[0]).toBe(optionFontSizes.theme[0])
   expect(optionFontSizes.font[0]).toBe(optionFontSizes.language[0])
+  await assertBackLayout('随时待命，专注此刻。')
   await shot('2-back-light-zh')
 
   // Switch language to English while staying on the back face.
@@ -367,6 +438,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await guide.locator(`input[name="tpcowork-guide-language"][value="${english}"]`).check()
   await expect.poll(() => guide.getByRole('heading', { level: 2 }).textContent()).toBe('Preferences')
   expect(await guide.getAttribute('data-guide-side')).toBe('back')
+  await assertBackLayout('Ready whenever you are.')
   await shot('3-back-light-en')
 
   // Flip to front in English to verify copy & capture screenshot, then flip back.
@@ -403,6 +475,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   const startSizeAfter = await guide.getByTestId('guide-start').evaluate(el => parseFloat(getComputedStyle(el).fontSize))
   expect(startSizeAfter).toBeGreaterThan(startSizeBefore)
   expect(await guide.getAttribute('data-guide-side')).toBe('back')
+  await assertBackLayout('随时待命，专注此刻。')
   await shot('5-back-dark-zh-16px')
 
   // Flip to front via Escape key in dark 16px mode.
@@ -416,6 +489,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
   await guide.locator(`input[name="tpcowork-guide-language"][value="${english}"]`).check()
   await expect.poll(() => guide.getByRole('heading', { level: 2 }).textContent()).toBe('Preferences')
+  await assertBackLayout('Ready whenever you are.')
   await shot('6b-back-dark-en-16px')
   await guide.getByTestId('guide-flip').click()
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
@@ -443,6 +517,12 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   expect(smallMetrics).toEqual({ noHorizontalOverflow: true, startVisible: true, flipVisible: true })
   await assertStartButtonLayout('和 TP Cowork 开工')
   await shot('7-front-dark-small-720x600')
+  await guide.getByTestId('guide-flip').click()
+  await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
+  await assertBackLayout('随时待命，专注此刻。')
+  await shot('7b-back-dark-small-720x600')
+  await guide.getByTestId('guide-flip').click()
+  await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
 
   await page.setViewportSize({ width: 420, height: 680 })
   await waitForPassSettled(page)
@@ -451,6 +531,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await shot('8a-front-dark-narrow-420x680')
   await guide.getByTestId('guide-flip').click()
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
+  await assertBackLayout('随时待命，专注此刻。')
   await shot('8-back-dark-narrow-420x680')
 
   // Restore standard viewport, ensure work process & developer mode were untouched, then finish.
