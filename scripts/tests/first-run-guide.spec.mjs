@@ -132,15 +132,62 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await assertStartButtonLayout('和 TP Cowork 开工')
   await shot('1-front-light-zh')
 
-  // Drag the badge downward to stretch the elastic lanyard, hold, then release and verify real upward rebound overshoot.
+  // Verify darwin -webkit-app-region: no-drag coverage, no native dragstart, and hit-testing across card, portrait, slot ring, and lanyard.
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-platform', 'darwin')
+    window.__passDragEvents = []
+    document.querySelector('[data-testid="guide-stage"]')?.addEventListener('dragstart', e => {
+      window.__passDragEvents.push({ defaultPrevented: e.defaultPrevented })
+    })
+  })
+  const hitAudit = await guide.evaluate(el => {
+    const front = el.querySelector('[data-testid="guide-card-front"]').getBoundingClientRect()
+    const grip = el.querySelector('[data-testid="guide-grip"]').getBoundingClientRect()
+    const dragStrip = el.querySelector('.tpcowork-guide-drag').getBoundingClientRect()
+    const stage = el.querySelector('[data-testid="guide-stage"]')
+    const check = (name, x, y) => {
+      const hit = document.elementFromPoint(x, y)
+      const cs = hit ? getComputedStyle(hit) : null
+      return {
+        name,
+        isGrip: hit?.getAttribute('data-testid') === 'guide-grip',
+        isFront: hit?.getAttribute('data-testid') === 'guide-card-front',
+        noDrag: cs?.getPropertyValue('-webkit-app-region') === 'no-drag',
+      }
+    }
+    return {
+      stageNoDrag: getComputedStyle(stage).getPropertyValue('-webkit-app-region') === 'no-drag',
+      hwPointerNone: getComputedStyle(el.querySelector('[data-testid="guide-hardware"]')).pointerEvents === 'none',
+      rimPointerNone: getComputedStyle(el.querySelector('[data-testid="guide-rim"]')).pointerEvents === 'none',
+      dragStripTop: dragStrip.top,
+      checks: [
+        check('lanyard', grip.left + grip.width / 2, 60),
+        check('slot-hole', front.left + front.width / 2, front.top + 20),
+        check('portrait-center', front.left + front.width / 2, front.top + front.height * 0.36),
+        check('lower-text', front.left + front.width / 2, front.top + front.height * 0.8),
+      ],
+    }
+  })
+  expect(hitAudit.stageNoDrag).toBe(true)
+  expect(hitAudit.hwPointerNone).toBe(true)
+  expect(hitAudit.rimPointerNone).toBe(true)
+  expect(hitAudit.checks).toEqual([
+    { name: 'lanyard', isGrip: true, isFront: false, noDrag: true },
+    { name: 'slot-hole', isGrip: true, isFront: false, noDrag: true },
+    { name: 'portrait-center', isGrip: false, isFront: true, noDrag: true },
+    { name: 'lower-text', isGrip: false, isFront: true, noDrag: true },
+  ])
+  await page.evaluate(() => { document.documentElement.removeAttribute('data-platform') })
+
+  // Drag the badge downward from the pet portrait center to stretch the elastic lanyard, hold, then release and verify real upward rebound overshoot.
   const frontBox = await guide.getByTestId('guide-card-front').boundingBox()
   expect(frontBox).toBeTruthy()
   const stage = guide.getByTestId('guide-stage')
   const restTransform = await guide.getByTestId('guide-card').evaluate(el => el.style.transform)
   const restHangY = Number(await stage.getAttribute('data-pass-hang-y'))
-  await page.mouse.move(frontBox.x + frontBox.width * 0.5, frontBox.y + frontBox.height * 0.45)
+  await page.mouse.move(frontBox.x + frontBox.width * 0.5, frontBox.y + frontBox.height * 0.36)
   await page.mouse.down()
-  await page.mouse.move(frontBox.x + frontBox.width * 0.5, frontBox.y + frontBox.height * 0.45 + 165, { steps: 12 })
+  await page.mouse.move(frontBox.x + frontBox.width * 0.5, frontBox.y + frontBox.height * 0.36 + 165, { steps: 12 })
   await expect.poll(async () => Number(await stage.getAttribute('data-pass-hang-y')) - restHangY, { timeout: 2500 }).toBeGreaterThan(75)
   const stretchedTransform = await guide.getByTestId('guide-card').evaluate(el => el.style.transform)
   expect(stretchedTransform).not.toBe(restTransform)
@@ -166,6 +213,41 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   expect(reboundMetrics.minY).toBeLessThan(restHangY - 25)
   await waitForPassSettled(page)
   expect(await guide.getAttribute('data-guide-side')).toBe('front')
+
+  // Drag from the lower text area, the cutout slot ring, and the lanyard strap body.
+  const textBox = await guide.getByTestId('guide-card-front').boundingBox()
+  await page.mouse.move(textBox.x + textBox.width * 0.5, textBox.y + textBox.height * 0.8)
+  await page.mouse.down()
+  await page.mouse.move(textBox.x + textBox.width * 0.5, textBox.y + textBox.height * 0.8 + 140, { steps: 10 })
+  await expect.poll(async () => Number(await stage.getAttribute('data-pass-hang-y')) - restHangY, { timeout: 2500 }).toBeGreaterThan(60)
+  await page.mouse.up()
+  await waitForPassSettled(page)
+  expect(await guide.getAttribute('data-guide-side')).toBe('front')
+
+  const slotBox = await guide.getByTestId('guide-card-front').boundingBox()
+  await page.mouse.move(slotBox.x + slotBox.width * 0.5, slotBox.y + 20)
+  await page.mouse.down()
+  await page.mouse.move(slotBox.x + slotBox.width * 0.5 + 90, slotBox.y + 110, { steps: 10 })
+  await expect.poll(async () => Math.hypot(
+    Number(await stage.getAttribute('data-pass-hang-x')),
+    Number(await stage.getAttribute('data-pass-hang-y')) - restHangY,
+  ), { timeout: 2500 }).toBeGreaterThan(50)
+  await page.mouse.up()
+  await waitForPassSettled(page)
+  expect(await guide.getAttribute('data-guide-side')).toBe('front')
+
+  const gripBox = await guide.getByTestId('guide-grip').boundingBox()
+  await page.mouse.move(gripBox.x + gripBox.width * 0.5, gripBox.y + 60)
+  await page.mouse.down()
+  await page.mouse.move(gripBox.x + gripBox.width * 0.5 + 90, gripBox.y + 150, { steps: 10 })
+  await expect.poll(async () => Math.hypot(
+    Number(await stage.getAttribute('data-pass-hang-x')),
+    Number(await stage.getAttribute('data-pass-hang-y')) - restHangY,
+  ), { timeout: 2500 }).toBeGreaterThan(50)
+  await page.mouse.up()
+  await waitForPassSettled(page)
+  expect(await guide.getAttribute('data-guide-side')).toBe('front')
+  expect(await page.evaluate(() => window.__passDragEvents)).toEqual([])
 
   // Drag the badge diagonally sideways and verify transform moves and settles cleanly.
   const sideBox = await guide.getByTestId('guide-card-front').boundingBox()
@@ -409,11 +491,42 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
     localStorage.getItem('tpcowork-locale-system'),
   ])).toEqual(['skipped', 'true'])
 
-  // Legacy incomplete storage state safely opens the partner pass and supports reduced motion.
+  // Legacy incomplete storage state safely opens the partner pass and supports dragging & crisp flips under reduced motion.
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.evaluate(() => localStorage.setItem('tpcowork.first-run-guide.v1', 'purpose'))
   await page.reload()
   await guide.waitFor()
+  const rmStage = guide.getByTestId('guide-stage')
+  const rmRestY = Number(await rmStage.getAttribute('data-pass-hang-y'))
+  const rmFrontBox = await guide.getByTestId('guide-card-front').boundingBox()
+  await page.mouse.move(rmFrontBox.x + rmFrontBox.width * 0.5, rmFrontBox.y + rmFrontBox.height * 0.36)
+  await page.mouse.down()
+  await page.mouse.move(rmFrontBox.x + rmFrontBox.width * 0.5, rmFrontBox.y + rmFrontBox.height * 0.36 + 150, { steps: 10 })
+  await expect.poll(async () => Number(await rmStage.getAttribute('data-pass-hang-y')) - rmRestY, { timeout: 2500 }).toBeGreaterThan(60)
+  expect(await guide.evaluate(el => el.classList.contains('tpcowork-guide-dragging'))).toBe(true)
+  await page.mouse.up()
+  expect(await guide.getAttribute('data-guide-side')).toBe('front')
+  expect(Number(await rmStage.getAttribute('data-pass-hang-y'))).toBeCloseTo(116, 0)
+  const rmIdleFrames = await page.evaluate(async () => {
+    let count = 0
+    const orig = window.requestAnimationFrame
+    window.requestAnimationFrame = cb => { count++; return orig.call(window, cb) }
+    await new Promise(resolve => setTimeout(resolve, 250))
+    window.requestAnimationFrame = orig
+    return count
+  })
+  expect(rmIdleFrames).toBe(0)
+  const rmGripBox = await guide.getByTestId('guide-grip').boundingBox()
+  await page.mouse.move(rmGripBox.x + rmGripBox.width * 0.5, rmGripBox.y + 60)
+  await page.mouse.down()
+  await page.mouse.move(rmGripBox.x + rmGripBox.width * 0.5 + 85, rmGripBox.y + 135, { steps: 10 })
+  await expect.poll(async () => Math.hypot(
+    Number(await rmStage.getAttribute('data-pass-hang-x')),
+    Number(await rmStage.getAttribute('data-pass-hang-y')) - rmRestY,
+  ), { timeout: 2500 }).toBeGreaterThan(45)
+  await page.mouse.up()
+  expect(await guide.getAttribute('data-guide-side')).toBe('front')
+  expect(Number(await rmStage.getAttribute('data-pass-hang-y'))).toBeCloseTo(116, 0)
   await guide.getByTestId('guide-flip').click()
   expect(await guide.getAttribute('data-guide-side')).toBe('back')
   await guide.getByTestId('guide-start').click()

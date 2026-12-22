@@ -1210,6 +1210,8 @@ body[data-tpcowork-ui] .tpcowork-pass-face {
   clip-path: url(#tpcowork-pass-cut);
   cursor: grab;
   touch-action: none;
+  -webkit-user-drag: none;
+  -webkit-app-region: no-drag;
   text-align: left;
   pointer-events: auto;
   color: var(--tpcowork-pass-navy, #142b56);
@@ -1604,6 +1606,7 @@ body[data-tpcowork-ui] .tpcowork-pass-grip {
   transform-origin: 50% 0;
   cursor: grab;
   touch-action: none;
+  -webkit-user-drag: none;
   -webkit-app-region: no-drag;
 }
 body[data-tpcowork-ui] .tpcowork-pass-actions {

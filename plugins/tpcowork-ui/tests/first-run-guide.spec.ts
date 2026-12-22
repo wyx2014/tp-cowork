@@ -335,3 +335,99 @@ it('simulates elastic pull-down bounce, entry drop, and 180° lanyard twist coup
   for (let i = 0; i < 240; i++) rig.step(1 / 60)
   expect(Math.abs((rig.sim.twist * 180) / Math.PI)).toBeLessThan(2)
 })
+
+it('keeps dragging live under prefers-reduced-motion, settles on release without accidental flip, and blocks native dragstart', () => {
+  const originalMatchMedia = window.matchMedia
+  const originalRAF = window.requestAnimationFrame
+  const originalCancelRAF = window.cancelAnimationFrame
+  const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+  const originalClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+  let nextFrameId = 1
+  const pendingFrames = new Map<number, FrameRequestCallback>()
+  const raf = vi.fn((cb: FrameRequestCallback) => {
+    const id = nextFrameId++
+    pendingFrames.set(id, cb)
+    return id
+  })
+  const cancelRaf = vi.fn((id: number) => { pendingFrames.delete(id) })
+  const flushFrames = (count: number, startNow: number) => {
+    let now = startNow
+    for (let i = 0; i < count; i++) {
+      now += 16
+      const batch = [...pendingFrames.values()]
+      pendingFrames.clear()
+      for (const cb of batch) cb(now)
+    }
+  }
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: query.includes('prefers-reduced-motion'),
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  })) as typeof window.matchMedia
+  window.requestAnimationFrame = raf
+  window.cancelAnimationFrame = cancelRaf
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1280 })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 820 })
+  try {
+    mountGuide()
+    const dialog = screen.getByTestId('first-run-guide')
+    const stage = screen.getByTestId('guide-stage')
+    const front = screen.getByTestId('guide-card-front')
+    const grip = screen.getByTestId('guide-grip')
+    const portrait = screen.getByTestId('guide-portrait')
+    const scene = dialog.querySelector('.tpcowork-pass-scene')!
+
+    // Grip precedes scene in DOM order so cutout slot hole and upper metal ring remain grabbable without blocking card face.
+    expect(Boolean(grip.compareDocumentPosition(scene) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(parseFloat(grip.style.height)).toBeGreaterThan(150)
+    expect(front.getAttribute('draggable')).toBe('false')
+    expect(portrait.getAttribute('draggable')).toBe('false')
+
+    const dragEvent = new Event('dragstart', { bubbles: true, cancelable: true })
+    front.dispatchEvent(dragEvent)
+    expect(dragEvent.defaultPrevented).toBe(true)
+
+    // Entry animation stays settled under reduced motion (zero queued frames).
+    expect(pendingFrames.size).toBe(0)
+    const restY = Number(stage.getAttribute('data-pass-hang-y'))
+    expect(restY).toBeCloseTo(116, 0)
+
+    vi.spyOn(front, 'getBoundingClientRect').mockReturnValue({
+      x: 490, y: 129, left: 490, top: 129, right: 790, bottom: 551, width: 300, height: 422, toJSON: () => ({}),
+    } as DOMRect)
+
+    // Dragging the card downward follows the pointer even when prefers-reduced-motion: reduce matches.
+    const t0 = performance.now()
+    fireEvent.pointerDown(front, { isPrimary: true, button: 0, pointerId: 1, clientX: 640, clientY: 280 })
+    fireEvent.pointerMove(stage, { isPrimary: true, button: 0, pointerId: 1, clientX: 640, clientY: 430 })
+    expect(dialog.classList.contains('tpcowork-guide-dragging')).toBe(true)
+    flushFrames(12, t0)
+    expect(Number(stage.getAttribute('data-pass-hang-y')) - restY).toBeGreaterThan(60)
+
+    // Releasing settles cleanly back to rest on the front face (never misclassified as a flip tap) with zero queued rAF.
+    fireEvent.pointerUp(stage, { isPrimary: true, button: 0, pointerId: 1, clientX: 640, clientY: 430 })
+    expect(dialog.classList.contains('tpcowork-guide-dragging')).toBe(false)
+    expect(dialog.getAttribute('data-guide-side')).toBe('front')
+    expect(Number(stage.getAttribute('data-pass-hang-y'))).toBeCloseTo(116, 0)
+    expect(pendingFrames.size).toBe(0)
+
+    // A stationary tap still flips immediately to the back face without queuing autonomous spin frames.
+    fireEvent.pointerDown(front, { isPrimary: true, button: 0, pointerId: 2, clientX: 640, clientY: 280 })
+    fireEvent.pointerUp(stage, { isPrimary: true, button: 0, pointerId: 2, clientX: 640, clientY: 280 })
+    expect(dialog.getAttribute('data-guide-side')).toBe('back')
+    expect(pendingFrames.size).toBe(0)
+  } finally {
+    window.matchMedia = originalMatchMedia
+    window.requestAnimationFrame = originalRAF
+    window.cancelAnimationFrame = originalCancelRAF
+    if (originalClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', originalClientWidth)
+    else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth
+    if (originalClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight)
+    else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+  }
+})

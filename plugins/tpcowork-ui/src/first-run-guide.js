@@ -1214,7 +1214,9 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         card.style.setProperty('--tpcowork-pass-light', String((p.dark ? 0.21 : 0.77) + 0.26 * Math.abs(u[2])));
         card.style.setProperty('--tpcowork-pass-shade1', String(passClamp(-offset * 0.19, 0, 0.23)));
         card.style.setProperty('--tpcowork-pass-shade2', String(passClamp(offset * 0.19, 0, 0.23)));
-        grip.style.height = `${Math.max(40, Math.hypot(x, y)).toFixed(1)}px`;
+        // Extend slightly past the pivot into the cutout slot hole and ring; grip sits behind scene
+        // so solid card areas keep handling drag + tap-to-flip while the gap/ring/hole grab smoothly.
+        grip.style.height = `${Math.max(40, Math.hypot(x, y) + 42).toFixed(1)}px`;
         grip.style.transform = `translateX(-32px) rotate(${(-Math.atan2(x, Math.max(1, y))).toFixed(4)}rad)`;
         // Keep the moving badge layer above the CTA buttons while stretched or bouncing across them.
         const displaced = Boolean(hand) || Math.hypot(x, y - PASS_REST) > 8;
@@ -1273,7 +1275,8 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       const stepFrame = now => {
         frame = 0;
         if (disposed) return;
-        if (reducedQuery.matches || !isVisibleSurface()) {
+        // Direct user-initiated drag stays live even under reduced motion; autonomous motion settles immediately.
+        if ((!hand && reducedQuery.matches) || !isVisibleSurface()) {
           settle();
           return;
         }
@@ -1295,7 +1298,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       };
 
       const play = () => {
-        if (reducedQuery.matches || !isVisibleSurface() || typeof win.requestAnimationFrame !== 'function') {
+        if ((!hand && reducedQuery.matches) || !isVisibleSurface() || typeof win.requestAnimationFrame !== 'function') {
           settle();
           return;
         }
@@ -1544,11 +1547,16 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         }
       };
 
+      const onDragStart = event => {
+        event.preventDefault();
+      };
+
       stage.addEventListener('pointerdown', onPointerDown);
       stage.addEventListener('pointermove', onPointerMove);
       stage.addEventListener('pointerup', onPointerRelease);
       stage.addEventListener('pointercancel', onPointerRelease);
       stage.addEventListener('lostpointercapture', onPointerRelease);
+      stage.addEventListener('dragstart', onDragStart);
       root.addEventListener('keydown', onKeyDown);
       win.addEventListener('blur', onWindowBlur);
       doc.addEventListener('visibilitychange', onVisibilityChange);
@@ -1598,6 +1606,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         stage.removeEventListener('pointerup', onPointerRelease);
         stage.removeEventListener('pointercancel', onPointerRelease);
         stage.removeEventListener('lostpointercapture', onPointerRelease);
+        stage.removeEventListener('dragstart', onDragStart);
         root.removeEventListener('keydown', onKeyDown);
         win.removeEventListener('blur', onWindowBlur);
         doc.removeEventListener('visibilitychange', onVisibilityChange);
@@ -1729,11 +1738,13 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
         h('div', { ref: spaceRef, className: 'tpcowork-pass-space' },
           h('div', { ref: castRef, className: 'tpcowork-pass-cast', 'aria-hidden': true }),
           h('canvas', { ref: rimRef, className: 'tpcowork-pass-rim', 'data-testid': 'guide-rim', 'aria-hidden': true }),
+          h('div', { ref: gripRef, className: 'tpcowork-pass-grip', 'data-testid': 'guide-grip', 'aria-hidden': true }),
           h('div', { className: 'tpcowork-pass-scene' },
             h('div', { ref: cardRef, className: 'tpcowork-pass-card', 'data-testid': 'guide-card' },
               h('button', {
                 ref: frontRef,
                 type: 'button',
+                draggable: false,
                 className: 'tpcowork-pass-face tpcowork-pass-front',
                 'data-testid': 'guide-card-front',
                 'aria-label': t('guideFrontLabel'),
@@ -1873,8 +1884,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
                     }),
                     h('span', null, t(`guideFont_${px}`))))))),
               h('span', { className: 'tpcowork-pass-ink-shade', 'aria-hidden': true })))),
-          h('canvas', { ref: hardwareRef, className: 'tpcowork-pass-hardware', 'data-testid': 'guide-hardware', 'aria-hidden': true }),
-          h('div', { ref: gripRef, className: 'tpcowork-pass-grip', 'data-testid': 'guide-grip', 'aria-hidden': true }))),
+          h('canvas', { ref: hardwareRef, className: 'tpcowork-pass-hardware', 'data-testid': 'guide-hardware', 'aria-hidden': true }))),
       h('div', { ref: actionsRef, className: 'tpcowork-pass-actions' },
         h('button', {
           type: 'button',
