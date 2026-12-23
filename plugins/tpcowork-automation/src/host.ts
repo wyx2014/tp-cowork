@@ -11,7 +11,7 @@ import { emitAutomationLog } from './diagnostic-log.ts'
 import { hostContribution } from './remote.ts'
 import { AutomationScheduler, systemClock } from './scheduler.ts'
 import { beginRunSchema, bindRunSchema, createSchema, deleteTaskSchema, finishRunSchema, runRequestSchema, skipScheduledRunSchema, taskRequestSchema, updateSchema } from './schemas.ts'
-import { DshAutomationExecutor, executorDependencies } from './executor.ts'
+import { DshAutomationExecutor, executorDependencies, folderKey } from './executor.ts'
 import { DshAutomationSessionCleanup, cleanupDependencies } from './cleanup.ts'
 import { registerAutomationTools } from './tools.ts'
 import { AutomationBindings } from './bindings.ts'
@@ -30,7 +30,7 @@ export { AutomationError } from './errors.ts'
 export { automationDomain } from './storage.ts'
 export { AutomationScheduler, systemClock } from './scheduler.ts'
 export { nextRunAt } from './recurrence.ts'
-export { DshAutomationExecutor, readAutomationOwnership } from './executor.ts'
+export { DshAutomationExecutor, folderKey, readAutomationOwnership } from './executor.ts'
 export type { AutomationOwnership } from './executor.ts'
 export { DshAutomationSessionCleanup } from './cleanup.ts'
 export { registerAutomationTools } from './tools.ts'
@@ -47,6 +47,19 @@ declare module '@deepseek-ai/cordis' {
 class AutomationChangesService extends TypertRemoteService {
   constructor(private readonly owner: Context) { super(owner, 'automationChanges') }
   watch(signal: AbortSignal) { return watchChanges(this.owner, signal) }
+}
+
+/** Structural slice of a candidate legacy default workspace evaluated before replacement. */
+export interface LegacyDefaultWorkspaceCandidate {
+  readonly id?: string | undefined
+  readonly path: string
+}
+
+interface WorkspaceRegistryWithRetentionGuard {
+  list?: () => readonly { readonly id: string; readonly path: string }[]
+  registerLegacyDefaultRetentionGuard?: (
+    guard: (workspace: LegacyDefaultWorkspaceCandidate) => boolean | Promise<boolean>,
+  ) => () => void
 }
 
 /** Persistence authority; the package plugin below owns scheduler composition and optional native transfer. */
@@ -77,9 +90,11 @@ export class AutomationService extends TypertRemoteService implements Automation
     this.initialized = ctx.effect(async () => {
       const store = await AutomationStore.open(ctx.storageDomain)
       this.store = store
+      let guardFiber: ReturnType<Context['inject']> | undefined
       try {
         const dispose = ctx.effect(() => async () => {
           this.stopping = true
+          await guardFiber?.dispose()
           const runtime = this.runtime
           this.runtime = undefined
           try {
@@ -97,8 +112,18 @@ export class AutomationService extends TypertRemoteService implements Automation
         })
         ctx.typert.register(hostContribution)
         new AutomationChangesService(ctx)
+        guardFiber = ctx.inject(['workspaceRegistry'], wsCtx => {
+          const registry = wsCtx.get('workspaceRegistry') as WorkspaceRegistryWithRetentionGuard | undefined
+          if (typeof registry?.registerLegacyDefaultRetentionGuard !== 'function') return
+          wsCtx.effect(() => registry.registerLegacyDefaultRetentionGuard!(workspace => {
+            const resolvedId = workspace.id ?? this.resolveWorkspaceIdByPath(registry, workspace.path)
+            return this.hasTaskForWorkspace(resolvedId === undefined ? workspace : { ...workspace, id: resolvedId })
+          }))
+        })
+        if (ctx.get('workspaceRegistry') !== undefined) await guardFiber
         return dispose
       } catch (error) {
+        await guardFiber?.dispose()
         this.stopping = true
         await store.close()
         throw error
@@ -106,6 +131,29 @@ export class AutomationService extends TypertRemoteService implements Automation
     })
   }
   async [Service.init](): Promise<void> { await this.initialized }
+
+  private resolveWorkspaceIdByPath(
+    registry: WorkspaceRegistryWithRetentionGuard,
+    path: string,
+    platform: NodeJS.Platform = process.platform,
+  ): string | undefined {
+    const trimmed = path.trim()
+    if (!trimmed || typeof registry.list !== 'function') return undefined
+    const key = folderKey(trimmed, platform)
+    return registry.list().find(item => folderKey(item.path, platform) === key)?.id
+  }
+
+  /** True when any persisted active task binds the candidate workspace by projectId or normalized workspacePath. */
+  hasTaskForWorkspace(workspace: LegacyDefaultWorkspaceCandidate, platform: NodeJS.Platform = process.platform): boolean {
+    if (this.closed || !this.store) return false
+    const targetPath = workspace.path.trim()
+    const targetKey = targetPath ? folderKey(targetPath, platform) : undefined
+    return this.store.list().some(task => {
+      if (workspace.id !== undefined && task.projectId === workspace.id) return true
+      const taskPath = task.workspacePath?.trim() ?? ''
+      return targetKey !== undefined && taskPath !== '' && folderKey(taskPath, platform) === targetKey
+    })
+  }
 
   private assertLive(): void {
     if (this.stopping) throw new AutomationError('service_stopping', '自动化服务正在停止。')

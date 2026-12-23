@@ -14,6 +14,12 @@ import { MemoryMediaPool, MemoryStorageBackend } from '../../../../deepseek-harn
 import { AutomationService } from '../src/host.ts'
 import { AutomationPage } from '../src/AutomationPage.tsx'
 import { AutomationEditor } from '../src/AutomationEditor.tsx'
+import {
+  AutomationProjectPicker,
+  DEFAULT_WORKSPACE_TITLE,
+  LEGACY_DEFAULT_WORKSPACE_TITLE,
+  formatWorkspaceTitle,
+} from '../src/AutomationProjectPicker.tsx'
 import { en, zh } from '../src/ui-locales.ts'
 import { getAutomationTemplates } from '../src/automation-templates.ts'
 import { AutomationCatalog, newDraft, isArchivedOneTimeTask } from '../src/ui-state.ts'
@@ -627,5 +633,41 @@ describe('catalog request lifetimes and date fields', () => {
     expect(wallTimeInstant('2031-01-01T08:00', 'Asia/Shanghai')).toBe('2031-01-01T00:00:00.000Z')
     expect(() => wallTimeInstant('2026-03-08T02:30', 'America/New_York')).toThrow()
     expect(wallTimeInstant('2026-10-25T02:30', 'Europe/Berlin')).toBe('2026-10-25T00:30:00.000Z')
+  })
+
+  it('localizes default and legacy default workspace names in AutomationProjectPicker while preserving custom titles', () => {
+    const tZh = (key: keyof typeof zh) => zh[key]
+    expect(formatWorkspaceTitle(DEFAULT_WORKSPACE_TITLE, tZh)).toBe('默认工作区')
+    expect(formatWorkspaceTitle(LEGACY_DEFAULT_WORKSPACE_TITLE, tZh)).toBe('旧默认工作区')
+    expect(formatWorkspaceTitle('产品研发', tZh)).toBe('产品研发')
+
+    expect(formatWorkspaceTitle(DEFAULT_WORKSPACE_TITLE, text)).toBe('Default workspace')
+    expect(formatWorkspaceTitle(LEGACY_DEFAULT_WORKSPACE_TITLE, text)).toBe('Previous default workspace')
+    expect(formatWorkspaceTitle('Product Dev', text)).toBe('Product Dev')
+
+    const projects = [
+      { id: WorkspaceId('ws-new'), name: DEFAULT_WORKSPACE_TITLE, path: '/docs/tpcowork/default-workspace' },
+      { id: WorkspaceId('ws-old'), name: LEGACY_DEFAULT_WORKSPACE_TITLE, path: '/docs/deepseek-harness/default-workspace' },
+      { id: WorkspaceId('ws-custom'), name: 'Custom Repo', path: '/work/custom' },
+    ]
+    const onPick = vi.fn()
+    render(<AutomationProjectPicker projects={projects} selectedId={WorkspaceId('ws-old')} disabled={false} t={tZh} onPick={onPick} />)
+    const trigger = screen.getByRole('button', { name: zh.selectProject })
+    expect(trigger.textContent).toContain('旧默认工作区')
+    expect(trigger.getAttribute('title')).toBe('旧默认工作区 · /docs/deepseek-harness/default-workspace')
+    fireEvent.click(trigger)
+    expect(screen.getByRole('menuitem', { name: '默认工作区' })).toBeDefined()
+    expect(screen.getByRole('menuitem', { name: '旧默认工作区' })).toBeDefined()
+    expect(screen.getByRole('menuitem', { name: 'Custom Repo' })).toBeDefined()
+    cleanup()
+
+    render(<AutomationProjectPicker projects={projects} selectedId={WorkspaceId('ws-new')} disabled={false} t={text} onPick={onPick} />)
+    const enTrigger = screen.getByRole('button', { name: en.selectProject })
+    expect(enTrigger.textContent).toContain('Default workspace')
+    expect(enTrigger.getAttribute('title')).toBe('Default workspace · /docs/tpcowork/default-workspace')
+    fireEvent.click(enTrigger)
+    expect(screen.getByRole('menuitem', { name: 'Default workspace' })).toBeDefined()
+    expect(screen.getByRole('menuitem', { name: 'Previous default workspace' })).toBeDefined()
+    expect(screen.getByRole('menuitem', { name: 'Custom Repo' })).toBeDefined()
   })
 })

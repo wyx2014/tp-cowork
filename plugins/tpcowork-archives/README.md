@@ -38,8 +38,7 @@ shows them again. Nothing is deleted either way.
   conversation, and such a conversation keeps running in the background instead of being stopped. A session whose folder
   has never been added as a workspace (for example one created outside TP Cowork) is reachable only by adding its folder.
 
-- **Client** (`src/client.tsx`): reads the Workspace archive set and Session list live, and unarchives through the
-  Workspace service.
+- **Client** (`src/client.tsx`): reads the Workspace archive set and Session list live, localizes the language-neutral `default-workspace` and `legacy-default-workspace` workspace titles in archive group headings and project filters while preserving custom titles, and unarchives through the Workspace service.
 - **Host** (`src/host.ts`): the `archiveManager` Remote and the auto-archive scan. `list()` returns the archived sessions still stored with
   their creation times; `remove(ids)` deletes each still-archived session and its subagent sessions through
   `sessionPersistence.delete`, then tells clients the session left the list.

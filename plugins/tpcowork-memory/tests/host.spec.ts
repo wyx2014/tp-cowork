@@ -3,7 +3,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { apply } from '../src/host.ts'
+import { Context } from '@deepseek-ai/cordis'
+import * as MemoryPlugin from '../src/host.ts'
+import { apply, type DefaultWorkspaceMigrationRecord } from '../src/host.ts'
 import { MemoryStore, memoryRoot } from '../src/store.ts'
 
 type Handler = (...args: any[]) => any
@@ -12,7 +14,12 @@ let home: string
 beforeEach(async () => { home = await mkdtemp(join(tmpdir(), 'tpcm-host-')); process.env.DSH_HOME = home })
 afterEach(async () => { delete process.env.DSH_HOME; await rm(home, { recursive: true, force: true }) })
 
-type Options = { enabled?: boolean; extraction?: boolean }
+type Options = {
+  enabled?: boolean
+  extraction?: boolean
+  migration?: DefaultWorkspaceMigrationRecord
+  injectWorkspaceRegistry?: boolean
+}
 function mount(options: Options = {}, reply = '{"save":[],"delete":[]}') {
   let enabled = options.enabled ?? true
   const tools = new Map<string, any>()
@@ -20,7 +27,11 @@ function mount(options: Options = {}, reply = '{"save":[],"delete":[]}') {
   const handlers = new Map<string, Handler[]>()
   const disposers: (() => void)[] = []
   const calls: any[] = []
-  const ctx = {
+  const warns: unknown[][] = []
+  const workspaceRegistry = options.migration === undefined
+    ? undefined
+    : { getDefaultWorkspaceMigration: () => options.migration }
+  const ctx: Record<string, any> = {
     tools: { register: (tool: any) => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
     systemPrompt: { section: (section: any) => { sections.push(section); return () => sections.splice(sections.indexOf(section), 1) } },
     llm: {
@@ -37,15 +48,20 @@ function mount(options: Options = {}, reply = '{"save":[],"delete":[]}') {
     },
     on: (name: string, handler: Handler) => { handlers.set(name, [...handlers.get(name) ?? [], handler]) },
     effect: (setup: () => () => void) => { disposers.push(setup()) },
+    get: (name: string) => name === 'workspaceRegistry' && !options.injectWorkspaceRegistry ? workspaceRegistry : undefined,
     // The catalog Remote needs Typert, which this unit fake does not provide.
-    inject: () => {},
-    logger: { warn: () => {}, debug: () => {} },
+    inject: (deps: string[], callback: (scope: any) => void) => {
+      if (options.injectWorkspaceRegistry && deps.includes('workspaceRegistry') && workspaceRegistry) {
+        callback({ get: (name: string) => name === 'workspaceRegistry' ? workspaceRegistry : undefined })
+      }
+    },
+    logger: { warn: (...args: unknown[]) => { warns.push(args) }, debug: () => {} },
   }
   // The Settings switch is a live volatile reference; the loader announces each change.
   apply(ctx as never, { enabled: { get: () => enabled } as never, extraction: options.extraction ?? true, extractionMaxTokens: 2048, extractionTimeoutMs: 60_000 })
   const emit = (name: string, ...args: unknown[]) => Promise.all((handlers.get(name) ?? []).map(handler => handler(...args)))
   const setEnabled = (value: boolean) => { enabled = value; return emit('loader/volatile-update') }
-  return { tools, sections, handlers, calls, emit, setEnabled, dispose: () => disposers.forEach(dispose => dispose()) }
+  return { tools, sections, handlers, calls, warns, emit, setEnabled, dispose: () => disposers.forEach(dispose => dispose()) }
 }
 
 function session(cwd = '/work/app', origin?: 'subagent') {
@@ -193,5 +209,118 @@ describe('memory plugin', () => {
     await off.emit('session/event', s, completed)
     await settle()
     expect(off.calls).toHaveLength(0)
+  })
+
+  it('migrates legacy default workspace memories on workspace/default-migrated event before the first prompt', async () => {
+    const legacyPath = '/docs/deepseek-harness/default-workspace'
+    const nextPath = '/docs/tpcowork/default-workspace'
+    await new MemoryStore(memoryRoot(home, legacyPath)).save(
+      { name: 'meeting-notes', description: 'Summarize action items first', type: 'feedback', body: 'Put action items on top.' },
+      'legacy-s1',
+    )
+    const mounted = mount()
+    await mounted.emit('workspace/default-migrated', {
+      fromWorkspaceId: 'ws-legacy',
+      fromPath: legacyPath,
+      toWorkspaceId: 'ws-new',
+      toPath: nextPath,
+      mode: 'archived',
+      migratedAt: '2026-12-23T09:00:00.000Z',
+    })
+    const prompt = { id: 'u1' }
+    const preStep = mounted.handlers.get('agent/pre-step')![0]!
+    const decision = await preStep(
+      { agent: { session: session(nextPath) }, messages: [prompt], step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages: [prompt] }),
+    )
+    expect(decision.messages).toHaveLength(2)
+    expect(decision.messages[1].content[0].text).toContain('- [meeting-notes](meeting-notes.md) — Summarize action items first')
+    expect(await new MemoryStore(memoryRoot(home, legacyPath)).read('meeting-notes')).toContain('Put action items on top.')
+    mounted.dispose()
+  })
+
+  it('catches up memory migration on startup via workspaceRegistry.getDefaultWorkspaceMigration (direct and injected)', async () => {
+    const legacyPath = '/docs/deepseek-harness/default-workspace'
+    const nextPath = '/docs/tpcowork/default-workspace'
+    await new MemoryStore(memoryRoot(home, legacyPath)).save(
+      { name: 'tone-rule', description: 'Keep replies concise', type: 'user', body: 'Concise tone.' },
+      'legacy-s1',
+    )
+    const migration: DefaultWorkspaceMigrationRecord = {
+      fromWorkspaceId: 'ws-legacy',
+      fromPath: legacyPath,
+      toWorkspaceId: 'ws-new',
+      toPath: nextPath,
+      mode: 'archived',
+      migratedAt: '2026-12-23T09:00:00.000Z',
+    }
+    const mounted = mount({ migration, injectWorkspaceRegistry: true })
+    await vi.waitFor(async () => {
+      expect(await new MemoryStore(memoryRoot(home, nextPath)).read('tone-rule')).toContain('Concise tone.')
+    })
+    mounted.dispose()
+  })
+
+  it('logs a warning instead of failing startup if migration encounters an I/O error', async () => {
+    const legacyPath = '/docs/deepseek-harness/default-workspace'
+    const nextPath = '/docs/tpcowork/default-workspace'
+    // Put a regular file where $DSH_HOME/tpcowork/memory-default-workspace-migrated.json parent directory would live.
+    await new MemoryStore(memoryRoot(home, legacyPath)).save(
+      { name: 'safe-fact', description: 'Should not crash boot', type: 'user', body: 'Body.' },
+      's1',
+    )
+    const readFileSpy = vi.spyOn(MemoryStore.prototype, 'index')
+    const mounted = mount()
+    // Pass a non-directory path as DSH_HOME? Trigger error via invalid migration marker directory collision:
+    // Create a file at join(home, 'tpcowork') so reading/writing marker throws ENOTDIR.
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(join(home, 'tpcowork'), 'blocking file')
+    await mounted.emit('workspace/default-migrated', {
+      fromWorkspaceId: 'ws-legacy',
+      fromPath: legacyPath,
+      toWorkspaceId: 'ws-new',
+      toPath: nextPath,
+      mode: 'archived',
+      migratedAt: '2026-12-23T09:00:00.000Z',
+    })
+    await vi.waitFor(() => expect(mounted.warns.length).toBeGreaterThan(0))
+    readFileSpy.mockRestore()
+    mounted.dispose()
+  })
+
+  it('activates cleanly under real Cordis when workspaceRegistry is absent or arrives later', async () => {
+    const legacyPath = '/docs/deepseek-harness/default-workspace'
+    const nextPath = '/docs/tpcowork/default-workspace'
+    await new MemoryStore(memoryRoot(home, legacyPath)).save(
+      { name: 'cordis-fact', description: 'Migrated via real Cordis inject', type: 'project', body: 'Cordis real context.' },
+      's1',
+    )
+    const ctx = new Context()
+    try {
+      ctx.provide('tools' as never, { register: () => () => {} } as never)
+      ctx.provide('systemPrompt' as never, { section: () => () => {} } as never)
+      ctx.provide('llm' as never, {} as never)
+
+      // Mount before workspaceRegistry exists — must NOT throw Cordis's "cannot get property without inject".
+      await expect(ctx.plugin(MemoryPlugin, { enabled: true })).resolves.toBeDefined()
+
+      // Provide workspaceRegistry afterwards — ctx.inject(['workspaceRegistry']) catches up migration automatically.
+      ctx.provide('workspaceRegistry' as never, {
+        getDefaultWorkspaceMigration: () => ({
+          fromWorkspaceId: 'ws-legacy',
+          fromPath: legacyPath,
+          toWorkspaceId: 'ws-new',
+          toPath: nextPath,
+          mode: 'archived',
+          migratedAt: '2026-12-23T09:00:00.000Z',
+        }),
+      } as never)
+
+      await vi.waitFor(async () => {
+        expect(await new MemoryStore(memoryRoot(home, nextPath)).read('cordis-fact')).toContain('Cordis real context.')
+      })
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })

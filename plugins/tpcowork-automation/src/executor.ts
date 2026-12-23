@@ -1,6 +1,6 @@
 /** Independent DSH Agent lifecycles and read-only, exact-turn recovery. */
 import { randomUUID } from 'node:crypto'
-import { resolve } from 'node:path'
+import { posix, win32 } from 'node:path'
 import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
@@ -85,9 +85,9 @@ function hostLocale(): string {
 }
 
 /** Folder identity for matching a task's saved directory to a registered project (case-insensitive on Windows). */
-function folderKey(path: string): string {
-  const absolute = resolve(path).replace(/[\\/]+$/, '')
-  return process.platform === 'win32' ? absolute.toLowerCase() : absolute
+export function folderKey(path: string, platform: NodeJS.Platform = process.platform): string {
+  const absolute = (platform === 'win32' ? win32 : posix).resolve(path).replace(/[\\/]+$/, '')
+  return platform === 'win32' ? absolute.toLowerCase() : absolute
 }
 
 function unavailable(signal: AbortSignal): AutomationRunOutcome {

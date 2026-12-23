@@ -130,18 +130,28 @@ export const css = `
 @keyframes tpm-spin { to { transform: rotate(360deg); } }
 `
 
+export const DEFAULT_WORKSPACE_TITLE = 'default-workspace'
+export const LEGACY_DEFAULT_WORKSPACE_TITLE = 'legacy-default-workspace'
+
+/** Map language-neutral default workspace titles to the active UI language, preserving custom names verbatim. */
+export function formatWorkspaceLabel(label: string, t: Translate): string {
+  if (label === DEFAULT_WORKSPACE_TITLE) return t('defaultWorkspace')
+  if (label === LEGACY_DEFAULT_WORKSPACE_TITLE) return t('legacyDefaultWorkspace')
+  return label
+}
+
 /** The workspace picker: a pill button opening the list of workspaces that hold memories. */
 function ScopeMenu({ t, workspaces, selected, onSelect }: { t: Translate; workspaces: MemoryWorkspaceSummary[]; selected: MemoryWorkspaceSummary; onSelect: (id: string) => void }) {
   const [open, setOpen] = useState(false)
   const items: MenuEntry[] = [
     { type: 'label', id: 'workspaces', text: t('workspaces') },
-    ...workspaces.map(workspace => ({ id: workspace.id, label: workspace.label, icon: <FolderIcon /> })),
+    ...workspaces.map(workspace => ({ id: workspace.id, label: formatWorkspaceLabel(workspace.label, t), icon: <FolderIcon /> })),
   ]
   return <Menu open={open} onClose={() => setOpen(false)} items={items} selectedId={selected.id} portal align="start"
     onSelect={id => { setOpen(false); onSelect(id) }}
     anchor={<button type="button" className="tpm-scope" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       <FolderIcon />
-      <span className="tpm-scope-label">{selected.label}</span>
+      <span className="tpm-scope-label">{formatWorkspaceLabel(selected.label, t)}</span>
       <ChevronIcon />
     </button>} />
 }
