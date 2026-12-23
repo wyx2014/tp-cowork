@@ -1,4 +1,9 @@
-/** Orca-style bottom-right minimizable client update card, corner pill, release notes dialog, and centered force-update lock modal. */
+/** Plan A bottom-left client update card/pill (docked inside the expanded sidebar right above the account footer,
+ * falling back to fixed bottom-left when collapsed/hidden/absent), release notes dialog, and centered force-update lock modal. */
+const MIN_SIDEBAR_DOCK_WIDTH = 180;
+const MIN_SIDEBAR_DOCK_HEIGHT = 240;
+const SIDEBAR_INSET_PX = 10;
+
 function formatFileSize(bytes) {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
@@ -30,7 +35,202 @@ function resolveUpdateErrorKey(code) {
   return 'updateErrorGeneric';
 }
 
-export function createUpdateCard(React, createPortal, primitives, { FloatingToastStack }) {
+function isElementVisible(element, win) {
+  if (!element || !element.isConnected || element.hidden) return false;
+  const style = win?.getComputedStyle?.(element);
+  if (!style) return true;
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
+  if (style.opacity !== '' && Number(style.opacity) === 0) return false;
+  return true;
+}
+
+function readElementRect(element) {
+  if (!element || typeof element.getBoundingClientRect !== 'function') {
+    return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
+  }
+  return element.getBoundingClientRect();
+}
+
+function hasLayoutGeometry(doc, elements) {
+  const rootRect = readElementRect(doc?.documentElement);
+  if (rootRect.width > 0 || rootRect.height > 0) return true;
+  for (const el of elements) {
+    if (!el) continue;
+    const rect = readElementRect(el);
+    if (rect.width > 0 || rect.height > 0) return true;
+  }
+  return false;
+}
+
+function parseExplicitWidth(element) {
+  const raw = element?.style?.width;
+  if (typeof raw !== 'string' || !raw.endsWith('px')) return null;
+  const value = Number.parseFloat(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
+function syncSlotHorizontalInsets(slotEl, sidebar, container, win) {
+  const readPad = el => {
+    const style = el && win?.getComputedStyle ? win.getComputedStyle(el) : null;
+    return {
+      left: style ? (Number.parseFloat(style.paddingLeft) || 0) : 0,
+      right: style ? (Number.parseFloat(style.paddingRight) || 0) : 0,
+    };
+  };
+  const sidebarPad = readPad(sidebar);
+  const containerPad = container && container !== sidebar ? readPad(container) : { left: 0, right: 0 };
+  const marginLeft = `${SIDEBAR_INSET_PX - (sidebarPad.left + containerPad.left)}px`;
+  const marginRight = `${SIDEBAR_INSET_PX - (sidebarPad.right + containerPad.right)}px`;
+  if (slotEl.style.marginLeft !== marginLeft) slotEl.style.marginLeft = marginLeft;
+  if (slotEl.style.marginRight !== marginRight) slotEl.style.marginRight = marginRight;
+}
+
+function findWorkspaceSidebar(scope, classes) {
+  if (classes?.sidebar?.root) {
+    const byClass = scope.querySelector(`.${classes.sidebar.root}`);
+    if (byClass) return byClass;
+  }
+  const explicit = scope.querySelector('[data-tpcowork-sidebar]');
+  if (explicit) return explicit;
+  const launchers = scope.querySelectorAll('.tpcowork-settings-launcher');
+  for (const launcher of launchers) {
+    if (launcher.closest('[role="dialog"]')) continue;
+    const settingsSlot = launcher.closest('[data-slot="sidebar.settings"]');
+    const sidebarCandidate = settingsSlot?.parentElement?.parentElement?.parentElement
+      ?? launcher.closest('aside, [data-sidebar]');
+    if (sidebarCandidate) return sidebarCandidate;
+  }
+  return null;
+}
+
+function findSidebarFooterInsertion(sidebarRoot, classes) {
+  const footArea = classes?.sidebar?.footArea ? sidebarRoot.querySelector(`.${classes.sidebar.footArea}`) : null;
+  const settingsArea = classes?.sidebar?.settingsArea ? sidebarRoot.querySelector(`.${classes.sidebar.settingsArea}`) : null;
+  if (footArea && settingsArea && settingsArea.parentNode === footArea) {
+    return { container: footArea, before: settingsArea };
+  }
+  if (footArea && footArea.parentNode === sidebarRoot) {
+    return { container: sidebarRoot, before: footArea };
+  }
+  const explicitFooter = sidebarRoot.querySelector('[data-tpcowork-sidebar-footer]');
+  if (explicitFooter && explicitFooter.parentNode) {
+    return { container: explicitFooter.parentNode, before: explicitFooter };
+  }
+  const launcher = sidebarRoot.querySelector('.tpcowork-settings-launcher');
+  if (launcher) {
+    const settingsSlot = launcher.closest('[data-slot="sidebar.settings"]');
+    const area = settingsSlot?.parentElement;
+    if (area && area.parentNode && sidebarRoot.contains(area.parentNode)) {
+      return { container: area.parentNode, before: area };
+    }
+    let child = launcher;
+    while (child.parentElement && child.parentElement !== sidebarRoot) {
+      child = child.parentElement;
+    }
+    if (child.parentElement === sidebarRoot) {
+      return { container: sidebarRoot, before: child };
+    }
+  }
+  return null;
+}
+
+function resolveSidebarDockTarget(doc, markerEl, classes) {
+  if (!doc || !doc.body) return null;
+  const win = doc.defaultView;
+
+  // When the full-window Settings overlay is open, dock into its wide sidebar above the shared account footer
+  // rather than remaining behind Settings in the covered workspace sidebar.
+  const settingsDialog = doc.querySelector('[data-shortcut-modal="settings"], [data-tpcowork-settings-chrome]');
+  if (settingsDialog && isElementVisible(settingsDialog, win)) {
+    const nav = (classes?.settings?.nav && settingsDialog.querySelector(`.${classes.settings.nav}`))
+      || settingsDialog.querySelector('nav');
+    const footer = nav?.querySelector('.tpcowork-settings-footer');
+    if (nav && footer && footer.parentNode === nav && isElementVisible(nav, win) && isElementVisible(footer, win)) {
+      const navRect = readElementRect(nav);
+      const footerRect = readElementRect(footer);
+      if (hasLayoutGeometry(doc, [settingsDialog, nav, footer])) {
+        if (navRect.width >= MIN_SIDEBAR_DOCK_WIDTH
+          && navRect.height >= MIN_SIDEBAR_DOCK_HEIGHT
+          && footerRect.height > 0) {
+          return {
+            kind: 'settings-sidebar',
+            container: nav,
+            before: footer,
+            sidebar: nav,
+            observe: [settingsDialog, nav],
+          };
+        }
+      } else {
+        const inlineW = parseExplicitWidth(nav);
+        if (inlineW === null || inlineW >= MIN_SIDEBAR_DOCK_WIDTH) {
+          return {
+            kind: 'settings-sidebar',
+            container: nav,
+            before: footer,
+            sidebar: nav,
+            observe: [settingsDialog, nav],
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  const frame = (classes?.frame?.frame && markerEl?.closest?.(`.${classes.frame.frame}`))
+    || markerEl?.closest?.('[data-sidebar-collapsed]')
+    || (classes?.frame?.frame && doc.querySelector(`.${classes.frame.frame}`))
+    || doc.querySelector('[data-sidebar-collapsed]');
+  const scope = frame ?? doc;
+  const sidebarRoot = findWorkspaceSidebar(scope, classes);
+  if (!sidebarRoot) return null;
+
+  const collapseHost = frame ?? sidebarRoot.closest('[data-sidebar-collapsed]');
+  const frameCollapsed = collapseHost?.getAttribute?.('data-sidebar-collapsed');
+  if (frameCollapsed !== null && frameCollapsed !== undefined && frameCollapsed !== 'false') return null;
+  if (sidebarRoot.getAttribute('data-collapsed') === 'true' || sidebarRoot.getAttribute('data-sidebar-collapsed') === 'true') {
+    return null;
+  }
+  if (classes?.sidebar?.collapsed && sidebarRoot.classList.contains(classes.sidebar.collapsed)) return null;
+  if (classes?.sidebar?.fading && sidebarRoot.classList.contains(classes.sidebar.fading)) return null;
+
+  const launcher = sidebarRoot.querySelector('.tpcowork-settings-launcher');
+  if (launcher?.getAttribute('data-collapsed') === 'true') return null;
+
+  const sidebarCol = (classes?.frame?.sidebarCol && sidebarRoot.closest(`.${classes.frame.sidebarCol}`)) || null;
+  if (sidebarCol && !isElementVisible(sidebarCol, win)) return null;
+  if (!isElementVisible(sidebarRoot, win)) return null;
+
+  const insertion = findSidebarFooterInsertion(sidebarRoot, classes);
+  if (!insertion || !isElementVisible(insertion.container, win) || !isElementVisible(insertion.before, win)) {
+    return null;
+  }
+
+  const sidebarRect = readElementRect(sidebarRoot);
+  const colRect = sidebarCol ? readElementRect(sidebarCol) : null;
+  const beforeRect = readElementRect(insertion.before);
+  if (hasLayoutGeometry(doc, [frame, sidebarCol, sidebarRoot, insertion.before])) {
+    const visibleWidth = colRect && (colRect.width > 0 || colRect.height > 0)
+      ? Math.min(colRect.width, sidebarRect.width)
+      : sidebarRect.width;
+    if (visibleWidth < MIN_SIDEBAR_DOCK_WIDTH) return null;
+    if (sidebarRect.height < MIN_SIDEBAR_DOCK_HEIGHT) return null;
+    if (beforeRect.height <= 0) return null;
+    if (sidebarRect.right <= 0 || (win?.innerWidth > 0 && sidebarRect.left >= win.innerWidth)) return null;
+  } else {
+    const inlineW = parseExplicitWidth(sidebarCol) ?? parseExplicitWidth(sidebarRoot);
+    if (inlineW !== null && inlineW < MIN_SIDEBAR_DOCK_WIDTH) return null;
+  }
+
+  return {
+    kind: 'sidebar',
+    container: insertion.container,
+    before: insertion.before,
+    sidebar: sidebarRoot,
+    observe: [frame, sidebarCol, sidebarRoot, insertion.container].filter(Boolean),
+  };
+}
+
+export function createUpdateCard(React, createPortal, primitives, { FloatingToastStack }, classes = null) {
   const h = React.createElement;
   const { acquireOverlayInert, Modal, Button } = primitives;
 
@@ -38,6 +238,12 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
     width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
     strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true,
   }, h('line', { x1: 3.5, y1: 8, x2: 12.5, y2: 8 }));
+
+  const expandChevronIcon = () => h('svg', {
+    width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.85, strokeLinecap: 'round', strokeLinejoin: 'round',
+    className: 'tpcowork-update-pill-chevron', 'aria-hidden': true,
+  }, h('polyline', { points: '4 10 8 6 12 10' }));
 
   const spinnerIcon = () => h('svg', {
     width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
@@ -338,10 +544,37 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
     notesSection));
   }
 
+  function collectObservedElements(doc, markerEl, classes) {
+    const observed = new Set();
+    if (doc.documentElement) observed.add(doc.documentElement);
+    const settingsDialog = doc.querySelector('[data-shortcut-modal="settings"], [data-tpcowork-settings-chrome]');
+    if (settingsDialog) {
+      observed.add(settingsDialog);
+      const nav = (classes?.settings?.nav && settingsDialog.querySelector(`.${classes.settings.nav}`))
+        || settingsDialog.querySelector('nav');
+      if (nav) observed.add(nav);
+    }
+    const frame = (classes?.frame?.frame && markerEl?.closest?.(`.${classes.frame.frame}`))
+      || markerEl?.closest?.('[data-sidebar-collapsed]')
+      || (classes?.frame?.frame && doc.querySelector(`.${classes.frame.frame}`))
+      || doc.querySelector('[data-sidebar-collapsed]');
+    if (frame) observed.add(frame);
+    const sidebarRoot = findWorkspaceSidebar(frame ?? doc, classes);
+    if (sidebarRoot) {
+      observed.add(sidebarRoot);
+      const sidebarCol = classes?.frame?.sidebarCol ? sidebarRoot.closest(`.${classes.frame.sidebarCol}`) : null;
+      if (sidebarCol) observed.add(sidebarCol);
+    }
+    return observed;
+  }
+
   return function UpdateCard({ account, controller, t }) {
     const accountState = React.useSyncExternalStore(account.subscribe, account.getSnapshot, account.getSnapshot);
     const { host, ui } = React.useSyncExternalStore(controller.source.subscribe, controller.source.getSnapshot, controller.source.getSnapshot);
     const [docVisible, setDocVisible] = React.useState(() => (typeof document === 'undefined' ? true : document.visibilityState === 'visible'));
+    const markerRef = React.useRef(null);
+    const slotElRef = React.useRef(null);
+    const [dockSlot, setDockSlot] = React.useState(null);
 
     React.useEffect(() => {
       if (typeof document === 'undefined') return undefined;
@@ -361,6 +594,11 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
     if (ui.installing) effectivePhase = 'installing';
     else if (ui.revealed) effectivePhase = 'revealed';
     else if (ui.installError) effectivePhase = 'error';
+
+    const hasSurface = effectivePhase !== 'idle'
+      && effectivePhase !== 'checking'
+      && !(effectivePhase === 'error' && ui.errorDismissed);
+    const shouldDockSurface = authenticated && !isForceActive && hasSurface;
 
     const isPendingForceAvailable = Boolean(
       authenticated
@@ -382,6 +620,112 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
       };
     }, [controller, isPendingForceCardMounted, docVisible, host.currentVersion]);
 
+    React.useLayoutEffect(() => {
+      if (!shouldDockSurface || typeof document === 'undefined' || !document.body) {
+        if (slotElRef.current?.parentNode) slotElRef.current.remove();
+        slotElRef.current = null;
+        setDockSlot(prev => (prev === null ? prev : null));
+        return undefined;
+      }
+
+      const doc = markerRef.current?.ownerDocument ?? document;
+      const win = doc.defaultView;
+      const slotEl = doc.createElement('div');
+      slotEl.className = 'tpcowork-update-sidebar-slot';
+      slotElRef.current = slotEl;
+
+      const observed = new Set();
+      let resizeObserver = null;
+      const syncObserved = () => {
+        if (!resizeObserver) return;
+        const next = collectObservedElements(doc, markerRef.current, classes);
+        for (const el of observed) {
+          if (!next.has(el)) {
+            resizeObserver.unobserve(el);
+            observed.delete(el);
+          }
+        }
+        for (const el of next) {
+          if (!observed.has(el)) {
+            resizeObserver.observe(el);
+            observed.add(el);
+          }
+        }
+      };
+
+      const syncPlacement = () => {
+        const target = resolveSidebarDockTarget(doc, markerRef.current, classes);
+        syncObserved();
+        if (target) {
+          if (slotEl.dataset.tpcoworkUpdateSlot !== target.kind) {
+            slotEl.dataset.tpcoworkUpdateSlot = target.kind;
+          }
+          if (slotEl.parentNode !== target.container || slotEl.nextSibling !== target.before) {
+            target.container.insertBefore(slotEl, target.before);
+          }
+          syncSlotHorizontalInsets(slotEl, target.sidebar, target.container, win);
+          setDockSlot(prev => (prev === slotEl ? prev : slotEl));
+          return;
+        }
+        if (slotEl.parentNode) slotEl.remove();
+        setDockSlot(prev => (prev === null ? prev : null));
+      };
+
+      if (typeof ResizeObserver === 'function') {
+        resizeObserver = new ResizeObserver(() => { syncPlacement(); });
+      }
+
+      syncPlacement();
+
+      const mutationObserver = typeof MutationObserver === 'function'
+        ? new MutationObserver(records => {
+            const onlyOwnSlot = records.length > 0 && records.every(record => {
+              if (record.target === slotEl || slotEl.contains(record.target)) return true;
+              if (record.type === 'childList') {
+                const touched = [...record.addedNodes, ...record.removedNodes];
+                return touched.length > 0 && touched.every(node => node === slotEl);
+              }
+              return false;
+            });
+            if (onlyOwnSlot) return;
+            syncPlacement();
+          })
+        : null;
+      mutationObserver?.observe(doc.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: [
+          'class',
+          'style',
+          'hidden',
+          'data-sidebar-collapsed',
+          'data-collapsed',
+          'data-tpcowork-settings-chrome',
+          'data-shortcut-modal',
+        ],
+      });
+
+      const onTransitionEnd = event => {
+        if (event.propertyName === 'grid-template-columns' || event.propertyName === 'width') {
+          syncPlacement();
+        }
+      };
+      win?.addEventListener('resize', syncPlacement);
+      doc.addEventListener('transitionend', onTransitionEnd, true);
+
+      return () => {
+        mutationObserver?.disconnect();
+        resizeObserver?.disconnect();
+        observed.clear();
+        win?.removeEventListener('resize', syncPlacement);
+        doc.removeEventListener('transitionend', onTransitionEnd, true);
+        if (slotEl.parentNode) slotEl.remove();
+        if (slotElRef.current === slotEl) slotElRef.current = null;
+        setDockSlot(prev => (prev === null ? prev : null));
+      };
+    }, [shouldDockSurface]);
+
     if (!authenticated) return null;
 
     if (isForceActive) {
@@ -395,10 +739,7 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
     const isLinux = host.platform === 'linux';
     const isWindows = host.platform === 'windows';
     const surfacePhase = isPendingForceAvailable ? 'pending-force' : effectivePhase;
-
-    const hasSurface = effectivePhase !== 'idle'
-      && effectivePhase !== 'checking'
-      && !(effectivePhase === 'error' && ui.errorDismissed);
+    const placement = dockSlot && dockSlot.isConnected ? 'sidebar' : 'floating';
 
     const toastEntries = ui.upToDateToast
       ? [{
@@ -587,41 +928,49 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
     };
 
     const surface = hasSurface
-      ? h('div', { className: 'tpcowork-update-anchor', 'data-testid': 'update-anchor' },
-          ui.minimized
-            ? h('button', {
-                type: 'button',
-                className: 'tpcowork-update-pill',
-                'data-testid': 'update-pill',
-                'data-phase': surfacePhase,
-                'aria-label': `${t(titleKey)} · ${pillLabel}`,
-                onClick: () => controller.expand(),
-              },
+      ? h('div', {
+          className: 'tpcowork-update-anchor',
+          'data-testid': 'update-anchor',
+          'data-placement': placement,
+        },
+        ui.minimized
+          ? h('button', {
+              type: 'button',
+              className: 'tpcowork-update-pill',
+              'data-testid': 'update-pill',
+              'data-phase': surfacePhase,
+              'data-placement': placement,
+              'aria-label': `${t(titleKey)} · ${pillLabel}`,
+              onClick: () => controller.expand(),
+            },
+            h('span', { className: 'tpcowork-update-pill-main' },
               h('span', { className: 'tpcowork-update-dot', 'data-phase': surfacePhase, 'aria-hidden': true }),
-              h('span', { className: 'tpcowork-update-pill-label' }, pillLabel))
-            : h('section', {
-                className: 'tpcowork-update-card',
-                'data-testid': 'update-card',
-                'data-phase': surfacePhase,
-                role: 'region',
-                'aria-label': t(titleKey),
-              },
-              h('header', { className: 'tpcowork-update-header' },
-                h('div', { className: 'tpcowork-update-heading' },
-                  h('span', { className: 'tpcowork-update-dot', 'data-phase': surfacePhase, 'aria-hidden': true }),
-                  h('h3', { className: 'tpcowork-update-title' }, t(titleKey))),
-                effectivePhase !== 'installing'
-                  ? h('button', {
-                      type: 'button',
-                      className: 'tpcowork-update-minimize',
-                      'data-testid': 'update-minimize',
-                      'aria-label': t('updateMinimize'),
-                      title: t('updateMinimize'),
-                      onClick: () => controller.minimize(),
-                    }, minimizeIcon())
-                  : null),
-              renderBody(),
-              renderActions()))
+              h('span', { className: 'tpcowork-update-pill-label' }, pillLabel)),
+            expandChevronIcon())
+          : h('section', {
+              className: 'tpcowork-update-card',
+              'data-testid': 'update-card',
+              'data-phase': surfacePhase,
+              'data-placement': placement,
+              role: 'region',
+              'aria-label': t(titleKey),
+            },
+            h('header', { className: 'tpcowork-update-header' },
+              h('div', { className: 'tpcowork-update-heading' },
+                h('span', { className: 'tpcowork-update-dot', 'data-phase': surfacePhase, 'aria-hidden': true }),
+                h('h3', { className: 'tpcowork-update-title' }, t(titleKey))),
+              effectivePhase !== 'installing'
+                ? h('button', {
+                    type: 'button',
+                    className: 'tpcowork-update-minimize',
+                    'data-testid': 'update-minimize',
+                    'aria-label': t('updateMinimize'),
+                    title: t('updateMinimize'),
+                    onClick: () => controller.minimize(),
+                  }, minimizeIcon())
+                : null),
+            renderBody(),
+            renderActions()))
       : null;
 
     const releaseSize = release ? formatFileSize(release.fileSize) : '';
@@ -688,11 +1037,15 @@ export function createUpdateCard(React, createPortal, primitives, { FloatingToas
       : null;
 
     const toasts = toastEntries.length > 0 ? h(FloatingToastStack, { entries: toastEntries }) : null;
+    const portalTarget = placement === 'sidebar'
+      ? dockSlot
+      : (typeof document !== 'undefined' ? document.body : null);
 
     if (!surface && !releaseNotesModal && !confirmRestartModal && !toasts) return null;
 
     return h(React.Fragment, null,
-      surface && typeof document !== 'undefined' ? createPortal(surface, document.body) : surface,
+      h('span', { ref: markerRef, hidden: true, 'aria-hidden': true }),
+      surface && portalTarget ? createPortal(surface, portalTarget) : surface,
       releaseNotesModal,
       confirmRestartModal,
       toasts);

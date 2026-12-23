@@ -12,11 +12,17 @@ import { createUpdateController } from '../src/update-controller.js'
 
 const zh = JSON.parse(readFileSync(resolve(import.meta.dirname, '../locale/zh.json'), 'utf8')).ui as Record<string, string>
 const en = JSON.parse(readFileSync(resolve(import.meta.dirname, '../locale/en.json'), 'utf8')).ui as Record<string, string>
+const upstreamClasses = JSON.parse(readFileSync(resolve(import.meta.dirname, '../upstream-classes.json'), 'utf8'))
 const makeT = (messages: Record<string, string>) => (key: string, params: Record<string, string> = {}) =>
   (messages[key] ?? key).replace(/\{(\w+)\}/gu, (_m, name: string) => params[name] ?? '')
 
 const floatingToast = createFloatingToast(React, createPortal)
 const UpdateCard = createUpdateCard(React, createPortal, primitives, floatingToast)
+const SidebarAwareUpdateCard = createUpdateCard(React, createPortal, primitives, floatingToast, {
+  sidebar: upstreamClasses.sidebar,
+  frame: upstreamClasses.frame,
+  settings: upstreamClasses.settings,
+})
 const SettingsLauncher = createSettingsLauncher(React, primitives)
 
 const sampleRelease = {
@@ -60,6 +66,9 @@ function createFixture(options: {
   locale?: Record<string, string>
   now?: () => number
   withWorkbench?: boolean
+  withSidebar?: boolean
+  sidebarCollapsed?: boolean
+  sidebarPaddingInline?: number
 } = {}) {
   let accountState = options.signedIn === false
     ? { status: 'signed_out', phase: 'idle' }
@@ -169,11 +178,36 @@ function createFixture(options: {
   disposers.push(() => controller.dispose())
 
   const t = makeT(options.locale ?? zh)
-  const tree = options.withWorkbench
-    ? React.createElement(React.Fragment, null,
-        React.createElement('button', { type: 'button' }, 'Workbench action'),
-        React.createElement(UpdateCard, { account: account.source, controller, t }))
-    : React.createElement(UpdateCard, { account: account.source, controller, t })
+  const CardComponent = options.withSidebar ? SidebarAwareUpdateCard : UpdateCard
+  const tree = options.withSidebar
+    ? React.createElement('div', {
+        className: upstreamClasses.frame.frame,
+        'data-testid': 'mock-app-frame',
+        'data-sidebar-collapsed': options.sidebarCollapsed ? 'true' : undefined,
+      },
+      React.createElement('div', { className: upstreamClasses.frame.sidebarCol, 'data-testid': 'mock-sidebar-col' },
+        React.createElement('aside', {
+          className: [upstreamClasses.sidebar.root, options.sidebarCollapsed ? upstreamClasses.sidebar.collapsed : ''].filter(Boolean).join(' '),
+          'data-testid': 'mock-sidebar-root',
+          style: {
+            width: options.sidebarCollapsed ? '0px' : '256px',
+            paddingLeft: `${options.sidebarPaddingInline ?? 12}px`,
+            paddingRight: `${options.sidebarPaddingInline ?? 12}px`,
+          },
+        },
+        React.createElement('div', { className: upstreamClasses.sidebar.regionArea, 'data-testid': 'mock-session-list' }, 'Recent chats'),
+        React.createElement('div', { className: upstreamClasses.sidebar.footArea, 'data-testid': 'mock-foot-area' },
+          React.createElement('div', { className: upstreamClasses.sidebar.footerActions }),
+          React.createElement('div', { className: upstreamClasses.sidebar.settingsArea, 'data-testid': 'mock-settings-area' },
+            React.createElement('div', { className: 'tpcowork-settings-launcher', 'data-collapsed': options.sidebarCollapsed ? 'true' : 'false' }, 'Account Footer'))))),
+      React.createElement('div', { className: upstreamClasses.frame.centerCol }, 'Main canvas'),
+      React.createElement('div', { className: upstreamClasses.frame.overlayLayer, 'data-shell-overlay': '' },
+        React.createElement(CardComponent, { account: account.source, controller, t })))
+    : options.withWorkbench
+      ? React.createElement(React.Fragment, null,
+          React.createElement('button', { type: 'button' }, 'Workbench action'),
+          React.createElement(CardComponent, { account: account.source, controller, t }))
+      : React.createElement(CardComponent, { account: account.source, controller, t })
   const view = render(tree)
 
   return {
@@ -355,24 +389,226 @@ it('renders English locale cleanly', async () => {
   expect(within(card).getByText('Release notes')).toBeTruthy()
 })
 
-it('anchors the update card and minimized pill to the bottom-right corner across desktop and narrow viewports', () => {
+it('retires bottom-right positioning and enforces Plan A bottom-left sidebar docking, collapsed fallback, compact button rules, and paired light/dark tokens', () => {
   const styles = readFileSync(resolve(import.meta.dirname, '../styles.css'), 'utf8')
+  const theme = JSON.parse(readFileSync(resolve(import.meta.dirname, '../theme.json'), 'utf8')) as Record<string, { light: string; dark: string }>
+
+  // Old bottom-right positioning must be completely removed.
   const anchorMatch = styles.match(/body\[data-tpcowork-ui\] \.tpcowork-update-anchor \{([\s\S]*?)\}/u)
   expect(anchorMatch).toBeTruthy()
   const anchorRule = anchorMatch![1]
-  expect(anchorRule).toContain('left: auto;')
-  expect(anchorRule).toContain('right: 20px;')
-  expect(anchorRule).toContain('bottom: 20px;')
-  expect(anchorRule).toContain('display: flex;')
-  expect(anchorRule).toContain('flex-direction: column;')
-  expect(anchorRule).toContain('align-items: flex-end;')
+  expect(anchorRule).toContain('position: fixed;')
+  expect(anchorRule).toContain('left: 16px;')
+  expect(anchorRule).toContain('right: auto;')
+  expect(anchorRule).toContain('bottom: 16px;')
+  expect(anchorRule).toContain('align-items: flex-start;')
+  expect(anchorRule).not.toContain('right: 20px;')
+  expect(anchorRule).not.toContain('align-items: flex-end;')
+  expect(styles).not.toMatch(/@media \(max-width: 520px\) \{\s*body\[data-tpcowork-ui\] \.tpcowork-update-anchor/u)
 
-  const mobileMatch = styles.match(/@media \(max-width: 520px\) \{\s*body\[data-tpcowork-ui\] \.tpcowork-update-anchor \{([\s\S]*?)\n\}/u)
-  expect(mobileMatch).toBeTruthy()
-  expect(mobileMatch![1]).toContain('right: 12px;')
-  expect(mobileMatch![1]).toContain('bottom: 16px;')
-  expect(mobileMatch![1]).toContain('align-items: flex-end;')
-  expect(mobileMatch![1]).toContain('width: 100%;')
+  // Expanded sidebar docked anchor uses in-flow static positioning filling sidebar width.
+  const dockedAnchorMatch = styles.match(/body\[data-tpcowork-ui\] \.tpcowork-update-anchor\[data-placement='sidebar'\] \{([\s\S]*?)\}/u)
+  expect(dockedAnchorMatch).toBeTruthy()
+  expect(dockedAnchorMatch![1]).toContain('position: static;')
+  expect(dockedAnchorMatch![1]).toContain('width: 100%;')
+  expect(dockedAnchorMatch![1]).toContain('align-items: stretch;')
+
+  // Narrow card and non-wrapping action buttons match approved Plan A geometry.
+  const cardMatch = styles.match(/body\[data-tpcowork-ui\] \.tpcowork-update-card \{([\s\S]*?)\}/u)
+  expect(cardMatch).toBeTruthy()
+  expect(cardMatch![1]).toContain('width: 280px;')
+  expect(cardMatch![1]).toContain('max-width: calc(100vw - 32px);')
+  expect(cardMatch![1]).toContain('padding: 12px 13px;')
+  expect(cardMatch![1]).toContain('border-radius: 12px;')
+
+  const actionsMatch = styles.match(/body\[data-tpcowork-ui\] \.tpcowork-update-actions \{([\s\S]*?)\}/u)
+  expect(actionsMatch).toBeTruthy()
+  expect(actionsMatch![1]).toContain('flex-wrap: nowrap;')
+  expect(actionsMatch![1]).toContain('gap: 6px;')
+
+  const btnMatch = styles.match(/body\[data-tpcowork-ui\] \.tpcowork-update-btn \{([\s\S]*?)\}/u)
+  expect(btnMatch).toBeTruthy()
+  expect(btnMatch![1]).toContain('font-size: 12px;')
+  expect(btnMatch![1]).toContain('white-space: nowrap;')
+
+  const primaryBtnMatch = styles.match(/body\[data-tpcowork-ui\] \.tpcowork-update-btn-primary \{([\s\S]*?)\}/u)
+  expect(primaryBtnMatch).toBeTruthy()
+  expect(primaryBtnMatch![1]).toContain('flex: 1 1 auto;')
+
+  // Minimized pill: compact bottom-left capsule when floating, full-width 10px-radius bar inside sidebar.
+  const pillMatch = styles.match(/body\[data-tpcowork-ui\] \.tpcowork-update-pill \{([\s\S]*?)\}/u)
+  expect(pillMatch).toBeTruthy()
+  expect(pillMatch![1]).toContain('min-width: 148px;')
+  expect(pillMatch![1]).toContain('height: 34px;')
+  expect(pillMatch![1]).toContain('border-radius: 999px;')
+
+  const dockedPillMatch = styles.match(/body\[data-tpcowork-ui\] \.tpcowork-update-anchor\[data-placement='sidebar'\] \.tpcowork-update-pill \{([\s\S]*?)\}/u)
+  expect(dockedPillMatch).toBeTruthy()
+  expect(dockedPillMatch![1]).toContain('width: 100%;')
+  expect(dockedPillMatch![1]).toContain('border-radius: 10px;')
+
+  // Every update theme token provides clean paired light/dark values with bright daylight surface.
+  const updateTokenKeys = Object.keys(theme).filter(key => key.startsWith('--tpcowork-update-') || key.startsWith('--tpcowork-force-update-'))
+  expect(updateTokenKeys.length).toBeGreaterThanOrEqual(23)
+  for (const key of updateTokenKeys) {
+    expect(typeof theme[key].light).toBe('string')
+    expect(typeof theme[key].dark).toBe('string')
+    expect(theme[key].light.length).toBeGreaterThan(0)
+    expect(theme[key].dark.length).toBeGreaterThan(0)
+  }
+  expect(theme['--tpcowork-update-surface'].light).toBe('#ffffff')
+})
+
+it('docks inside expanded sidebar right above the account footer, computes 10px side insets, and switches to floating bottom-left when collapsed or re-expanded', async () => {
+  const fixture = createFixture({
+    withSidebar: true,
+    sidebarPaddingInline: 12,
+    initialState: { phase: 'available', release: sampleRelease, totalBytes: sampleRelease.fileSize },
+  })
+
+  const footArea = screen.getByTestId('mock-foot-area')
+  const settingsArea = screen.getByTestId('mock-settings-area')
+  const anchor = await screen.findByTestId('update-anchor')
+  const card = screen.getByTestId('update-card')
+
+  // Docked inside footArea directly above settingsArea (account footer), never inside document.body directly.
+  const slot = footArea.querySelector('.tpcowork-update-sidebar-slot') as HTMLElement | null
+  expect(slot).toBeTruthy()
+  expect(slot!.nextSibling).toBe(settingsArea)
+  expect(slot!.contains(anchor)).toBe(true)
+  expect(anchor.getAttribute('data-placement')).toBe('sidebar')
+  expect(card.getAttribute('data-placement')).toBe('sidebar')
+  expect(slot!.style.marginLeft).toBe('-2px')
+  expect(slot!.style.marginRight).toBe('-2px')
+
+  // Minimizing keeps the pill docked in the sidebar with upward chevron icon and clean textContent.
+  fireEvent.click(screen.getByTestId('update-minimize'))
+  const dockedPill = screen.getByTestId('update-pill')
+  expect(dockedPill.getAttribute('data-placement')).toBe('sidebar')
+  expect(slot!.contains(dockedPill)).toBe(true)
+  expect(dockedPill.textContent).toBe('有新版本')
+  expect(dockedPill.querySelector('.tpcowork-update-pill-chevron')).toBeTruthy()
+
+  // Expanding from sidebar pill restores the card inside the same sidebar slot.
+  fireEvent.click(dockedPill)
+  expect(screen.getByTestId('update-card').getAttribute('data-placement')).toBe('sidebar')
+
+  // Collapsing the sidebar removes the sidebar slot and floats the card at the bottom-left corner of document.body.
+  const frame = screen.getByTestId('mock-app-frame')
+  act(() => { frame.setAttribute('data-sidebar-collapsed', 'true') })
+  await waitFor(() => {
+    expect(screen.getByTestId('update-anchor').getAttribute('data-placement')).toBe('floating')
+  })
+  expect(footArea.querySelector('.tpcowork-update-sidebar-slot')).toBeNull()
+  expect(screen.getByTestId('update-anchor').parentElement).toBe(document.body)
+  expect(screen.getByTestId('update-card').getAttribute('data-placement')).toBe('floating')
+
+  // Minimized pill while collapsed also stays floating at bottom-left with chevron icon.
+  fireEvent.click(screen.getByTestId('update-minimize'))
+  const floatingPill = screen.getByTestId('update-pill')
+  expect(floatingPill.getAttribute('data-placement')).toBe('floating')
+  expect(floatingPill.querySelector('.tpcowork-update-pill-chevron')).toBeTruthy()
+  expect(screen.getByTestId('update-anchor').parentElement).toBe(document.body)
+
+  // Re-expanding the sidebar smoothly re-docks the pill right above the account footer.
+  act(() => { frame.removeAttribute('data-sidebar-collapsed') })
+  await waitFor(() => {
+    expect(screen.getByTestId('update-anchor').getAttribute('data-placement')).toBe('sidebar')
+  })
+  const redockedSlot = footArea.querySelector('.tpcowork-update-sidebar-slot')
+  expect(redockedSlot).toBeTruthy()
+  expect(redockedSlot!.nextSibling).toBe(settingsArea)
+  expect(redockedSlot!.contains(screen.getByTestId('update-pill'))).toBe(true)
+
+  // Every floating phase stays docked inside the expanded sidebar; signing out cleans up the slot completely.
+  fireEvent.click(screen.getByTestId('update-pill'))
+  for (const patch of [
+    { phase: 'available', pendingForceOnNextOpen: true, dismissedVersion: null },
+    { phase: 'downloading', pendingForceOnNextOpen: false, percent: 36 },
+    { phase: 'verifying', percent: 100 },
+    { phase: 'ready', percent: 100 },
+    { phase: 'error', error: 'network' },
+  ]) {
+    fixture.pushHostState(patch)
+    await waitFor(() => {
+      expect(screen.getByTestId('update-anchor').getAttribute('data-placement')).toBe('sidebar')
+    })
+  }
+
+  fixture.setSignedIn(false)
+  await waitFor(() => expect(screen.queryByTestId('update-anchor')).toBeNull())
+  expect(footArea.querySelector('.tpcowork-update-sidebar-slot')).toBeNull()
+})
+
+it('falls back to floating bottom-left when sidebar is absent, fading, or narrowed below dock threshold, and docks inside Settings sidebar when open', async () => {
+  // 1. Absent sidebar DOM -> floating bottom-left.
+  const standalone = createFixture({
+    initialState: { phase: 'available', release: sampleRelease, totalBytes: sampleRelease.fileSize },
+  })
+  const standaloneAnchor = await screen.findByTestId('update-anchor')
+  expect(standaloneAnchor.getAttribute('data-placement')).toBe('floating')
+  expect(standaloneAnchor.parentElement).toBe(document.body)
+  standalone.view.unmount()
+  cleanup()
+
+  // 2. Sidebar fading/narrowing -> floating fallback, and Settings dialog open -> docks above Settings footer.
+  createFixture({
+    withSidebar: true,
+    sidebarPaddingInline: 0,
+    initialState: { phase: 'ready', release: sampleRelease, percent: 100, totalBytes: sampleRelease.fileSize },
+  })
+  const sidebarRoot = screen.getByTestId('mock-sidebar-root')
+  const footArea = screen.getByTestId('mock-foot-area')
+  await waitFor(() => expect(screen.getByTestId('update-anchor').getAttribute('data-placement')).toBe('sidebar'))
+  const zeroPadSlot = footArea.querySelector('.tpcowork-update-sidebar-slot') as HTMLElement
+  expect(zeroPadSlot.style.marginLeft).toBe('10px')
+  expect(zeroPadSlot.style.marginRight).toBe('10px')
+
+  // Narrowing below 180px triggers floating bottom-left fallback.
+  act(() => {
+    sidebarRoot.style.width = '56px'
+    window.dispatchEvent(new Event('resize'))
+  })
+  await waitFor(() => expect(screen.getByTestId('update-anchor').getAttribute('data-placement')).toBe('floating'))
+
+  // Restoring width re-docks inside workspace sidebar.
+  act(() => {
+    sidebarRoot.style.width = '256px'
+    window.dispatchEvent(new Event('resize'))
+  })
+  await waitFor(() => expect(screen.getByTestId('update-anchor').getAttribute('data-placement')).toBe('sidebar'))
+
+  // Opening full-window Settings dialog moves the update card above the Settings account footer.
+  const settingsDialog = document.createElement('div')
+  settingsDialog.setAttribute('role', 'dialog')
+  settingsDialog.setAttribute('data-shortcut-modal', 'settings')
+  const settingsNav = document.createElement('nav')
+  settingsNav.className = upstreamClasses.settings.nav
+  settingsNav.style.paddingLeft = '8px'
+  settingsNav.style.paddingRight = '8px'
+  const settingsFooter = document.createElement('div')
+  settingsFooter.className = 'tpcowork-settings-footer'
+  settingsNav.appendChild(settingsFooter)
+  settingsDialog.appendChild(settingsNav)
+
+  act(() => { document.body.appendChild(settingsDialog) })
+  await waitFor(() => {
+    const settingsSlot = settingsNav.querySelector('.tpcowork-update-sidebar-slot') as HTMLElement | null
+    expect(settingsSlot).toBeTruthy()
+    expect(settingsSlot!.dataset.tpcoworkUpdateSlot).toBe('settings-sidebar')
+    expect(settingsSlot!.nextSibling).toBe(settingsFooter)
+    expect(settingsSlot!.style.marginLeft).toBe('2px')
+    expect(settingsSlot!.style.marginRight).toBe('2px')
+    expect(settingsSlot!.contains(screen.getByTestId('update-card'))).toBe(true)
+  })
+
+  // Closing Settings returns the update card cleanly to the main workspace sidebar.
+  act(() => { settingsDialog.remove() })
+  await waitFor(() => {
+    const restoredSlot = footArea.querySelector('.tpcowork-update-sidebar-slot')
+    expect(restoredSlot).toBeTruthy()
+    expect(restoredSlot!.contains(screen.getByTestId('update-card'))).toBe(true)
+  })
 })
 
 it('renders centered non-dismissible update modal with friendly copy, inert background, inline release notes, and zero cancel/later/minimize actions', async () => {
