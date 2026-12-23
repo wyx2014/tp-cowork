@@ -51,7 +51,7 @@ async function savedSettings(ctx: Context): Promise<z.infer<typeof phoneSettings
   const raw = path && await readLocal(path)
   if (!raw) return undefined
   try { return phoneSettingsSchema.parse(JSON.parse(raw)) }
-  catch { throw new Error('已保存的电话配置无法读取，请重新设置电话。') }
+  catch { throw new Error('已保存的电话配置无法读取，请在「设置 → 邮箱电话」中重新设置。') }
 }
 async function localSource(directory: string): Promise<Record<string, unknown>> {
   const raw = await readLocal(join(directory, 'config.json'))
@@ -89,7 +89,7 @@ export function directoryExtension(table: string, name: string): { number: strin
   const keys = ['分机短号', '显示名称', '显示名称(英文)']
   const exact = rows.filter(row => keys.some(key => (row[key] ?? '').trim().toLowerCase() === query))
   const partial = exact.length ? exact : rows.filter(row => keys.slice(1).some(key => (row[key] ?? '').toLowerCase().includes(query)))
-  if (!rows.length) return { error: '本机没有分机表（内部分机信息表.md），请直接提供号码，或在“设置电话”所选目录中放入分机表。' }
+  if (!rows.length) return { error: '本机没有分机表（内部分机信息表.md），请直接提供号码，或在「设置 → 邮箱电话」所选目录中放入分机表。' }
   if (partial.length > 1) return { error: exact.length ? `「${name}」对应多条记录，请提供分机号。` : `「${name}」匹配多个人，请提供完整姓名或分机号。` }
   if (!partial.length) return { error: `通讯录里没有「${name}」，请检查姓名或直接提供号码。` }
   const number = (partial[0]!['分机短号'] ?? '').trim()
@@ -220,9 +220,9 @@ export async function activeCallSettings(ctx: Context, refs: Refs) {
   if (type === 'cisco') return { type, settings: undefined, username: undefined, password: undefined, missing: [] }
   const settings = stored && 'caller' in stored ? stored : environment()
   const [username, password] = await Promise.all([credential(ctx, refs.callUsernameRef), credential(ctx, refs.callPasswordRef)]).catch(() => {
-    throw new Error('暂时无法读取话机登录凭据，请检查办公电话设置。')
+    throw new Error('暂时无法读取话机登录凭据，请检查「设置 → 邮箱电话」中的办公电话配置。')
   })
-  const missing = !settings ? ['请在“设置电话”中确认自己的办公分机号。']
+  const missing = !settings ? ['请在「设置 → 邮箱电话」中确认自己的办公分机号。']
     : issues({ ...settings, usernameConfigured: !!username, passwordConfigured: !!password })
   return { type, settings, username, password, missing }
 }

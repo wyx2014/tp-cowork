@@ -29,7 +29,7 @@ export function createSettingsSidebarChrome(React, ReactDOM, primitives, Setting
           const data = /usage|stat|archiv/.test(entry.id);
           const group = data ? 'data' : agent ? 'agent' : 'basic';
           const base = { basic: 0, agent: 100, data: 200 }[group];
-          const basics = ['general', 'appearance', 'models', '@tpcowork/dsh-browser', 'remote', 'computerUse', 'shortcuts'];
+          const basics = ['general', 'appearance', 'models', '@tpcowork/dsh-browser', 'mail-phone', 'remote', 'computerUse', 'shortcuts'];
           if (!previous.has(button)) previous.set(button, button.style.order);
           const index = group === 'basic' ? basics.indexOf(entry.id) : -1;
           button.style.order = String(base + 10 + (index < 0 ? entry.order : index));

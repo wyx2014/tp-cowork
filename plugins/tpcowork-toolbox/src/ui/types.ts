@@ -1,7 +1,8 @@
 import type { HostObservable, PropsHooks, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ToolboxState, Tab } from '../client/model.ts'
 import type { InstallerClientApi, SkillsClientApi } from '../client/remote.ts'
-import type { EmailApi, McpApi, TpcoworkHubApi, TpcoworkHubSkill, SkillItem, TeamItem, SelectionDraft } from '../contracts/index.ts'
+import type { McpApi, TpcoworkHubApi, TpcoworkHubSkill, SkillItem, TeamItem, SelectionDraft } from '../contracts/index.ts'
+import type { MailPhoneFocusTarget } from './mail-phone-focus.ts'
 
 export type UiActions = {
   refresh(): Promise<void>
@@ -15,12 +16,7 @@ export type UiActions = {
   skillEnable: SkillsClientApi['setEnabled']
   skillRemove: SkillsClientApi['remove']
   skillCheck: SkillsClientApi['checkReadiness']
-  callSetup: SkillsClientApi['callSetup']
-  saveCallSetup: SkillsClientApi['saveCallSetup']
-  emailGetConfig: EmailApi['getConfig']
-  emailSaveConfig: EmailApi['saveConfig']
-  emailClearConfig: EmailApi['clearConfig']
-  emailTestConnection: EmailApi['testConnection']
+  openMailPhoneSettings?(target: MailPhoneFocusTarget): boolean
   prepareImport: InstallerClientApi['prepareLocalImport']
   prepareSkillArchive(file: File): Promise<{ importId: string; name: string }>
   pickSkillDirectory(): Promise<string | null>

@@ -40,7 +40,7 @@ export async function nativeMissing(ctx: Context, name: string, config: NativeOp
   }
   if (name === 'email') {
     const email = ctx.get('toolboxEmail')
-    if (!email) return ['请先在「技能 → 办公邮箱 → 设置邮箱」中填写邮箱地址与密码。']
+    if (!email) return ['请先在「设置 → 邮箱电话」中填写邮箱地址与密码。']
     return email.missingReasons()
   }
   return []
@@ -101,8 +101,8 @@ export async function sendCall(ctx: Context, args: CallArgs, signal: AbortSignal
 }
 
 export async function sendYealinkCall(active: Awaited<ReturnType<typeof activeCallSettings>>, args: CallArgs, signal: AbortSignal, config: NativeOptions): Promise<string> {
-  if (active.type !== 'yealink') throw new Error('请先在办公电话设置中选择 Yealink 话机。')
-  if (active.missing.length || !active.settings) throw new Error('电话尚未配置；请打开工具箱 → 技能 → call → 设置电话，确认自己的办公分机号。')
+  if (active.type !== 'yealink') throw new Error('请先在「设置 → 邮箱电话」中选择 Yealink 话机。')
+  if (active.missing.length || !active.settings) throw new Error('电话尚未配置；请前往「设置 → 邮箱电话」（或在「技能 → 办公电话」点击「设置电话」）确认自己的办公分机号。')
   let number = args.number?.replace(/[\s()（）-]/g, '')
   if (args.action === 'dial' && !number && args.name?.trim()) {
     // A name is looked up in this machine's extension table; several or no matches are reported, never guessed.
@@ -129,7 +129,7 @@ export async function sendYealinkCall(active: Awaited<ReturnType<typeof activeCa
     if (timeout.aborted && !signal.aborted) throw new Error('话机响应超时，请先查看话机状态，避免重复拨号。')
     throw new Error(signal.aborted ? '电话操作已取消。' : `无法连接话机 ${url.host}；请确认电脑在内网，且话机地址正确。`)
   }
-  if (reply.status === 401 || reply.status === 403) throw new Error('话机拒绝了登录；请在“设置电话”中重新填写话机登录账号和密码。')
+  if (reply.status === 401 || reply.status === 403) throw new Error('话机拒绝了登录；请在「设置 → 邮箱电话」中重新填写话机登录账号和密码。')
   if (reply.status !== 200 || /\b(?:error|failed|invalid|login)\b|<html/i.test(reply.body)) throw new Error(`话机未接受指令（HTTP ${String(reply.status)}）；请检查话机登录账号和密码。`)
   if (args.action === 'hangup') return `已向主叫分机 ${active.settings.caller} 的话机发送挂断指令。`
   return `已向主叫分机 ${active.settings.caller} 的话机发送拨打 ${args.name?.trim() && !args.number ? `${args.name.trim()}（${number!}）` : number!} 的指令；是否接通请以话机状态为准。`

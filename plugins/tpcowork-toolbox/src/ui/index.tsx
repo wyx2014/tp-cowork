@@ -29,6 +29,10 @@ import { ToolboxPage } from './Page.tsx'
 import { ChoiceDock } from './Choices.tsx'
 import { HotSkills } from './HotSkills.tsx'
 import { EmailSendConfirmOverlay, EmailSendConfirmWatch, type EmailSendConfirmOverlayProps } from './EmailSendConfirmModal.tsx'
+import { MailPhoneSettings, type MailPhoneSettingsProps } from './MailPhoneSettings.tsx'
+import { createMailPhoneFocusStore, type MailPhoneFocusTarget } from './mail-phone-focus.ts'
+import type { EmailSettingsApi } from './EmailSettingsCard.tsx'
+import type { PhoneSettingsApi } from './PhoneSettingsCard.tsx'
 import { operationFailure } from './shared.tsx'
 import { choiceCommands } from './choice-commands.ts'
 import { bindInlineCapabilities, capabilityClipboardText, capabilityReferenceSource, capabilityTextReferences, prepareSkillCreationDraft, prependSkillReference, prependTeamReference, removeInlineCapability } from './inline-capabilities.ts'
@@ -57,9 +61,20 @@ export function registerToolboxUi(ctx: Context): void {
   const remote: ClientRemote = ctx.remote
   const model = new ToolboxModel(remote)
   const watch = new ToolboxWatch(remote, model)
+  const mailPhoneFocus = createMailPhoneFocusStore()
   ctx.effect(() => () => watch.dispose())
   ctx.on('connection/reset', () => watch.reconnect())
   const t = ctx.locale.bind(namespace)
+  const openMailPhoneSettings = (target: MailPhoneFocusTarget): boolean => {
+    const entry = ctx.slots.entries?.('sidebar.settings')?.find(row => row.store && 'create' in row.store && typeof row.store.create === 'function')
+    const store = entry?.store
+    if (!store || !('create' in store) || typeof store.create !== 'function') return false
+    const shell = store.create() as { actions?: { openSection?: (id: string) => void } } | undefined
+    if (!shell || store.create() !== shell || typeof shell.actions?.openSection !== 'function') return false
+    mailPhoneFocus.request(target)
+    shell.actions.openSection('mail-phone')
+    return true
+  }
   const inlineBindings = new Map<SessionBinding, () => void>()
   ctx.effect(() => () => { for (const dispose of [...inlineBindings.values()]) dispose() })
   const bindInline = (sessionId: string) => {
@@ -89,12 +104,7 @@ export function registerToolboxUi(ctx: Context): void {
     consumePendingStoreSkill: () => model.consumePendingStoreSkill(), consumePendingLocalSkill: () => model.consumePendingLocalSkill(),
     skillDetail: request => unwrap(remote.toolboxSkills.detail(request)), skillEnable: request => model.setSkillEnabled(request),
     skillRemove: request => unwrap(remote.toolboxSkills.remove(request)), skillCheck: request => model.checkSkill(request),
-    callSetup: request => unwrap(remote.toolboxSkills.callSetup(request)),
-    saveCallSetup: request => unwrap(remote.toolboxSkills.saveCallSetup(request)),
-    emailGetConfig: async () => unwrap(remote.toolboxEmail.getConfig()),
-    emailSaveConfig: async request => unwrap(remote.toolboxEmail.saveConfig(request)),
-    emailClearConfig: async () => unwrap(remote.toolboxEmail.clearConfig()),
-    emailTestConnection: async (request, signal) => unwrap(remote.toolboxEmail.testConnection(request, signal)),
+    openMailPhoneSettings,
     prepareImport: request => unwrap(remote.toolboxInstaller.prepareLocalImport(request)), skillInstall: request => unwrap(remote.toolboxInstaller.install(request)),
     prepareSkillArchive: file => prepareSkillArchive(file, request => unwrap(remote.toolboxInstaller.prepareLocalImport(request)), request => unwrap(remote.toolboxInstaller.prepareArchive(request))),
     pickSkillDirectory: () => pickSkillDirectory(() => ctx.uiWorkspace.pickDirectory()),
@@ -126,6 +136,11 @@ export function registerToolboxUi(ctx: Context): void {
     useInstalledSkill: localSkill => {
       const displayLabel = skillPresentation(localSkill.name, t).label
       if (!localSkill.installed || !localSkill.enabled || !localSkill.invocation.userInvocable || localSkill.readiness.state !== 'ready') {
+        if (localSkill.installed && localSkill.enabled && localSkill.invocation.userInvocable && localSkill.readiness.state === 'blocked' && (localSkill.name === 'email' || localSkill.name === 'call')) {
+          if (openMailPhoneSettings(localSkill.name === 'email' ? 'email' : 'phone')) {
+            return { started: false }
+          }
+        }
         const mode = localSkill.readiness.state === 'blocked'
           ? (localSkill.name === 'email' ? 'email' : localSkill.name === 'call' ? 'call' : 'detail')
           : 'detail'
@@ -209,6 +224,36 @@ export function registerToolboxUi(ctx: Context): void {
   ctx.slots.inject('sidebar.brand.actions', () => ctx.slots.register({ name: 'sidebar.brand.actions', id: 'toolbox.hot-skills', order: 10, locale: namespace, inject: injected }, HotSkills))
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'toolbox', priority: -15, order: 11, locale: namespace, label: () => t('sidebarLabel') }, Icon))
   ctx.slots.inject('conversation.input.selection', () => ctx.slots.register({ name: 'conversation.input.selection', id: 'toolbox.selection', order: -20, locale: namespace, inject: injected }, ChoiceDock))
+  const emailRemote = typeof ctx.get === 'function' ? ctx.get('remote.toolboxEmail') : (remote as { toolboxEmail?: ClientRemote['toolboxEmail'] }).toolboxEmail
+  const skillsRemote = typeof ctx.get === 'function' ? ctx.get('remote.toolboxSkills') : (remote as { toolboxSkills?: ClientRemote['toolboxSkills'] }).toolboxSkills
+  const emailSettingsApi: EmailSettingsApi | undefined = emailRemote ? {
+    getConfig: () => unwrap(emailRemote.getConfig()),
+    saveConfig: request => unwrap(emailRemote.saveConfig(request)),
+    clearConfig: () => unwrap(emailRemote.clearConfig()),
+    testConnection: (request, signal) => unwrap(emailRemote.testConnection(request, signal)),
+  } : undefined
+  const phoneSettingsApi: PhoneSettingsApi | undefined = skillsRemote ? {
+    callSetup: request => unwrap(skillsRemote.callSetup(request)),
+    saveCallSetup: request => unwrap(skillsRemote.saveCallSetup(request)),
+  } : undefined
+  if (emailSettingsApi || phoneSettingsApi) {
+    ctx.slots.inject('settings.section', () => ctx.slots.register({
+      name: 'settings.section',
+      id: 'mail-phone',
+      order: 24,
+      label: () => t('mailPhoneSettingsTitle'),
+      locale: namespace,
+      inject: () => ({
+        ...(emailSettingsApi ? { emailApi: emailSettingsApi } : {}),
+        ...(phoneSettingsApi ? { phoneApi: phoneSettingsApi } : {}),
+        focusStore: mailPhoneFocus,
+        toolboxState: model.state,
+        onEnableSkill: (item, revision) => actions.skillEnable({ id: item.id, enabled: true, expectedRevision: revision }),
+        onRefreshSkills: () => { void model.refresh('skills') },
+        onChanged: () => { void model.refresh('skills') },
+      }),
+    }, MailPhoneSettings as (props: MailPhoneSettingsProps) => ReturnType<typeof MailPhoneSettings>))
+  }
   ctx.inject(['remote.toolboxEmail'], emailCtx => {
     const emailRemote = emailCtx.remote.toolboxEmail
     const confirmWatch = new EmailSendConfirmWatch(emailCtx.remote, req => {

@@ -46,6 +46,7 @@ describe('local phone setup', () => {
     expect(await invoke('callSetup', { type: 'yealink' })).toMatchObject({ type: 'yealink', caller: '1234', passwordConfigured: true })
     expect(local.set).toHaveBeenCalledTimes(2)
     expect((await installer.install({ requestId: 'call-resource', source: { kind: 'bundled', resourceId: 'call' }, scope: { kind: 'user' }, conflict: 'reject' })).state).toBe('installed')
+    expect((await ctx.skills.get('call'))?.content).toContain('设置 → 邮箱电话')
     expect((await ctx.skills.get('call'))?.content).toContain('设置电话')
     expect(local.phone).not.toHaveBeenCalled()
   })
