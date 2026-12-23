@@ -33,9 +33,13 @@ export const restoreSnapshotResultSchema = z.object({
   workspaceId: z.string().optional(),
 })
 
+export const sessionDirInputSchema = z.object({ sessionId: z.string().min(1) })
+export const sessionDirResultSchema = z.object({ sessionDir: z.string().nullable() })
+
 export type SnapshotFileInfo = z.infer<typeof snapshotFileInfoSchema>
 export type SnapshotTurnSummary = z.infer<typeof snapshotTurnSummarySchema>
 export type RestoreSnapshotResult = z.infer<typeof restoreSnapshotResultSchema>
+export type SessionDirResult = z.infer<typeof sessionDirResultSchema>
 
 const listDescriptor: InvocationDescriptor = {
   id: `${packageName}#tpcoworkSnapshots/list`,
@@ -57,7 +61,17 @@ const restoreDescriptor: InvocationDescriptor = {
   result: { mode: 'strict', typeSymbol: 'RestoreSnapshotResult', create: () => restoreSnapshotResultSchema },
 }
 
-const descriptors = [listDescriptor, restoreDescriptor]
+const sessionDirDescriptor: InvocationDescriptor = {
+  id: `${packageName}#tpcoworkSnapshots/sessionDir`,
+  service: 'tpcoworkSnapshots',
+  namespace: 'tpcoworkSnapshots',
+  method: 'sessionDir',
+  invocation: { kind: 'direct' },
+  parameters: [{ name: 'input', wire: 'input', source: 'json', codec: { mode: 'strict', typeSymbol: 'SessionDirInput', create: () => sessionDirInputSchema } }],
+  result: { mode: 'strict', typeSymbol: 'SessionDirResult', create: () => sessionDirResultSchema },
+}
+
+const descriptors = [listDescriptor, restoreDescriptor, sessionDirDescriptor]
 export const snapshotsRemote: TypertRemoteContribution = { package: packageName, descriptors }
 export const snapshotsContribution: TypertContribution = {
   ...snapshotsRemote,

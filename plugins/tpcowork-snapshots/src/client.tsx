@@ -17,8 +17,10 @@ import type { RemoteResult, TypertClientRemote } from '@deepseek-ai/dsh-typert-p
 import {
   listSnapshotsResultSchema,
   restoreSnapshotResultSchema,
+  sessionDirResultSchema,
   snapshotsRemote,
   type RestoreSnapshotResult,
+  type SessionDirResult,
   type SnapshotFileInfo,
   type SnapshotTurnSummary,
 } from './remote.ts'
@@ -71,6 +73,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     tpcoworkSnapshots: {
       list(input: { sessionId: string }): Promise<RemoteResult<SnapshotTurnSummary[]>>
       restore(input: { sessionId: string; turn: number }): Promise<RemoteResult<RestoreSnapshotResult>>
+      sessionDir(input: { sessionId: string }): Promise<RemoteResult<SessionDirResult>>
     }
   }
 }
@@ -336,5 +339,69 @@ export async function apply(ctx: Context): Promise<void> {
       locale: namespace,
       inject: (sessionId: SessionId) => ({ store: storeFor(sessionId), t, onRewound }),
     }, SnapshotRollbackAction as (props: ActionProps) => React.ReactElement | null)))
+
+    // Shadow the native "Open in Explorer/App" folder buttons so they open this session's
+    // dedicated timestamped subfolder directly when present, falling back to workspace root.
+    const resolveSessionDir = async (sessionId: string): Promise<string | null> => {
+      try {
+        const res = await uiCtx.remote.tpcoworkSnapshots.sessionDir({ sessionId })
+        if (!res.ok) return null
+        return sessionDirResultSchema.parse(res.value).sessionDir
+      } catch {
+        return null
+      }
+    }
+    interface DynamicSlotEntry {
+      options: { id?: string; priority?: number; [key: string]: unknown }
+      locale?: string
+      store?: unknown
+      inject?: (sessionId?: SessionId) => Record<string, unknown>
+      component: unknown
+    }
+    interface DynamicSlots {
+      inject(name: string, callback: () => () => void): () => void
+      entries(name: string): readonly DynamicSlotEntry[]
+      subscribe(name: string, listener: () => void): () => void
+      register(options: Record<string, unknown>, component: unknown): () => void
+    }
+    const dynamicSlots = uiCtx.slots as unknown as DynamicSlots
+    for (const slotName of ['conversation.session.header.utilities', 'sidebar.right.tab.files.actions'] as const) {
+      uiCtx.effect(() => dynamicSlots.inject(slotName, () => {
+        let current: DynamicSlotEntry | undefined
+        let disposeShadow: (() => void) | undefined
+        const sync = () => {
+          const entries = dynamicSlots.entries(slotName)
+          const entry = entries.find(item => item.options.id === 'open-in-app' && (item.options.priority ?? 0) === 0)
+          if (entry === current) return
+          current = entry
+          disposeShadow?.()
+          disposeShadow = undefined
+          if (entry === undefined) return
+          const origInject = entry.inject
+          disposeShadow = dynamicSlots.register({
+            name: slotName,
+            ...entry.options,
+            priority: -10,
+            ...(entry.locale !== undefined ? { locale: entry.locale } : {}),
+            ...(entry.store !== undefined ? { store: entry.store } : {}),
+            inject: (sessionId?: SessionId) => {
+              const base = origInject ? origInject(sessionId) : {}
+              const baseLaunch = base.launch
+              if (typeof baseLaunch !== 'function' || typeof sessionId !== 'string') return base
+              return {
+                ...base,
+                launch: async (appId: string, fallbackPath: string) => {
+                  const target = (await resolveSessionDir(sessionId)) ?? fallbackPath
+                  return (baseLaunch as (a: string, p: string) => Promise<void>)(appId, target)
+                },
+              }
+            },
+          }, entry.component)
+        }
+        const unsub = dynamicSlots.subscribe(slotName, sync)
+        try { sync() } catch (error) { unsub(); throw error }
+        return () => { unsub(); disposeShadow?.() }
+      }))
+    }
   })
 }

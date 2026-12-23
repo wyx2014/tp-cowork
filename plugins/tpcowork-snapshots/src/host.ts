@@ -33,14 +33,14 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import type {} from '@deepseek-ai/dsh-workspace'
 import z from '@deepseek-ai/schemastery'
-import { snapshotsContribution, type RestoreSnapshotResult, type SnapshotTurnSummary } from './remote.ts'
+import { snapshotsContribution, type RestoreSnapshotResult, type SessionDirResult, type SnapshotTurnSummary } from './remote.ts'
 import {
   compileExclusionRules,
   DEFAULT_MAX_WORKSPACE_FILES,
   DEFAULT_THRESHOLD_MB,
   shouldExcludePath,
 } from './rules.ts'
-import { buildSessionDirInstruction, loadOrCreateSessionDir } from './session-dir.ts'
+import { buildSessionDirInstruction, loadOrCreateSessionDir, readSessionDir } from './session-dir.ts'
 import {
   listSessionSnapshots,
   migrateRemainingSnapshots,
@@ -212,6 +212,10 @@ export class SnapshotsService extends TypertRemoteService {
 
   list(input: { sessionId: string }): Promise<SnapshotTurnSummary[]> {
     return listSessionSnapshots(this.rootDir, input.sessionId)
+  }
+
+  async sessionDir(input: { sessionId: string }): Promise<SessionDirResult> {
+    return { sessionDir: await readSessionDir(this.rootDir, input.sessionId) }
   }
 
   async restore(input: { sessionId: string; turn: number }): Promise<RestoreSnapshotResult> {

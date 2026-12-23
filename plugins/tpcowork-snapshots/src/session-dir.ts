@@ -96,6 +96,22 @@ export async function loadOrCreateSessionDir(
   return record
 }
 
+/**
+ * Read the persisted timestamped directory for `sessionId` if it exists on disk.
+ * Returns `null` when the session has no dedicated subfolder (e.g. legacy or blank sessions).
+ */
+export async function readSessionDir(rootDir: string, sessionId: string): Promise<string | null> {
+  const recordPath = join(rootDir, sanitizeSegment(sessionId), SESSION_DIR_FILENAME)
+  try {
+    const parsed = JSON.parse(await readFile(recordPath, 'utf8')) as Partial<SessionDirRecord>
+    if (typeof parsed.sessionDir !== 'string' || parsed.sessionDir.length === 0) return null
+    const info = await stat(parsed.sessionDir)
+    return info.isDirectory() ? parsed.sessionDir : null
+  } catch {
+    return null
+  }
+}
+
 /** Build the model-facing instruction placing this session's new outputs in its timestamped folder. */
 export function buildSessionDirInstruction(record: SessionDirRecord): string {
   return [

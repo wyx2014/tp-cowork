@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { compileExclusionRules, shouldExcludePath } from '../src/rules.ts'
-import { buildSessionDirInstruction, loadOrCreateSessionDir } from '../src/session-dir.ts'
+import { buildSessionDirInstruction, loadOrCreateSessionDir, readSessionDir } from '../src/session-dir.ts'
 import {
   listSessionSnapshots,
   migrateRemainingSnapshots,
@@ -199,6 +199,8 @@ describe('tpcowork-snapshots storage (multi-turn rollback)', () => {
     const rec1 = await loadOrCreateSessionDir(snapshotsRoot, 'session-a', workspace, fixedNow)
     expect(rec1.folderName).toBe('2026_12_23_16-15-01')
     expect((await stat(rec1.sessionDir)).isDirectory()).toBe(true)
+    expect(await readSessionDir(snapshotsRoot, 'session-a')).toBe(rec1.sessionDir)
+    expect(await readSessionDir(snapshotsRoot, 'session-missing')).toBeNull()
 
     // Calling again for the same session returns the exact same directory.
     const rec1Again = await loadOrCreateSessionDir(snapshotsRoot, 'session-a', workspace, new Date(2026, 11, 23, 16, 20, 0))
