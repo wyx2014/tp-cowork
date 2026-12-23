@@ -49,6 +49,8 @@ Cisco 和 Yealink 在普通聊天中均直接处理“给张三打电话”“�
 
 商店顶部不显示登录状态或上传技能入口；账号登录与退出由首页侧栏管理，业务操作失败仍保留反馈。
 
+侧边栏顶部品牌行通过底座 `sidebar.brand.actions` 槽位挂载「热门技能 ⌄」胶囊下拉按钮（宽态展示，折叠自动收起），通过 `toolboxTpcoworkHub.popular` 拉取下载量 Top 10 的已审核公开技能（主接口 `GET /tpcoworkapi/skills/popular?limit=10`，旧版服务端返回 `404`/`405` 时自动降级读取公开商店列表并按下载量本地排序，统一过滤内部隐藏 Office 子技能与未过审/无版本条目，Host 内存缓存 3 分钟并合并并发请求，登出/切号/目录变化立即失效）。下拉列表按本地状态分流交互：已安装且可用技能（含同名受保护内置/项目技能）点击直接新建独立会话并挂载该技能聚焦输入框（停用、受阻或不可直接调用时自动平滑跳转至对应详情或邮箱/电话配置页并给出提示）；有更新项行尾提供原地更新按钮，点击行主体仍使用当前版本开会话；未安装项行尾支持原地一键安装并刷新切换状态，点击行主体通过 `toolboxNavigation.openStoreSkill` 跳转技能商店并直接打开详情页；同名异源冲突或本地已修改项统一跳转技能商店详情走既有安全确认弹窗；底栏提供「查看全部技能商店 →」快捷入口。
+
 **技能以当前登录用户的身份调用内部接口（企业白名单 + 统一占位符代填 + `tp_auth_fetch`）。** Host 维护由 `client-config.skillAuth` 同步的企业内网域名白名单（合并 `hub` 与静态 `tpcoworkhub.apis`，登出/401 即清），通过 `tp_auth_fetch` 原生工具与本机环回 Relay（`ANY /forward` + 进程级 `DSH_TPCOWORK_API_KEY` + 预装标准库模块 `tpcowork_auth.py` + 兼容旧别名 `/<api>/<path>`）统一支持 `{{RAW_TOKEN}}` / `{{BEARER_TOKEN}}` 在 Header、Query 与解析后的 JSON Body 中按需代填（命中占位符时原样保留非 Hub 目标的固定业务 `Authorization` 与其他业务头；无占位符且未传 `Authorization` 时自动注入 `Authorization: Bearer <token>`；无占位符却自带非空 `Authorization` 直接返回 `400` 防误覆写），强制 `redirect: 'manual'` 并对响应与错误文本反向脱敏；真实令牌永不进入脚本环境、对话或日志。内置技能「接口登录示例」（`resources/skills/tpcowork-api-auth`）提供完整范本，详见[技能调用内部接口指南](../../docs/toolbox/skill-api-auth.md)。
 
 手动创建技能、新增／编辑 MCP 均使用独立的面包屑编辑页，返回列表时恢复原有焦点和滚动位置。MCP 的表单元素与 nanobot-gui 对齐：新增时切换远程服务、本地程序或导入配置，支持直接填写认证信息、逐项增删参数及环境变量、服务标识自动生成、超时设置、未保存配置测试，以及保存并检查连接。JSON 导入先预览，再对重名服务选择替换、改名或跳过；确认后批量保存。令牌及变量值由 Host 写入 DSH 凭证服务，编辑时只显示字段名，留空保留已保存值。当前原生运行时支持 Streamable HTTP 和 stdio，SSE 选项暂不可用。

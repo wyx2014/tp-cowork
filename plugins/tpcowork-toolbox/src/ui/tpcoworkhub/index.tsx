@@ -208,7 +208,13 @@ function confirmDescription(confirm: PendingConfirm, t: SectionProps['t']): stri
   return t('storeReplaceLocalImportConfirm', params)
 }
 
-export function TpcoworkHub({ available, epoch, skills, t, query, actions }: SectionProps & { available: boolean; epoch: number; skills: Catalog<SkillItem> | null }) {
+export function TpcoworkHub({ available, epoch, skills, t, query, actions, pendingSkill, onConsumePendingSkill }: SectionProps & {
+  available: boolean
+  epoch: number
+  skills: Catalog<SkillItem> | null
+  pendingSkill?: TpcoworkHubSkill | null
+  onConsumePendingSkill?: () => void
+}) {
   const [account, setAccount] = React.useState<Awaited<ReturnType<TpcoworkHubApi['account']>> | null>(null)
   const [rows, setRows] = React.useState<TpcoworkHubSkill[]>([])
   const [cursor, setCursor] = React.useState<string | undefined>()
@@ -224,12 +230,24 @@ export function TpcoworkHub({ available, epoch, skills, t, query, actions }: Sec
   const generation = React.useRef(0)
   const installController = React.useRef<AbortController | null>(null)
   const mountedRef = React.useRef(true)
+  const lastPendingSkillRef = React.useRef<TpcoworkHubSkill | null>(null)
   const anchorRef = React.useRef<HTMLDivElement>(null)
   const installToast = useFloatingToast()
   const operation = useOperation(t)
   const listId = React.useId()
   const refresh = () => setRevision(value => value + 1)
   React.useEffect(() => { setInstalledVersions(new Map()) }, [skills])
+  React.useEffect(() => {
+    if (!pendingSkill) {
+      lastPendingSkillRef.current = null
+      return
+    }
+    if (lastPendingSkillRef.current === pendingSkill) return
+    lastPendingSkillRef.current = pendingSkill
+    setConfirm(null)
+    setDetail({ item: pendingSkill, focusId: `${listId}-pending`, scrollTop: 0 })
+    onConsumePendingSkill?.()
+  }, [pendingSkill, onConsumePendingSkill, listId])
   React.useEffect(() => {
     mountedRef.current = true
     return () => {

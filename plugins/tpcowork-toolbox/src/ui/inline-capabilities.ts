@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ReferenceInsert, SessionInput } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { UserTextReference } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Choice, ToolboxModel } from '../client/model.ts'
-import type { McpItem, SelectionDraft, TeamItem } from '../contracts/index.ts'
+import type { McpItem, SelectionDraft, SkillItem, TeamItem } from '../contracts/index.ts'
 import { mcpIcon, teamIcon } from './capability-presentation.ts'
 
 /** Stable codec identity of the toolbox's inline composer selection. */
@@ -29,6 +29,27 @@ export function prepareSkillCreationDraft(input: SessionInput, template: string,
   }, { start, end: start + token.length, draftRev: input.state.getSnapshot().draftRev })) {
     throw new Error('toolbox/draft-unavailable')
   }
+}
+
+/**
+ * Insert a selected skill reference into a prepared draft and focus the editor without submitting.
+ * Mirrors {@link prependTeamReference} so the skill chip is visible before async choice loading finishes.
+ */
+export function prependSkillReference(
+  input: SessionInput,
+  skill: Pick<SkillItem, 'id' | 'name'>,
+  skillLabel?: (name: string) => string,
+): void {
+  const prior = input.state.getSnapshot().occurrences.filter(item => item.source === capabilityReferenceSource)
+  input.syncReferences(capabilityReferenceSource, prior.filter(item => {
+    const decoded = decode(item.ref)
+    return decoded?.kind !== 'skill' || decoded.id !== skill.id
+  }).map(({ source, ref, label, clipboardText, appearance }) => ({
+    source, ref, label, clipboardText, ...(appearance ? { appearance } : {}),
+  })))
+  const span = { start: 0, end: 0, draftRev: input.state.getSnapshot().draftRev }
+  input.insertReference(reference({ kind: 'skill', id: skill.id, label: skill.name }, skillLabel), span)
+  input.focus()
 }
 
 /**

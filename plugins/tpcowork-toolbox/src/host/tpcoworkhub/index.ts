@@ -19,7 +19,7 @@ import type { CollectBundleOptions, CollectedDiagnosticsBundle, TpcoworkDiagnost
 import { emitDiagnosticLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 import { maskSecrets, truncateText } from '../../../../tpcowork-diagnostics/src/mask-secrets.ts'
 import type {} from '../../host.ts'
-import type { InstallSource, TpcoworkHubApi, TpcoworkHubBrowserAuthMode, TpcoworkHubFile, TpcoworkHubSkill } from '../../contracts/index.ts'
+import { isHiddenInternalOfficeSkill, type InstallSource, type TpcoworkHubApi, type TpcoworkHubBrowserAuthMode, type TpcoworkHubFile, type TpcoworkHubSkill } from '../../contracts/index.ts'
 import type { ResolvedSourcePackage, SkillInstaller } from '../installer/index.ts'
 import { parseSkill, safeResource, sha256, type SkillFile } from '../installer/files.ts'
 import { extractZipEntries } from '../installer/archive.ts'
@@ -29,8 +29,8 @@ import { allowedHubUrl, hubApiUrl } from './hub-url.ts'
 import { resolveBrowserAuthTarget } from './hub-environment.ts'
 import { buildClientHeaders, buildHeartbeatPayload, buildOfflinePayload, deviceIdFilePath, loadOrCreateDeviceId, normalizeArch, normalizePlatform, resolveAppVersion, type ClientMetadata } from './client-metadata.ts'
 import { HEARTBEAT_PATH, HEARTBEAT_TIMEOUT_MS, OFFLINE_PATH, OFFLINE_TIMEOUT_MS, PresenceController } from './presence.ts'
-import { decode, detail, fileContentSchema, loginResultSchema, page, parseHandoffExchangeResponse, remoteCount, websiteUserSchema } from './protocol.ts'
-import { acknowledgeForceUpdateWarningSchema, browserSessionSchema, cancelUpdateDownloadSchema, checkForUpdatesSchema, detailSchema, dismissUpdateSchema, feedbackIssueAttachments, feedbackIssuePage, feedbackIssueQuery, feedbackReceiptSchema, feedbackSchema, handoffCodeSchema, hostContribution, hubInstallSchema, listSchema, loginAuthModeSchema, loginSchema, modelKeyRevealSchema, preparedUpdateRequestSchema, publishResultSchema, publishSchema, userSchema } from './remote.ts'
+import { decode, detail, fileContentSchema, isDownloadableStoreSkill, loginResultSchema, page, pageWithMeta, parseHandoffExchangeResponse, popularPage, remoteCount, websiteUserSchema } from './protocol.ts'
+import { acknowledgeForceUpdateWarningSchema, browserSessionSchema, cancelUpdateDownloadSchema, checkForUpdatesSchema, detailSchema, dismissUpdateSchema, feedbackIssueAttachments, feedbackIssuePage, feedbackIssueQuery, feedbackReceiptSchema, feedbackSchema, handoffCodeSchema, hostContribution, hubInstallSchema, listSchema, loginAuthModeSchema, loginSchema, modelKeyRevealSchema, popularSchema, preparedUpdateRequestSchema, publishResultSchema, publishSchema, userSchema } from './remote.ts'
 import { CLIENT_UPDATE_WARNING_FILENAME, PENDING_UPDATES_DIRNAME } from './update-paths.ts'
 import { ClientUpdateManager } from './updater.ts'
 import { uploadFiles } from './upload.ts'
@@ -97,6 +97,8 @@ const FEEDBACK_UPLOAD_TIMEOUT_MS = 45_000
 const MAX_FEEDBACK_LOG_ERROR_CHARS = 500
 const FILE_DOWNLOAD_CONCURRENCY = 6
 const DEFAULT_DOWNLOAD_RETRY_DELAYS_MS = [300, 1000] as const
+const DEFAULT_POPULAR_LIMIT = 10
+const POPULAR_CACHE_TTL_MS = 3 * 60_000
 const retryableErrors = new WeakSet<TpcoworkHubError>()
 const httpStatusByError = new WeakMap<TpcoworkHubError, number>()
 function markRetryable(error: TpcoworkHubError): TpcoworkHubError {
@@ -258,6 +260,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private readonly pending = new Set<Promise<unknown>>()
   private readonly publications = new Map<string, { key: string; promise: Promise<PublishResult> }>()
   private readonly pages = new Map<string, { query: string; items: TpcoworkHubSkill[]; expires: number }>()
+  private readonly popularCache = new Map<string, { items: TpcoworkHubSkill[]; updatedAt: number; expires: number }>()
+  private readonly popularInFlight = new Map<string, Promise<{ items: TpcoworkHubSkill[]; updatedAt: number }>>()
   private readonly rejected = new Set<string>()
   private readonly expiring = new Map<string, Promise<void>>()
   private expiringCredentials = false
@@ -367,8 +371,11 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       this.setGatewayMcps([])
       this.clearSkillAuthState()
       this.authLifetime.abort(this.expiringCredentials ? 'session-expired' : undefined)
-      this.authLifetime = new AbortController(); this.pages.clear(); this.changed()
+      this.authLifetime = new AbortController(); this.pages.clear(); this.clearPopularCache(); this.changed()
       void this.syncPresence()
+    })
+    ctx.on('toolbox/changed', () => {
+      this.clearPopularCache()
     })
     ctx.effect(() => installer.registerSource('tpcoworkhub', async (source, signal, opId) => {
       try { return await this.run(signal, active => this.download(source, active, opId)) }
@@ -396,6 +403,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         this.lifetime.abort()
         await Promise.allSettled([...this.pending])
         this.pages.clear()
+        this.clearPopularCache()
       }
     })
     ctx.inject(['tpcoworkDiagnostics' as never], scope => {
@@ -1101,7 +1109,14 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     try { apis.set(HUB_API, this.endpoint()) } catch { /* not configured */ }
     return apis
   }
-  private changed(): void { this.ctx.emit('toolbox/changed', { domain: 'tpcoworkhub', revision: ++this.revision }) }
+  private clearPopularCache(): void {
+    this.popularCache.clear()
+    this.popularInFlight.clear()
+  }
+  private changed(): void {
+    this.clearPopularCache()
+    this.ctx.emit('toolbox/changed', { domain: 'tpcoworkhub', revision: ++this.revision })
+  }
   private parseEndpoint(raw: string): string {
     try {
       const url = new URL(raw)
@@ -1927,7 +1942,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         this.resetMcpState()
         this.setGatewayMcps([])
         this.clearSkillAuthState()
-        this.pages.clear(); this.changed()
+        this.pages.clear(); this.clearPopularCache(); this.changed()
         if (offlineSession) await this.presence.goOffline(offlineSession)
       })
       this.authTail = work.catch(() => undefined)
@@ -2002,6 +2017,123 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       }
       const next = offset + this.config.pageSize
       return { items: items.slice(offset, next), ...(next < items.length ? { cursor: `${key}:${next}` } : {}) }
+    })
+  }
+  private async readAllCatalogEntries(signal: AbortSignal, token: string, endpoint: string): Promise<Array<{ skill: TpcoworkHubSkill; updatedAt: number }>> {
+    const records = new Map<string, { skill: TpcoworkHubSkill; updatedAt: number }>()
+    const seen = new Set<string>()
+    let cursor: string | null = null
+    do {
+      const result = pageWithMeta(await this.request(
+        '/tpcoworkapi/convex/query',
+        { method: 'POST', body: JSON.stringify({ path: 'skills:listPublicPageV4', args: cursor ? { paginationOpts: { numItems: 100, cursor } } : {} }) },
+        signal,
+        token,
+        false,
+        endpoint,
+      ))
+      for (const entry of result.items) records.set(entry.skill.id, entry)
+      if (records.size > this.config.maxCatalogItems || (result.next && seen.has(result.next)) || seen.size >= 100) {
+        throw new TpcoworkHubError('catalog-limit')
+      }
+      cursor = result.next
+      if (cursor) seen.add(cursor)
+    } while (cursor)
+    return [...records.values()]
+  }
+  private filterPopularEntries(
+    entries: ReadonlyArray<{ skill: TpcoworkHubSkill; updatedAt: number }>,
+    limit: number,
+    sortLocally: boolean,
+  ): TpcoworkHubSkill[] {
+    const seen = new Set<string>()
+    const filtered: Array<{ skill: TpcoworkHubSkill; updatedAt: number }> = []
+    for (const entry of entries) {
+      const item = entry.skill
+      if (seen.has(item.id)) continue
+      if (!isDownloadableStoreSkill(item)) continue
+      if (!item.versionId.trim()) continue
+      if (isHiddenInternalOfficeSkill({ name: item.name })) continue
+      if (item.skillName && isHiddenInternalOfficeSkill({ name: item.skillName })) continue
+      seen.add(item.id)
+      filtered.push(entry)
+    }
+    if (sortLocally) {
+      filtered.sort((left, right) =>
+        (right.skill.downloads ?? 0) - (left.skill.downloads ?? 0)
+        || right.updatedAt - left.updatedAt)
+    }
+    return filtered.slice(0, limit).map(entry => entry.skill)
+  }
+  popular(request: Parameters<TpcoworkHubApi['popular']>[0] = {}, signal?: AbortSignal): ReturnType<TpcoworkHubApi['popular']> {
+    return this.run(signal, async active => {
+      const input = parse(popularSchema, request ?? {})
+      const limit = input.limit ?? DEFAULT_POPULAR_LIMIT
+      const forceRefresh = input.forceRefresh === true
+      const token = await this.token()
+      const endpoint = this.endpoint()
+      const cacheKey = `${endpoint}\0${sha256(token)}\0${limit}`
+      if (!forceRefresh) {
+        const cached = this.popularCache.get(cacheKey)
+        if (cached && cached.expires > Date.now()) {
+          return { items: cached.items, updatedAt: cached.updatedAt }
+        }
+      }
+      let work = !forceRefresh ? this.popularInFlight.get(cacheKey) : undefined
+      if (!work) {
+        const authSignal = AbortSignal.any([this.lifetime.signal, this.authLifetime.signal])
+        const fetchPromise = (async (): Promise<{ items: TpcoworkHubSkill[]; updatedAt: number }> => {
+          let items: TpcoworkHubSkill[]
+          let updatedAt = Date.now()
+          try {
+            const raw = await this.request(
+              `/tpcoworkapi/skills/popular?limit=${limit}`,
+              { method: 'GET' },
+              authSignal,
+              token,
+              false,
+              endpoint,
+              { silentStatuses: [404, 405] },
+            )
+            const parsed = popularPage(raw)
+            items = this.filterPopularEntries(parsed.items, limit, false)
+            if (parsed.updatedAt !== undefined) updatedAt = parsed.updatedAt
+          } catch (error) {
+            const status = httpStatusOf(error)
+            const fallbackEligible = !authSignal.aborted
+              && (status === 404 || status === 405 || (error instanceof TpcoworkHubError && error.code === 'tpcoworkhub/unsupported'))
+            if (!fallbackEligible) throw error
+            const catalogEntries = await this.readAllCatalogEntries(authSignal, token, endpoint)
+            items = this.filterPopularEntries(catalogEntries, limit, true)
+            updatedAt = Date.now()
+          }
+          if (!authSignal.aborted) {
+            if (this.popularCache.size >= 16) {
+              const oldest = this.popularCache.keys().next().value
+              if (oldest !== undefined) this.popularCache.delete(oldest)
+            }
+            this.popularCache.set(cacheKey, { items, updatedAt, expires: Date.now() + POPULAR_CACHE_TTL_MS })
+          }
+          return { items, updatedAt }
+        })()
+        this.popularInFlight.set(cacheKey, fetchPromise)
+        void fetchPromise.catch(() => undefined)
+        void fetchPromise.finally(() => {
+          if (this.popularInFlight.get(cacheKey) === fetchPromise) this.popularInFlight.delete(cacheKey)
+        })
+        work = fetchPromise
+      }
+      if (active.aborted) throw new TpcoworkHubError(active.reason === 'session-expired' ? 'session-expired' : 'cancelled')
+      return await new Promise<{ items: TpcoworkHubSkill[]; updatedAt: number }>((resolvePromise, rejectPromise) => {
+        const onAbort = () => {
+          rejectPromise(new TpcoworkHubError(active.reason === 'session-expired' ? 'session-expired' : 'cancelled'))
+        }
+        active.addEventListener('abort', onAbort, { once: true })
+        work!.then(
+          value => { active.removeEventListener('abort', onAbort); resolvePromise(value) },
+          err => { active.removeEventListener('abort', onAbort); rejectPromise(err) },
+        )
+      })
     })
   }
   detail(request: Parameters<TpcoworkHubApi['detail']>[0], signal?: AbortSignal): ReturnType<TpcoworkHubApi['detail']> {

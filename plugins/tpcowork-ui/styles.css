@@ -122,10 +122,16 @@ body[data-tpcowork-ui] [data-composer-selection]:has(> [data-slot="conversation.
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   white-space: nowrap;
 }
 
 .tpcowork-brand-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 18px;
   line-height: 24px;
   font-weight: var(--dsh-sidebar-brand-weight, 600);

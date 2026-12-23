@@ -30,10 +30,10 @@ export function ToolboxPage(props: PageProps) {
       notices: <>{state.connection !== 'live' && <p role="status">{t(state.connection === 'interrupted' ? 'interrupted' : 'connecting')}</p>}{state.failed && <p role="alert">{t('failed')}</p>}{state.description && <InitializationNotice value={state.description.initialization} retry={props.retryInitialization} t={t} />}</>,
       panelLabel: t(state.tab),
     }}>
-      {state.tab === 'skills' && <Skills {...sections} load={state.skills} available={modules?.skills === true} />}
+      {state.tab === 'skills' && <Skills {...sections} load={state.skills} available={modules?.skills === true} pendingLocalSkill={state.pendingLocalSkill} onConsumePendingLocalSkill={props.consumePendingLocalSkill} />}
       {state.tab === 'mcp' && <Mcp {...sections} load={state.mcp} available={modules?.mcp === true} />}
       {state.tab === 'teams' && <Teams {...sections} load={state.teams} available={modules?.teams === true} mcp={state.mcp.value} />}
-      {state.tab === 'tpcoworkhub' && <TpcoworkHub {...sections} available={modules?.tpcoworkhub === true} epoch={state.epoch} skills={state.skills.value} />}
+      {state.tab === 'tpcoworkhub' && <TpcoworkHub {...sections} available={modules?.tpcoworkhub === true} epoch={state.epoch} skills={state.skills.value} pendingSkill={state.pendingStoreSkill} onConsumePendingSkill={props.consumePendingStoreSkill} />}
     </PageLayout.Provider>
   </section>
 }
