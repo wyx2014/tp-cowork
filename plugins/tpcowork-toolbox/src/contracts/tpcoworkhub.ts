@@ -4,6 +4,7 @@ export interface TpcoworkHubSkill {
   id: string; name: string; description: string; versionId: string; version: string
   displayName?: string; ownerHandle?: string; skillName?: string
   tags?: string[]; visibility?: string; approvalStatus?: string
+  downloads?: number
 }
 export interface TpcoworkHubFile { path: string; size: number; sha256: string; contentType: string }
 export interface TpcoworkHubUser { id: string; username: string; name?: string }
@@ -81,6 +82,8 @@ export interface TpcoworkHubApi {
   attachFeedbackIssue(request: TpcoworkHubIssueAttachments & { id: string }, signal?: AbortSignal): Promise<string>
   listFeedbackIssues(request: { page: number }, signal?: AbortSignal): Promise<TpcoworkHubIssuePage>
   list(request: { query?: string; cursor?: string }, signal?: AbortSignal): Promise<{ items: TpcoworkHubSkill[]; cursor?: string }>
+  /** Fetch top popular approved public skills ranked by download count, with 404/405 fallback to catalog sorting. */
+  popular(request?: { limit?: number; forceRefresh?: boolean }, signal?: AbortSignal): Promise<{ items: TpcoworkHubSkill[]; updatedAt?: number }>
   detail(request: { id: string; preview?: boolean }, signal?: AbortSignal): Promise<{ skill: TpcoworkHubSkill; fingerprint: string; files: TpcoworkHubFile[]; content?: string }>
   /** Authentication and file download stay on Host; delegates to toolboxInstaller.install. */
   install(request: InstallRequest & { source: { kind: 'tpcoworkhub'; skillId: string; versionId?: string; fingerprint?: string } }, signal?: AbortSignal): Promise<InstallResult>

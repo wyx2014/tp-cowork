@@ -19,6 +19,7 @@ export const browserSessionSchema = z.object({ token: z.string().min(1).max(3276
 export const handoffCodeSchema = z.object({ code: z.string().regex(HANDOFF_CODE_PATTERN) }).strict()
 export const loginSchema = z.object({ username: id, passwordRef: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(200) }).strict()
 export const listSchema = z.object({ query: z.string().max(200).optional(), cursor: z.string().max(200).optional() }).strict()
+export const popularSchema = z.object({ limit: z.number().int().min(1).max(50).optional(), forceRefresh: z.boolean().optional() }).strict()
 export const detailSchema = z.object({ id, preview: z.boolean().optional() }).strict()
 export const hubInstallSchema = installSchema.extend({ source: z.object({ kind: z.literal('tpcoworkhub'), skillId: id, versionId: id.optional(), fingerprint: hash.optional() }).strict() })
 export const publishSchema = z.object({ requestId: id, sourceSkillId: id, slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64), displayName: z.string().min(1).max(200), version: z.string().regex(/^\d+\.\d+(?:\.\d+)?(?:[-+][a-zA-Z0-9.-]+)?$/).max(100) }).strict()
@@ -56,7 +57,8 @@ export const feedbackIssuePage = z.object({
   })).max(20),
   total: z.number().int().nonnegative(),
 })
-export const hubSkillSchema = z.object({ id, name: z.string(), description: z.string(), versionId: z.string(), version: z.string(), displayName: z.string().optional(), ownerHandle: z.string().optional(), skillName: z.string().optional(), tags: z.array(z.string()).optional(), visibility: z.string().optional(), approvalStatus: z.string().optional() }).strict()
+export const hubSkillSchema = z.object({ id, name: z.string(), description: z.string(), versionId: z.string(), version: z.string(), displayName: z.string().optional(), ownerHandle: z.string().optional(), skillName: z.string().optional(), tags: z.array(z.string()).optional(), visibility: z.string().optional(), approvalStatus: z.string().optional(), downloads: z.number().int().nonnegative().optional() }).strict()
+export const popularResultSchema = z.object({ items: z.array(hubSkillSchema), updatedAt: z.number().int().nonnegative().optional() }).strict()
 export const fileSchema = z.object({ path: z.string().min(1).max(1000), size: z.number().int().nonnegative(), sha256: hash, contentType: z.string().max(200) })
 const installResult = z.object({ operationId: z.string(), state: z.enum(['installed', 'unchanged', 'failed', 'cancelled']), skillId: z.string().optional(), fingerprint: z.string().optional(), error: z.object({ code: z.string(), message: z.string() }).optional() }).strict()
 // The service's publication fingerprint is opaque; install fingerprints use T2's documented algorithm.
@@ -134,6 +136,7 @@ export const descriptors: InvocationDescriptor[] = [
   descriptor('modelConnection', undefined, z.object({ baseURL: z.string(), api: z.string(), grantId: modelGrantId }).strict().nullable()),
   descriptor('revealModelKey', modelKeyRevealSchema, z.object({ publicKey: revealPublicKey, iv: z.string(), ciphertext: z.string() }).strict()),
   descriptor('list', listSchema, z.object({ items: z.array(hubSkillSchema), cursor: z.string().optional() }).strict(), true),
+  descriptor('popular', popularSchema, popularResultSchema, true),
   descriptor('detail', detailSchema, z.object({ skill: hubSkillSchema, fingerprint: hash, files: z.array(fileSchema), content: z.string().optional() }).strict(), true),
   descriptor('install', hubInstallSchema, installResult, true), descriptor('publish', publishSchema, publishResultSchema, true),
   descriptor('updateState', undefined, clientUpdateStateSchema),

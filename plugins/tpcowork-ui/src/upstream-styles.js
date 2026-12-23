@@ -31,6 +31,9 @@ export function upstreamStyles(modules) {
   const web = 'html:not([data-platform="darwin"]):not([data-windows-titlebar]) body[data-tpcowork-ui]';
   rule('sidebar', 'logoRow', 'height: auto; min-height: 72px; flex-wrap: wrap; justify-content: flex-start; gap: 4px;', expanded(web));
   rule('sidebar', 'brand', 'order: 1; flex-basis: 100%; margin-top: 4px;', expanded(web));
+  rules.push(`${expanded(web)} .${className('sidebar', 'logoRow')}:has(> [data-slot='sidebar.brand.actions'] > *)::before { content: ''; order: 1; flex-basis: 100%; height: 0; }`);
+  rules.push(`${expanded(web)} .${className('sidebar', 'logoRow')}:has(> [data-slot='sidebar.brand.actions'] > *) .${className('sidebar', 'brand')} { order: 2; flex: 1 1 0%; flex-basis: 0%; min-width: 0; margin-top: 4px; }`);
+  rules.push(`${expanded(web)} .${className('sidebar', 'logoRow')} > [data-slot='sidebar.brand.actions'] > * { order: 2; flex: none; margin-top: 4px; }`);
   rules.push(`${web} .${className('sidebar', 'collapsed')} .${className('sidebar', 'logoRow')} { height: auto; flex-direction: column; gap: 4px; }`);
   rules.push(`${web} .${className('sidebar', 'collapsed')} .tpcowork-navigation { flex-direction: column; }`);
   rule('sidebar', 'newSession', 'left: 108px;', 'html[data-windows-titlebar] body[data-tpcowork-ui] .' + className('sidebar', 'collapsed'));

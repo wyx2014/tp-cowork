@@ -27,10 +27,12 @@ import { prepareSkillArchive } from '../client/skill-package.ts'
 import { admissionFailure } from '../client/failure.ts'
 import { ToolboxPage } from './Page.tsx'
 import { ChoiceDock } from './Choices.tsx'
+import { HotSkills } from './HotSkills.tsx'
 import { EmailSendConfirmOverlay, EmailSendConfirmWatch, type EmailSendConfirmOverlayProps } from './EmailSendConfirmModal.tsx'
 import { operationFailure } from './shared.tsx'
 import { choiceCommands } from './choice-commands.ts'
-import { bindInlineCapabilities, capabilityClipboardText, capabilityReferenceSource, capabilityTextReferences, prepareSkillCreationDraft, prependTeamReference, removeInlineCapability } from './inline-capabilities.ts'
+import { bindInlineCapabilities, capabilityClipboardText, capabilityReferenceSource, capabilityTextReferences, prepareSkillCreationDraft, prependSkillReference, prependTeamReference, removeInlineCapability } from './inline-capabilities.ts'
+import type { TpcoworkHubSkill } from '../contracts/index.ts'
 import type { UiActions, UiInjected } from './types.ts'
 import { en, zh, type UiKey } from './locales.ts'
 import { styles } from './styles.ts'
@@ -84,6 +86,7 @@ export function registerToolboxUi(ctx: Context): void {
     (session, candidates) => presentSkillCandidates(model.state.getSnapshot().choices[session.sessionId], candidates, t)))
   const actions: UiActions = {
     refresh: () => model.refresh(), retryInitialization: () => model.retryInitialization(), refreshSkills: () => model.refresh('skills'), refreshMcp: () => model.refresh('mcp'), setTab: tab => model.setTab(tab),
+    consumePendingStoreSkill: () => model.consumePendingStoreSkill(), consumePendingLocalSkill: () => model.consumePendingLocalSkill(),
     skillDetail: request => unwrap(remote.toolboxSkills.detail(request)), skillEnable: request => model.setSkillEnabled(request),
     skillRemove: request => unwrap(remote.toolboxSkills.remove(request)), skillCheck: request => model.checkSkill(request),
     callSetup: request => unwrap(remote.toolboxSkills.callSetup(request)),
@@ -103,7 +106,7 @@ export function registerToolboxUi(ctx: Context): void {
     mcpInventory: () => unwrap(remote.toolboxMcp.inventory()), mcpImport: request => unwrap(remote.toolboxMcp.importDefinitions(request)),
     mcpProbeDraft: (request, signal) => unwrap(remote.toolboxMcp.probeDraft(request, signal)),
     hubAccount: () => unwrap(remote.toolboxTpcoworkHub.account()), hubLogin: (request, signal) => unwrap(remote.toolboxTpcoworkHub.login(request, signal)), hubLogout: () => unwrap(remote.toolboxTpcoworkHub.logout()),
-    hubList: (request, signal) => unwrap(remote.toolboxTpcoworkHub.list(request, signal)), hubDetail: (request, signal) => unwrap(remote.toolboxTpcoworkHub.detail(request, signal)), hubInstall: (request, signal) => unwrap(remote.toolboxTpcoworkHub.install(request, signal)), hubPublish: (request, signal) => unwrap(remote.toolboxTpcoworkHub.publish(request, signal)),
+    hubList: (request, signal) => unwrap(remote.toolboxTpcoworkHub.list(request, signal)), hubPopular: (request, signal) => unwrap(remote.toolboxTpcoworkHub.popular(request, signal)), hubDetail: (request, signal) => unwrap(remote.toolboxTpcoworkHub.detail(request, signal)), hubInstall: (request, signal) => unwrap(remote.toolboxTpcoworkHub.install(request, signal)), hubPublish: (request, signal) => unwrap(remote.toolboxTpcoworkHub.publish(request, signal)),
     prepareSkill: template => ctx.uiWorkspace.startSession(undefined, {
       prompt: template.replace('{skill}', skillPresentation('skill-creator', t).label), clearPreviousDraft: false,
       onPrepared: sessionId => {
@@ -118,6 +121,50 @@ export function registerToolboxUi(ctx: Context): void {
       prependTeamReference(binding.ctx, ctx.conversation.input.for(binding.ctx), team, preselectedMcps)
       model.prepareTeam(sessionId, team, preselectedMcps.map(item => item.id))
     } }),
+    openStoreTab: () => { model.setTab('tpcoworkhub'); ctx.layout.selectPanel('toolbox' as MainPanelId) },
+    openStoreSkill: skill => { model.openStoreSkill(skill); ctx.layout.selectPanel('toolbox' as MainPanelId) },
+    useInstalledSkill: localSkill => {
+      const displayLabel = skillPresentation(localSkill.name, t).label
+      if (!localSkill.installed || !localSkill.enabled || !localSkill.invocation.userInvocable || localSkill.readiness.state !== 'ready') {
+        const mode = localSkill.readiness.state === 'blocked'
+          ? (localSkill.name === 'email' ? 'email' : localSkill.name === 'call' ? 'call' : 'detail')
+          : 'detail'
+        const notice = !localSkill.enabled
+          ? t('hotSkillsDisabledNotice', { name: displayLabel })
+          : localSkill.readiness.state === 'blocked'
+            ? t('hotSkillsBlockedNotice', { name: displayLabel })
+            : !localSkill.invocation.userInvocable
+              ? t('hotSkillsNotInvocableNotice', { name: displayLabel })
+              : t('hotSkillsUnavailableNotice', { name: displayLabel })
+        model.openLocalSkill({ id: localSkill.id, mode, notice })
+        ctx.layout.selectPanel('toolbox' as MainPanelId)
+        return { started: false }
+      }
+      ctx.uiWorkspace.startSession(undefined, {
+        prompt: '',
+        reuseBlank: false,
+        whenDraftExists: 'replace',
+        onPrepared: sessionId => {
+          const binding = ctx.sessions.binding(sessionId)
+          if (!binding) return
+          const input = ctx.conversation.input.for(binding.ctx)
+          model.prepareSkillSelection(sessionId, localSkill)
+          prependSkillReference(input, localSkill, name => skillPresentation(name, t).label)
+          const focusComposer = () => { input.focus() }
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusComposer)
+          void actions.loadChoice(sessionId).then(() => {
+            const choice = model.state.getSnapshot().choices[sessionId]
+            if (!choice?.catalog || choice.phase !== 'draft' || choice.unavailable) return
+            const catalogSkill = choice.catalog.skills.items.find(item => item.id === localSkill.id)
+            if (catalogSkill && catalogSkill.installed && catalogSkill.enabled && catalogSkill.invocation.userInvocable && catalogSkill.readiness.state === 'ready') {
+              model.choose(sessionId, { team: null, skillIds: [catalogSkill.id], mcpIds: [] })
+            }
+            focusComposer()
+          }).catch(() => undefined)
+        },
+      })
+      return { started: true }
+    },
     loadChoice: (sessionId, confirm) => { bindInline(sessionId); return model.loadChoice(sessionId, confirm) }, choose: (sessionId, patch) => model.choose(sessionId, patch),
   }
   const injected = (): UiInjected => ({ ...actions, hooks: { toolbox: model.state } })
@@ -159,6 +206,7 @@ export function registerToolboxUi(ctx: Context): void {
     <circle cx="5" cy="12" r="3" /><circle cx="13" cy="12" r="3" /><path d="M8 12h2" />
   </svg>
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'toolbox', priority: -15, locale: namespace, inject: injected }, ToolboxPage))
+  ctx.slots.inject('sidebar.brand.actions', () => ctx.slots.register({ name: 'sidebar.brand.actions', id: 'toolbox.hot-skills', order: 10, locale: namespace, inject: injected }, HotSkills))
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'toolbox', priority: -15, order: 11, locale: namespace, label: () => t('sidebarLabel') }, Icon))
   ctx.slots.inject('conversation.input.selection', () => ctx.slots.register({ name: 'conversation.input.selection', id: 'toolbox.selection', order: -20, locale: namespace, inject: injected }, ChoiceDock))
   ctx.inject(['remote.toolboxEmail'], emailCtx => {
@@ -189,6 +237,22 @@ export function registerToolboxUi(ctx: Context): void {
       }),
     }, EmailSendConfirmOverlay as (props: EmailSendConfirmOverlayProps) => ReturnType<typeof EmailSendConfirmOverlay>))
   })
-  ctx.provide('toolboxNavigation', { open: (tab: Parameters<UiActions['setTab']>[0] = 'teams') => { model.setTab(tab); ctx.layout.selectPanel('toolbox' as MainPanelId) } })
+  ctx.provide('toolboxNavigation', {
+    open: (tab: Parameters<UiActions['setTab']>[0] = 'teams') => {
+      model.setTab(tab)
+      ctx.layout.selectPanel('toolbox' as MainPanelId)
+    },
+    openStoreSkill: (skill: TpcoworkHubSkill) => {
+      model.openStoreSkill(skill)
+      ctx.layout.selectPanel('toolbox' as MainPanelId)
+    },
+  })
 }
-declare module '@deepseek-ai/cordis' { interface Context { toolboxNavigation: { open(tab?: Parameters<UiActions['setTab']>[0]): void } } }
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    toolboxNavigation: {
+      open(tab?: Parameters<UiActions['setTab']>[0]): void
+      openStoreSkill(skill: TpcoworkHubSkill): void
+    }
+  }
+}

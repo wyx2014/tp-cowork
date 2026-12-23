@@ -2,7 +2,7 @@
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionPromptRequest } from '@deepseek-ai/dsh-api-session-controller/types'
-import type { Catalog, Change, McpItem, SelectionCatalog, SelectionDraft, SkillItem, TaskContext, TeamItem, ToolboxDescription } from '../contracts/index.ts'
+import type { Catalog, Change, McpItem, SelectionCatalog, SelectionDraft, SkillItem, TaskContext, TeamItem, ToolboxDescription, TpcoworkHubSkill } from '../contracts/index.ts'
 import { matchesMcpPin } from '../task-context.ts'
 import type { SkillsClientApi } from './remote.ts'
 import { unwrap } from './remote.ts'
@@ -23,9 +23,16 @@ export interface Choice {
   context: TaskContext | null
   unavailable: boolean
 }
+export interface PendingLocalSkillTarget {
+  id: string
+  mode: 'detail' | 'call' | 'email'
+  notice?: string
+}
 export interface ToolboxState {
   epoch: number
   tab: Tab
+  pendingStoreSkill: TpcoworkHubSkill | null
+  pendingLocalSkill: PendingLocalSkillTarget | null
   description: ToolboxDescription | null
   skills: Load<Catalog<SkillItem>>
   mcp: Load<Catalog<McpItem>>
@@ -65,7 +72,7 @@ export const needsToolboxAdmission = (choice: Choice | undefined): boolean => Bo
   || choice.context?.team || choice.context?.skills.length || choice.context?.mcp.length))
 
 export class ToolboxModel {
-  readonly state = createSnapshotStore<ToolboxState>({ epoch: 0, tab: 'teams', description: null, skills: emptyLoad(), mcp: emptyLoad(), teams: emptyLoad(), choices: {}, connection: 'connecting', failed: false })
+  readonly state = createSnapshotStore<ToolboxState>({ epoch: 0, tab: 'teams', pendingStoreSkill: null, pendingLocalSkill: null, description: null, skills: emptyLoad(), mcp: emptyLoad(), teams: emptyLoad(), choices: {}, connection: 'connecting', failed: false })
   private generation = 0
   private readonly catalogGeneration = { skills: 0, mcp: 0, teams: 0 }
   private readonly refreshes = new Map<Change['domain'], Promise<void>>()
@@ -79,6 +86,24 @@ export class ToolboxModel {
   constructor(readonly remote: Remote) {}
 
   setTab(tab: Tab): void { this.state.update(s => { s.tab = tab }) }
+  openStoreSkill(skill: TpcoworkHubSkill | null): void {
+    this.state.update(s => {
+      s.tab = 'tpcoworkhub'
+      s.pendingStoreSkill = skill
+    })
+  }
+  consumePendingStoreSkill(): void {
+    this.state.update(s => { s.pendingStoreSkill = null })
+  }
+  openLocalSkill(target: PendingLocalSkillTarget | null): void {
+    this.state.update(s => {
+      s.tab = 'skills'
+      s.pendingLocalSkill = target
+    })
+  }
+  consumePendingLocalSkill(): void {
+    this.state.update(s => { s.pendingLocalSkill = null })
+  }
   interrupted(): void {
     this.generation++
     for (const [id, generation] of this.choiceGeneration) this.choiceGeneration.set(id, generation + 1)
@@ -271,6 +296,17 @@ export class ToolboxModel {
       if (sameSelection(choice.draft, draft)) return
       choice.draft = draft
       this.rememberSelection(sessionId, selectionPins(choice.draft, choice.catalog), choice.context !== null)
+    })
+  }
+
+  prepareSkillSelection(sessionId: string, skill: Pick<SkillItem, 'id'>): void {
+    this.state.update(s => {
+      const choice = s.choices[sessionId] ??= emptyChoice()
+      if (choice.phase !== 'draft') return
+      choice.draft.team = null
+      choice.draft.skillIds = [skill.id]
+      choice.draft.mcpIds = []
+      this.rememberSelection(sessionId, choice.catalog ? selectionPins(choice.draft, choice.catalog) : null, choice.context !== null)
     })
   }
 

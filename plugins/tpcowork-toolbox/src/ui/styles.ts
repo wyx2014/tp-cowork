@@ -5,6 +5,7 @@ import { storeStyles } from './tpcoworkhub/styles.ts'
 import { mcpStyles } from './mcp-styles.ts'
 import { emailStyles } from './email-styles.ts'
 import { suggestionStyles } from './suggestions/styles.ts'
+import { hotSkillsStyles } from './hot-skills-styles.ts'
 
 export const styles = `
 ${suggestionStyles}
@@ -159,5 +160,6 @@ ${emailStyles}
 .tp-skill-heading,.tp-capability-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .tp-skill-heading img,.tp-capability-heading img { width: 32px; height: 32px; object-fit: contain; flex: none; }
 .tp-capability-detail-icon { width: 56px; height: 56px; object-fit: contain; flex: none; }
+${hotSkillsStyles}
 ${floatingToastStyles}
 `

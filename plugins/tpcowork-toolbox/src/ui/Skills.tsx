@@ -2,7 +2,7 @@ import { skillPresentation, orderSkills } from './skill-presentation.ts'
 import * as React from 'react'
 import { Button, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import { isHiddenInternalOfficeSkill, type Catalog, type SkillItem } from '../contracts/index.ts'
-import type { Load } from '../client/model.ts'
+import type { Load, PendingLocalSkillTarget } from '../client/model.ts'
 import { ConfirmRemove, FloatingToast, LoadNotice, operationFailure, ReadinessBadge, Reasons, useFloatingToast, useOperation, type SectionProps } from './shared.tsx'
 import type { SkillsClientApi } from '../client/remote.ts'
 import type { InstallResult } from '../contracts/index.ts'
@@ -16,12 +16,19 @@ function installed(result: InstallResult): void {
   if (result.state !== 'installed' && result.state !== 'unchanged') throw result.error ?? { code: 'skills/installation-failed' }
 }
 
-export function Skills({ load, available, t, query, actions }: SectionProps & { load: Load<Catalog<SkillItem>>; available: boolean }) {
+export function Skills({ load, available, t, query, actions, pendingLocalSkill, onConsumePendingLocalSkill }: SectionProps & {
+  load: Load<Catalog<SkillItem>>
+  available: boolean
+  pendingLocalSkill?: PendingLocalSkillTarget | null
+  onConsumePendingLocalSkill?: () => void
+}) {
   const operation = useOperation(t)
   const removeToast = useFloatingToast()
+  const handoffToast = useFloatingToast()
   const [removingBusy, setRemovingBusy] = React.useState(false)
   const removingRef = React.useRef(false)
   const mountedRef = React.useRef(true)
+  const lastPendingRef = React.useRef<PendingLocalSkillTarget | null>(null)
   const gridRef = React.useRef<HTMLDivElement | null>(null)
   const [detail, setDetail] = React.useState<{ item: SkillItem; scrollTop: number } | null>(null)
   const [phone, setPhone] = React.useState<{ id: string; scrollTop: number } | null>(null)
@@ -38,6 +45,45 @@ export function Skills({ load, available, t, query, actions }: SectionProps & { 
     return () => { mountedRef.current = false }
   }, [])
   const items = (load.value?.items ?? []).filter(item => !isHiddenInternalOfficeSkill(item))
+  React.useEffect(() => {
+    if (!pendingLocalSkill) {
+      lastPendingRef.current = null
+      return
+    }
+    if (lastPendingRef.current === pendingLocalSkill) return
+    if (pendingLocalSkill.mode === 'call') {
+      lastPendingRef.current = pendingLocalSkill
+      setCreating(false)
+      setEmail(null)
+      setDetail(null)
+      setPhone({ id: pendingLocalSkill.id, scrollTop: 0 })
+      if (pendingLocalSkill.notice) handoffToast.show('cancelled', pendingLocalSkill.notice)
+      onConsumePendingLocalSkill?.()
+      return
+    }
+    if (pendingLocalSkill.mode === 'email') {
+      lastPendingRef.current = pendingLocalSkill
+      setCreating(false)
+      setPhone(null)
+      setDetail(null)
+      setEmail({ id: pendingLocalSkill.id, scrollTop: 0 })
+      if (pendingLocalSkill.notice) handoffToast.show('cancelled', pendingLocalSkill.notice)
+      onConsumePendingLocalSkill?.()
+      return
+    }
+    if (!load.value) return
+    lastPendingRef.current = pendingLocalSkill
+    const visible = load.value.items.filter(item => !isHiddenInternalOfficeSkill(item))
+    const target = visible.find(entry => entry.id === pendingLocalSkill.id)
+    if (target) {
+      setCreating(false)
+      setPhone(null)
+      setEmail(null)
+      setDetail({ item: target, scrollTop: 0 })
+      if (pendingLocalSkill.notice) handoffToast.show('cancelled', pendingLocalSkill.notice)
+    }
+    onConsumePendingLocalSkill?.()
+  }, [pendingLocalSkill, load.value, onConsumePendingLocalSkill, handoffToast.show])
   const sources = orderSkills(items).filter(item => source === 'all' || (item.origin === 'bundled') === (source === 'bundled'))
   const rows = sources.filter(item => `${skillPresentation(item.name, t).label} ${skillPresentation(item.name, t).description ?? ''} ${skillPresentation(item.name, t).keywords.join(' ')} ${item.description}`.toLowerCase().includes(query.trim().toLowerCase()))
   const usable = available && load.value?.complete === true && !load.loading && !load.failed
@@ -96,14 +142,16 @@ export function Skills({ load, available, t, query, actions }: SectionProps & { 
       if (!signal.aborted) { setSource('mine'); setImported(true) }
     }, null)
   }
-  if (creating) return <CreateSkill available={mutable} actions={actions} t={t} returnFocusId={`${editorId}-create`} onClose={() => setCreating(false)} onSaved={() => { setCreating(false); setSource('mine') }} />
-  if (phone) return <CallSetup actions={actions} t={t} returnFocusId={`${editorId}-phone-${phone.id}`} returnScrollTop={phone.scrollTop} onClose={() => setPhone(null)} />
-  if (email) return <EmailSetup actions={actions} t={t} returnFocusId={`${editorId}-email-${email.id}`} returnScrollTop={email.scrollTop} onClose={() => setEmail(null)} />
-  if (detail) return <SkillDetail key={detail.item.id} item={detail.item} read={actions.skillDetail} openDirectory={actions.openSkillDirectory} t={t} returnFocusId={`${editorId}-detail-${detail.item.id}`} returnScrollTop={detail.scrollTop} onClose={() => setDetail(null)} />
+  const handoffToastNode = <FloatingToast toast={handoffToast.toast} anchor={gridRef} closeLabel={t('close')} onClose={handoffToast.clear} />
+  if (creating) return <>{handoffToastNode}<CreateSkill available={mutable} actions={actions} t={t} returnFocusId={`${editorId}-create`} onClose={() => setCreating(false)} onSaved={() => { setCreating(false); setSource('mine') }} /></>
+  if (phone) return <>{handoffToastNode}<CallSetup actions={actions} t={t} returnFocusId={`${editorId}-phone-${phone.id}`} returnScrollTop={phone.scrollTop} onClose={() => setPhone(null)} /></>
+  if (email) return <>{handoffToastNode}<EmailSetup actions={actions} t={t} returnFocusId={`${editorId}-email-${email.id}`} returnScrollTop={email.scrollTop} onClose={() => setEmail(null)} /></>
+  if (detail) return <>{handoffToastNode}<SkillDetail key={detail.item.id} item={detail.item} read={actions.skillDetail} openDirectory={actions.openSkillDirectory} t={t} returnFocusId={`${editorId}-detail-${detail.item.id}`} returnScrollTop={detail.scrollTop} onClose={() => setDetail(null)} /></>
   return <SectionLayout actions={<>
     <Button icon={<ToolboxIcon name="wand" />} onClick={() => actions.prepareSkill(t('createPrompt', { skill: '{skill}' }))}>{t('createSkill')}</Button>
     <Button id={`${editorId}-create`} className="tp-toolbox-primary" icon={<ToolboxIcon name="plus" />} disabled={!mutable} onClick={() => { removeToast.clear(); setCreating(true) }}>{t('manualCreate')}</Button>
   </>}>
+    {handoffToastNode}
     <FloatingToast toast={removeToast.toast} anchor={gridRef} closeLabel={t('skillRemoveClose')} onClose={removeToast.clear} />
     <div className="tp-toolbox-section-toolbar"><nav className="tp-toolbox-sources" aria-label={t('skillSources')}>{(['all', 'bundled', 'mine'] as const).map(value => <Button key={value} aria-pressed={source === value} onClick={() => setSource(value)}>{t(value === 'all' ? 'allSkills' : value === 'bundled' ? 'bundledSkills' : 'mySkills')} ({items.filter(item => value === 'all' || (item.origin === 'bundled') === (value === 'bundled')).length})</Button>)}</nav>
       <div className="tp-toolbox-actions"><Menu open={importMenu && mutable} onClose={() => setImportMenu(false)} align="end" portal compact
