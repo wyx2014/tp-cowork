@@ -38,8 +38,8 @@ function electronReady(harness) {
 
 function pluginsReady(product, harness) {
   const artifacts = ['tpcowork-core/model.js', 'tpcowork-ui/client.js', 'tpcowork-ui/upstream.css',
-    'tpcowork-diagnostics/lib/host.js',
-    ...['browser', 'toolbox', 'automation', 'memory', 'archives', 'snapshots', 'usage', 'experts', 'web-search'].flatMap(name =>
+    'tpcowork-diagnostics/lib/host.js', 'tpcowork-web-search/lib/host.js',
+    ...['browser', 'toolbox', 'automation', 'memory', 'archives', 'snapshots', 'usage', 'experts'].flatMap(name =>
       [`tpcowork-${name}/lib/host.js`, `tpcowork-${name}/lib/client.js`])]
   return artifacts.every(file => existsSync(join(product, 'plugins', file)))
     && existsSync(join(harness, 'apps/desktop/lib/tpcowork-browser/desktop.js'))

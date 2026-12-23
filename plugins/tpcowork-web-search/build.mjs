@@ -1,17 +1,21 @@
-/** Type-check against published DSH declarations, then bundle the Host ESM entry and the browser Settings client. */
+/** Type-check against published DSH declarations, then bundle the Host-only ESM entry. */
 import { createRequire } from 'node:module';
-import { readdir, readFile, mkdir, writeFile } from 'node:fs/promises';
+import { readdir, readFile, mkdir, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve, dirname } from 'node:path';
+import { resolveHubEnvironment } from '../tpcowork-toolbox/src/host/tpcoworkhub/hub-environment.ts';
 
 const root = dirname(fileURLToPath(import.meta.url));
-const harness = resolve(root, '../../../deepseek-harness');
+const harness = process.env.TPCOWORK_HARNESS_DIR
+  ? resolve(process.env.TPCOWORK_HARNESS_DIR)
+  : resolve(root, '../../../deepseek-harness');
 const requireHarness = createRequire(resolve(harness, 'package.json'));
 const ts = requireHarness('typescript');
 const { build } = createRequire(requireHarness.resolve('tsx/package.json'))('esbuild');
 const output = resolve(root, 'lib');
+const checking = process.argv.includes('--typecheck');
 
-const paths = { react: [resolve(harness, 'apps/web/node_modules/@types/react/index.d.ts')] };
+const paths = {};
 async function collect(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name === 'node_modules') continue;
@@ -31,7 +35,12 @@ await collect(resolve(harness, 'vendor'));
 const file = resolve(root, 'tsconfig.json');
 const config = ts.readConfigFile(file, ts.sys.readFile);
 if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, '\n'));
-const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root, { paths, noEmit: process.argv.includes('--typecheck') });
+const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root, {
+  paths,
+  typeRoots: [resolve(harness, 'node_modules/@types')],
+  rootDir: resolve(root, '..'),
+  noEmit: checking,
+});
 const program = ts.createProgram(parsed.fileNames, parsed.options);
 const diagnostics = [...parsed.errors, ...ts.getPreEmitDiagnostics(program)];
 if (diagnostics.length) {
@@ -40,16 +49,28 @@ if (diagnostics.length) {
   }));
   process.exit(1);
 }
-if (process.argv.includes('--typecheck')) {
-  console.log('Web search Host and Client types pass.');
+if (checking) {
+  console.log('Web search Host types pass.');
 } else {
+  const hubTable = JSON.parse(await readFile(resolve(root, '../tpcowork-toolbox/hub-environments.json'), 'utf8'));
+  const hub = resolveHubEnvironment(hubTable, process.env.TPCOWORK_HUB_ENV);
+  await rm(output, { recursive: true, force: true });
   program.emit();
   await mkdir(output, { recursive: true });
-  const common = { bundle: true, nodePaths: [resolve(harness, 'node_modules')], external: ['@deepseek-ai/*', 'react', 'react/*'], tsconfig: file, logLevel: 'warning' };
-  await build({ ...common, format: 'esm', platform: 'node', target: 'node22', entryPoints: [resolve(root, 'src/host.ts')], outdir: output });
-  const client = await build({ ...common, format: 'cjs', platform: 'browser', target: 'es2022',
-    entryPoints: [resolve(root, 'src/client.tsx')], write: false });
-  await writeFile(resolve(output, 'client.js'), `window.__ModuleLoader__.load({id:'@tpcowork/dsh-web-search',factory(require){const module={exports:{}};const exports=module.exports;\n${client.outputFiles[0].text}\nreturn module.exports;}});\n`);
-  console.log('Built @tpcowork/dsh-web-search Host and Client.');
+  await build({
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: 'node22',
+    nodePaths: [resolve(harness, 'node_modules')],
+    external: ['@deepseek-ai/*'],
+    tsconfig: file,
+    logLevel: 'warning',
+    entryPoints: [resolve(root, 'src/host.ts')],
+    outfile: resolve(output, 'host.js'),
+    define: {
+      __TPCOWORK_HUB_ENDPOINT__: JSON.stringify(hub.endpoint),
+    },
+  });
+  console.log(`Built @tpcowork/dsh-web-search Host (${hub.environment}).`);
 }
-

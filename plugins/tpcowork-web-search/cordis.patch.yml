@@ -1,4 +1,13 @@
+- id: web
+  config:
+    searchProvider: tpcowork-hub
+    fetchProvider: http
+- id: web-search-deepseek
+  disabled: true
+- id: web-deepseek-api
+  disabled: true
+- id: ui-settings-web-search
+  disabled: true
 - insert:
     - id: tpcowork-web-search
       name: '@tpcowork/dsh-web-search'
-

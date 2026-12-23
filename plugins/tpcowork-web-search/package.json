@@ -4,15 +4,11 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "TP Cowork web search providers (Bocha and Baidu Qianfan) with a Settings dropdown configuration page",
+  "description": "TP Cowork Host-only web search provider backed by SkillHub proxy",
   "exports": {
     ".": {
-      "types": "./lib/types/host.d.ts",
+      "types": "./lib/types/tpcowork-web-search/src/host.d.ts",
       "default": "./lib/host.js"
-    },
-    "./client": {
-      "types": "./lib/types/client.d.ts",
-      "default": "./lib/client.js"
     },
     "./package.json": "./package.json"
   },
@@ -23,18 +19,9 @@
   ],
   "peerDependencies": {
     "@deepseek-ai/cordis": "4.0.5",
-    "@deepseek-ai/dsh-api-gateway": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-api-remotes": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-client-locale": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-client-ui-primitives": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-client-ui-renderer": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-client-ui-settings": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.1-rc.3",
     "@deepseek-ai/dsh-credentials": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-launch-environment": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-web": "0.2.1-rc.3",
-    "@deepseek-ai/schemastery": "3.18.5",
-    "react": "^18.2.0"
+    "@deepseek-ai/dsh-settings": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-web": "0.2.1-rc.3"
   },
   "scripts": {
     "build": "node build.mjs",
@@ -44,17 +31,6 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "inject": [
-        "@deepseek-ai/dsh-api-gateway",
-        "@deepseek-ai/dsh-api-remotes",
-        "@deepseek-ai/dsh-client-ui-renderer",
-        "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-locale"
-      ]
     }
   }
 }
-
