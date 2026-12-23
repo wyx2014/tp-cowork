@@ -24,7 +24,7 @@
 | `cordis.patch.yml` | 插件组合 |
 | `client.js`、`upstream.css`、`upstream-classes.json` | `node build.mjs` 生成的浏览器模块、原组件样式和类名映射，不直接编辑 |
 
-外观通过现有的 `ctx.theme.overrideTokens()`、品牌插槽和插件生成的 CSS 生效。构建器读取 DSH 已构建 Client 模块中的样式和类名，避免从其他目录复制的桌面产物与源码路径生成的类名不一致；规则受 `body[data-tpcowork-ui]` 限制，插件释放后恢复原组件样式，并保留用户选择的浅色/深色偏好。首页问候注册到已有的 `conversation.hero.brand.mark` 插槽，插件样式隐藏原标题与 Preview 徽标；「预览版」显示在左侧栏的 TP Cowork 名称旁，英文显示为「Preview」。禁用后恢复原版首页。
+外观通过现有的 `ctx.theme.overrideTokens()`、品牌插槽和插件生成的 CSS 生效。构建器读取 DSH 已构建 Client 模块中的样式和类名，避免从其他目录复制的桌面产物与源码路径生成的类名不一致；规则受 `body[data-tpcowork-ui]` 限制，插件释放后恢复原组件样式，并保留用户选择的浅色/深色偏好。首页问候注册到已有的 `conversation.hero.brand.mark` 插槽，插件样式隐藏原标题与 Preview 徽标；左侧栏仅显示 TP Cowork 品牌名称，不显示预览版徽标。禁用后恢复原版首页。
 
 自动化页面的侧栏名称和页标题通过现有插槽覆盖为「自动化」，中文文案维护在 `locale/zh.json` 的 `ui.automation` 中；英文名称沿用上游。页面其余翻译与任务操作使用原组件，禁用插件后恢复上游名称。
 
@@ -83,7 +83,7 @@
 
 ## 验证
 
-在同级 `deepseek-harness` 目录执行 `node node_modules/vitest/vitest.mjs run --config ../tp-coworkdsh/plugins/tpcowork-ui/vitest.config.ts --configLoader native --cache=false`。测试通过真实浏览器 Loader 加载生成的 Client 模块，使用原版布局、主题服务与插槽注册表，检查主题切换、侧栏拖动和开关、窄屏行为及卸载恢复；还使用 DSH 实际交付的 Hero 样式验证首页问候、原标题的隐藏与恢复，以及侧栏中的预览版标签。样式测试检查展开侧栏和停靠输入框的覆盖规则不会影响收起轨道与首页输入框的原有特殊规则。视觉验收仍需要在真实桌面进行。
+在同级 `deepseek-harness` 目录执行 `node node_modules/vitest/vitest.mjs run --config ../tp-coworkdsh/plugins/tpcowork-ui/vitest.config.ts --configLoader native --cache=false`。测试通过真实浏览器 Loader 加载生成的 Client 模块，使用原版布局、主题服务与插槽注册表，检查主题切换、侧栏拖动和开关、窄屏行为及卸载恢复；还使用 DSH 实际交付的 Hero 样式验证首页问候、原标题的隐藏与恢复，以及侧栏不渲染预览版标签。样式测试检查展开侧栏和停靠输入框的覆盖规则不会影响收起轨道与首页输入框的原有特殊规则。视觉验收仍需要在真实桌面进行。
 
 任务卡测试覆盖原生任务插槽的替换及卸载恢复、实时状态更新、多面板定位、跨会话偏好重置、宽窄屏默认状态、空清单和全完成清单。
 

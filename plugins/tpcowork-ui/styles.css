@@ -133,20 +133,6 @@ body[data-tpcowork-ui] [data-composer-selection]:has(> [data-slot="conversation.
   white-space: nowrap;
 }
 
-.tpcowork-preview-badge {
-  flex: none;
-  padding: 0 6px;
-  border: 0.5px solid var(--dsw-alias-interactive-bg-hover);
-  border-radius: 999px;
-  background: var(--dsw-alias-state-business-tertiary);
-  color: var(--dsw-alias-label-primary-bluish);
-  font-family: var(--ds-font-family-code);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 18px;
-  letter-spacing: 0;
-}
-
 .tpcowork-brand-mark {
   display: block;
   width: 24px;
@@ -1922,6 +1908,7 @@ body[data-tpcowork-ui] .tpcowork-login-drag {
   -webkit-app-region: drag;
 }
 body[data-tpcowork-ui] .tpcowork-login-card {
+  position: relative;
   box-sizing: border-box;
   width: min(100%, 384px);
   display: flex;
@@ -1935,6 +1922,35 @@ body[data-tpcowork-ui] .tpcowork-login-card {
   color: var(--tpcowork-login-heading);
   box-shadow: 0 4px 6px -1px rgb(0 0 0 / 10%), 0 2px 4px -2px rgb(0 0 0 / 10%);
   -webkit-app-region: no-drag;
+}
+body[data-tpcowork-ui] .tpcowork-login-mode-toggle {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--tpcowork-login-switch-color);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+body[data-tpcowork-ui] .tpcowork-login-mode-toggle:hover:not(:disabled) {
+  background: var(--tpcowork-login-switch-hover-bg);
+  color: var(--tpcowork-login-switch-hover-color);
+}
+body[data-tpcowork-ui] .tpcowork-login-mode-toggle:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, currentColor);
+  outline-offset: 2px;
+}
+body[data-tpcowork-ui] .tpcowork-login-mode-toggle:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 body[data-tpcowork-ui] .tpcowork-login-heading { display: flex; flex-direction: column; align-items: center; gap: 20px; }
 body[data-tpcowork-ui] .tpcowork-login-logo { display: flex; flex: none; width: 64px; height: 64px; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 15px -3px rgb(0 0 0 / 20%); }

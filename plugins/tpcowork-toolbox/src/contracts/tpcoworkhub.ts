@@ -7,7 +7,6 @@ export interface TpcoworkHubSkill {
 }
 export interface TpcoworkHubFile { path: string; size: number; sha256: string; contentType: string }
 export interface TpcoworkHubUser { id: string; username: string; name?: string }
-export type TpcoworkHubLoginChannel = 'internal' | 'outsource'
 export type TpcoworkHubBrowserAuthMode = 'protocol' | 'loopback'
 export interface TpcoworkHubIssueAttachments {
   images: string[]
@@ -63,8 +62,8 @@ export interface PreparedClientUpdate {
 }
 export interface TpcoworkHubApi {
   account(): Promise<{ configured: boolean; writable: boolean; state?: 'unconfigured' | 'signed_out' | 'signed_in' | 'expired'; user?: TpcoworkHubUser }>
-  /** Select whether desktop browser login uses the internal (内勤) or outsource (外包) Hub address. */
-  selectLoginChannel(request: { channel: TpcoworkHubLoginChannel }): Promise<{ channel: TpcoworkHubLoginChannel }>
+  /** Select whether desktop browser login uses unified SSO portal handoff (`protocol`) or Hub password authorization (`loopback`). */
+  selectLoginAuthMode(request: { mode: TpcoworkHubBrowserAuthMode }): Promise<{ mode: TpcoworkHubBrowserAuthMode }>
   /** Read-only connection metadata for the current gateway grant. */
   modelConnection(): Promise<GatewayModelConnection | null>
   /** Explicit reveal to an owner using an ephemeral P-256 public key. */

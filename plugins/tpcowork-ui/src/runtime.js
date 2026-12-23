@@ -3,8 +3,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
   const id = '@tpcowork/dsh-ui';
   const h = React.createElement;
   const Brand = ({ t }) => h('span', { className: 'tpcowork-brand' },
-    h('span', { className: 'tpcowork-brand-name' }, t('brand')),
-    h('span', { className: 'tpcowork-preview-badge' }, t('preview')));
+    h('span', { className: 'tpcowork-brand-name' }, t('brand')));
   const Mark = () => h('img', { className: 'tpcowork-brand-mark', src: brandIcon, alt: '', width: 24, height: 24, 'aria-hidden': true });
   // The reference product greets by the hour: morning from 5, afternoon from 12, evening from 18.
   const Greeting = ({ t }) => {
@@ -203,7 +202,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
         }, NavigationControls));
       });
       const account = createTpcoworkHubAccount(window.dshDesktop?.tpcoworkHub,
-        channel => ctx.get('remote.toolboxTpcoworkHub')?.selectLoginChannel?.({ channel }));
+        mode => ctx.get('remote.toolboxTpcoworkHub')?.selectLoginAuthMode?.({ mode }));
       ctx.effect(() => () => account.dispose(), 'tpcowork: TpcoworkHub account lifetime');
       const hasRunningTask = () => {
         try {

@@ -35,7 +35,7 @@ it('validates base64url handoff codes with 32 to 128 characters', () => {
   }
 })
 
-it.each(['http://isptest.tpasset.com:54905', 'https://isp.tpasset.com', 'https://api.isp.tpasset.com'])('adds one gateway prefix to API requests for %s', (origin) => {
+it.each(['http://isptest.tpasset.com:54905', 'https://isp.tpasset.com'])('adds one gateway prefix to API requests for %s', (origin) => {
   const request = '/tpcoworkapi/skill-versions/files?path=foo%2Fbar'
   const prefixed = `${origin}/tpcoworkapi${request}`
   const handoff = '/tpcoworkapi/users/desktop-handoff-exchange'

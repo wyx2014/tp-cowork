@@ -35,7 +35,7 @@ function style(text: string): void {
   styles.push(node)
 }
 
-it('shows the greeting and sidebar preview badge with shipped upstream styles and restores the Hero when disabled', async () => {
+it('shows the greeting without a sidebar preview badge with shipped upstream styles and restores the Hero when disabled', async () => {
   const upstream = await upstreamCss(pathToFileURL(resolve(import.meta.dirname, '../../../../deepseek-harness/packages/client/ui-conversation/src/client/skeleton/HeroShell.module.css')))
   expect(maps.hero).toEqual(upstream.classes)
   style(upstream.css)
@@ -79,7 +79,9 @@ it('shows the greeting and sidebar preview badge with shipped upstream styles an
   const mark = render(React.createElement(Mark, { t: (key: string) => zh[key] }))
   expect(mark.container.querySelector('img')?.getAttribute('src')).toBe(`data:image/png;base64,${readFileSync(resolve(import.meta.dirname, '../icon.png')).toString('base64')}`)
   const brand = render(React.createElement(Brand, { t: (key: string) => zh[key] }))
-  expect(brand.container.querySelector('.tpcowork-preview-badge')?.textContent).toBe('预览版')
+  expect(brand.container.querySelector('.tpcowork-brand-name')?.textContent).toBe('TP Cowork')
+  expect(brand.container.querySelector('.tpcowork-preview-badge')).toBeNull()
+  expect(brand.container.textContent).not.toContain('预览版')
   const view = render(React.createElement(HeroShell, {
     t: makeTranslate(en, commonEn),
     renderSlot: (name, _owner, options) => {

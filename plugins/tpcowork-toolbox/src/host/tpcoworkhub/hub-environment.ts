@@ -4,7 +4,7 @@
  * installer always uses its own Hub and no address is written into user profiles. Local runs (`npm run dev`) default
  * to `local`, installers to `test`.
  */
-import type { TpcoworkHubBrowserAuthMode, TpcoworkHubLoginChannel } from '../../contracts/tpcoworkhub.ts'
+import type { TpcoworkHubBrowserAuthMode } from '../../contracts/tpcoworkhub.ts'
 import { allowedHubUrl, allowedSsoPortalUrl } from './hub-url.ts'
 
 export const HUB_ENVIRONMENTS = ['local', 'test', 'production'] as const
@@ -13,7 +13,6 @@ export type HubEnvironment = typeof HUB_ENVIRONMENTS[number]
 export interface ResolvedHubEnvironment {
   environment: HubEnvironment
   endpoint: string
-  outsourceEndpoint?: string
   ssoPortalUrl?: string
 }
 
@@ -42,7 +41,7 @@ function parseSsoPortalUrl(value: unknown, label: string): string {
 /**
  * @param table - Contents of `hub-environments.json`.
  * @param name - Requested environment; an unset value selects `fallback`.
- * @returns The environment, its Hub address(es), and optional unified SSO portal URL without trailing slashes.
+ * @returns The environment, its Hub address, and optional unified SSO portal URL without trailing slashes.
  */
 export function resolveHubEnvironment(
   table: unknown,
@@ -54,13 +53,13 @@ export function resolveHubEnvironment(
   const entry = table && typeof table === 'object' ? (table as Record<string, unknown>)[environment] : undefined
   if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
     const record = entry as Record<string, unknown>
-    const endpoint = parseHubOrigin(record.internal, environment, `${environment}.internal`)
-    const outsource = record.outsource === undefined ? endpoint : parseHubOrigin(record.outsource, environment, `${environment}.outsource`)
+    const rawEndpoint = record.endpoint ?? record.internal
+    const endpointLabel = record.endpoint !== undefined ? `${environment}.endpoint` : `${environment}.internal`
+    const endpoint = parseHubOrigin(rawEndpoint, environment, endpointLabel)
     const ssoPortalUrl = record.ssoPortalUrl === undefined ? undefined : parseSsoPortalUrl(record.ssoPortalUrl, `${environment}.ssoPortalUrl`)
     return {
       environment,
       endpoint,
-      ...(outsource !== endpoint ? { outsourceEndpoint: outsource } : {}),
       ...(ssoPortalUrl !== undefined ? { ssoPortalUrl } : {}),
     }
   }
@@ -69,20 +68,20 @@ export function resolveHubEnvironment(
 
 /**
  * Resolve the desktop browser sign-in URL and mode.
- * Unified SSO portal (`protocol`) applies only when the build configures an allowlisted portal URL,
- * the active channel is `internal`, and no profile `endpointOverride` points to a different Hub.
+ * Unified SSO portal (`protocol`) applies only when `preferredMode` is not `'loopback'`, the build configures
+ * an allowlisted portal URL, and no profile `endpointOverride` points to a different Hub.
  */
 export function resolveBrowserAuthTarget(params: {
   loginEndpoint: string
   defaultEndpoint: string
-  loginChannel: TpcoworkHubLoginChannel
+  preferredMode?: TpcoworkHubBrowserAuthMode
   endpointOverride: string
   ssoPortalUrl: string
   timeoutMs: number
 }): { loginUrl: string; timeoutMs: number; mode: TpcoworkHubBrowserAuthMode } {
   const portal = params.ssoPortalUrl.trim()
   const hasDifferentOverride = params.endpointOverride.trim().length > 0 && params.loginEndpoint !== params.defaultEndpoint
-  if (portal && params.loginChannel === 'internal' && !hasDifferentOverride) {
+  if (params.preferredMode !== 'loopback' && portal && !hasDifferentOverride) {
     let url: URL | undefined
     try { url = new URL(portal) } catch { url = undefined }
     if (url && !url.search && !url.hash && allowedSsoPortalUrl(url)) {

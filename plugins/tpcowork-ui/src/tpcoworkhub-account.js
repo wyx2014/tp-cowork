@@ -1,5 +1,5 @@
 /** Bind the native website authentication bridge to the renderer's account hook. */
-export function createTpcoworkHubAccount(bridge, selectChannel) {
+export function createTpcoworkHubAccount(bridge, selectAuthMode) {
   let snapshot = { status: 'loading', phase: 'idle' };
   let active = true;
   let generation = 0;
@@ -24,12 +24,12 @@ export function createTpcoworkHubAccount(bridge, selectChannel) {
   return {
     source: { getSnapshot: () => snapshot, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } },
     refreshAccount: () => run('state'),
-    async startSignIn(channel = 'internal') {
+    async startSignIn(mode = 'protocol') {
       started = true;
       try {
-        if (selectChannel) {
-          const selected = await selectChannel(channel);
-          if ((selected === undefined && channel !== 'internal') || (selected && selected.ok === false)) {
+        if (selectAuthMode) {
+          const selected = await selectAuthMode(mode);
+          if ((selected === undefined && mode !== 'protocol') || (selected && selected.ok === false)) {
             const value = failed();
             generation++;
             publish(value);
