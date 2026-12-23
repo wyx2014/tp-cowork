@@ -17,7 +17,7 @@ export const HUB_SEARCH_PROVIDER_ID = 'tpcowork-hub'
 export const HUB_WEB_SEARCH_PATH = '/tpcoworkapi/web-search'
 export const HUB_SESSION_CREDENTIAL_KEY = credentialKey('toolbox-tpcoworkhub', 'session')
 export const DEFAULT_HUB_SEARCH_MAX_RESULTS = 8
-export const DEFAULT_HUB_SEARCH_TIMEOUT_MS = 20_000
+export const DEFAULT_HUB_SEARCH_TIMEOUT_MS = 30_000
 export const MAX_ERROR_BODY_BYTES = 64 * 1024
 
 export const LEGACY_SEARCH_PROVIDERS = new Set([

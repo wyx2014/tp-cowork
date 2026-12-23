@@ -10,7 +10,7 @@ TP Cowork 纯 Host 网页搜索插件，在不修改 `deepseek-harness` 底座�
 - **Host（`src/host.ts`、`src/hub-provider.ts`）**：
   - 向 `ctx.web` 注册唯一搜索提供方 `tpcowork-hub`，不暴露任何 `volatile` 配置项、secret schema 或前端设置页；
   - 复用 `credentialKey('toolbox-tpcoworkhub', 'session')` 中的 `{ endpoint, token }`（`payload.endpoint` 缺失时回落构建期 `TPCOWORK_HUB_ENV` 对应的 SkillHub 地址）和 `hubApiUrl()` 网关前缀逻辑；
-  - 直接请求 `POST /tpcoworkapi/web-search`（携带 `Authorization: Bearer <token>`、`redirect: 'error'`、透传 `AbortSignal` 与 20 秒超时保护），不经过 `relay.ts`；
+  - 直接请求 `POST /tpcoworkapi/web-search`（携带 `Authorization: Bearer <token>`、`redirect: 'error'`、透传 `AbortSignal` 与 30 秒超时保护，留足服务端主备切换耗时且低于底座 `tool-web` 的 60 秒搜索总预算），不经过 `relay.ts`；
   - 返回结构校验 `{ sources, truncated }` 并仅保留合法 `http://` / `https://` URL；
   - 错误响应采用安全白名单过滤与温和中文兜底，不透传原始响应体、内部地址、Token 或供应商信息；
   - 启动后在 `ctx.settings` 可用时自动将老用户持久化的 `web.searchProvider`（`deepseek-official` / `deepseek-search-api` / `bocha` / `baidu`）迁移为 `tpcowork-hub`，并将 `web.fetchProvider`（`deepseek-fetch-api`）迁移为 `http`。

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import type { WebSearchProvider } from '@deepseek-ai/dsh-web'
 import {
+  DEFAULT_HUB_SEARCH_TIMEOUT_MS,
   HUB_SEARCH_ERROR_MESSAGES,
   HUB_SEARCH_PROVIDER_ID,
   HUB_SESSION_CREDENTIAL_KEY,
@@ -160,6 +161,16 @@ describe('HubWebSearchProvider', () => {
   it('maps 401/429/503/502/network errors to sanitized Chinese messages and preserves safe server messages', async () => {
     const cases: Array<{ response: () => Response; code: string; message: string }> = [
       {
+        response: () => new Response(JSON.stringify({ code: 'INVALID_REQUEST', message: '搜索内容过长，请控制在 500 个字符以内。' }), { status: 400 }),
+        code: 'WEB_PROVIDER_ERROR',
+        message: '搜索内容过长，请控制在 500 个字符以内。',
+      },
+      {
+        response: () => new Response(JSON.stringify({ code: 'UNAUTHORIZED', message: '登录状态已失效，请重新登录后再试。' }), { status: 401 }),
+        code: 'WEB_MISSING_CREDENTIAL',
+        message: '登录状态已失效，请重新登录后再试。',
+      },
+      {
         response: () => new Response(JSON.stringify({ message: `Unauthorized Bearer ${FAKE_TOKEN}` }), { status: 401 }),
         code: 'WEB_MISSING_CREDENTIAL',
         message: HUB_SEARCH_ERROR_MESSAGES.auth,
@@ -181,6 +192,11 @@ describe('HubWebSearchProvider', () => {
       },
       {
         response: () => new Response(JSON.stringify({ message: 'Bad gateway http://isptest.tpasset.com:54905' }), { status: 502 }),
+        code: 'WEB_PROVIDER_ERROR',
+        message: HUB_SEARCH_ERROR_MESSAGES.generic,
+      },
+      {
+        response: () => new Response(JSON.stringify({ code: 'UPSTREAM_TIMEOUT', message: '网页搜索暂时不可用，请稍后再试。' }), { status: 504 }),
         code: 'WEB_PROVIDER_ERROR',
         message: HUB_SEARCH_ERROR_MESSAGES.generic,
       },
@@ -226,7 +242,8 @@ describe('HubWebSearchProvider', () => {
     expect(isSafeServerMessage('x'.repeat(201))).toBe(false)
   })
 
-  it('honors AbortSignal cancellation and enforces request timeout', async () => {
+  it('honors AbortSignal cancellation and enforces request timeout above dual-channel failover', async () => {
+    expect(DEFAULT_HUB_SEARCH_TIMEOUT_MS).toBe(30_000)
     const fetchMock = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
       init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
     }))
