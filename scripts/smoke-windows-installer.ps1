@@ -142,12 +142,21 @@ try {
         if (-not $Diagnostics) {
             $hadElectronMode = Test-Path Env:ELECTRON_RUN_AS_NODE
             $previousElectronMode = $env:ELECTRON_RUN_AS_NODE
+            $hadAppVersion = Test-Path Env:TPCOWORK_APP_VERSION
+            $previousAppVersion = $env:TPCOWORK_APP_VERSION
             try {
                 $env:ELECTRON_RUN_AS_NODE = '1'
+                $buildInfoPath = Join-Path $InstallerDirectory 'build-info.json'
+                if (-not $hadAppVersion -and (Test-Path -LiteralPath $buildInfoPath)) {
+                    $buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json
+                    if ($buildInfo.version) { $env:TPCOWORK_APP_VERSION = [string]$buildInfo.version }
+                }
                 Invoke-InstallerProcess (Join-Path $application 'TP Cowork.exe') ('--expose-internals "' + $productSmoke + '" "' + (Join-Path $application 'resources') + '"')
             } finally {
                 if ($hadElectronMode) { $env:ELECTRON_RUN_AS_NODE = $previousElectronMode }
                 else { Remove-Item Env:ELECTRON_RUN_AS_NODE }
+                if ($hadAppVersion) { $env:TPCOWORK_APP_VERSION = $previousAppVersion }
+                else { Remove-Item Env:TPCOWORK_APP_VERSION -ErrorAction SilentlyContinue }
             }
         }
         $uiScript = if ($Diagnostics) { 'smoke-windows-features.mjs' } else { 'smoke-windows-ui.mjs' }

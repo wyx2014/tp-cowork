@@ -7,16 +7,59 @@ import { buildClientHeaders, type ClientMetadata } from './client-metadata.ts'
 import { TpcoworkHubError } from './errors.ts'
 import { hubApiUrl } from './hub-url.ts'
 import { remoteCount } from './protocol.ts'
-import { isNewerVersion } from './semver.ts'
+import { isNewerVersion, tryCompareSemVer } from './semver.ts'
 import {
   buildInstallerFileName,
   expectedExtensionForPlatform,
+  isPathContainedInDir,
   SHA256_HEX_PATTERN,
   sha256Equal,
   streamSha256File,
   toNodePlatform,
   verifyPreparedInstaller,
 } from './update-paths.ts'
+
+const INSTALLER_OR_PART_PATTERN = /\.(?:exe|deb|dmg|part)$/iu
+const NON_VERSION_FILENAME_TOKENS = new Set([
+  'win', 'win32', 'win64', 'windows',
+  'linux', 'mac', 'macos', 'darwin',
+  'x64', 'x86', 'x86_64', 'amd64', 'arm64', 'aarch64', 'ia32',
+  'unsigned', 'signed', 'setup', 'installer', 'deb', 'dmg', 'exe',
+])
+
+/** Extract a comparable SemVer version from an installer or `.part` filename, stripping platform/packaging tags. */
+export function extractInstallerVersion(fileName: string): string | null {
+  if (typeof fileName !== 'string' || !INSTALLER_OR_PART_PATTERN.test(fileName)) return null
+  const stem = fileName.replace(/\.part$/iu, '').replace(/\.(?:exe|deb|dmg)$/iu, '')
+  const corePattern = /(?:^|[^0-9.])v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))/gu
+  let lastCore: { value: string; end: number } | null = null
+  for (const match of stem.matchAll(corePattern)) {
+    if (match[1] && match.index !== undefined) {
+      lastCore = { value: match[1], end: match.index + match[0].length }
+    }
+  }
+  if (!lastCore) return null
+  const remainder = stem.slice(lastCore.end)
+  const suffixMatch = /^-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)/u.exec(remainder)
+  if (!suffixMatch?.[1]) return lastCore.value
+  const rawSuffixParts = suffixMatch[1].split('-')
+  const keptSuffixParts: string[] = []
+  for (const part of rawSuffixParts) {
+    if (!part) break
+    if (NON_VERSION_FILENAME_TOKENS.has(part.toLowerCase())) break
+    const dotParts = part.split('.')
+    const keptDotParts: string[] = []
+    let hitToken = false
+    for (const dotPart of dotParts) {
+      if (!dotPart) { hitToken = true; break }
+      if (NON_VERSION_FILENAME_TOKENS.has(dotPart.toLowerCase())) { hitToken = true; break }
+      keptDotParts.push(dotPart)
+    }
+    if (keptDotParts.length > 0) keptSuffixParts.push(keptDotParts.join('.'))
+    if (hitToken) break
+  }
+  return keptSuffixParts.length > 0 ? `${lastCore.value}-${keptSuffixParts.join('-')}` : lastCore.value
+}
 
 export const PROGRESS_THROTTLE_MS = 200
 export const CHECK_TIMEOUT_MS = 15_000
@@ -392,6 +435,10 @@ export class ClientUpdateManager {
     if (hadPrevious || this.state.phase !== 'idle' || this.state.release !== null) {
       this.publish(this.createIdleState(), true)
     }
+    const currentVersion = this.options.clientMetadata.appVersion?.trim() ?? ''
+    if (currentVersion) {
+      void this.cleanupPendingInstallers({ maxVersionInclusive: currentVersion })
+    }
   }
 
   /** Convenience wrapper for boolean signed-in transitions. */
@@ -399,10 +446,16 @@ export class ClientUpdateManager {
     this.syncSession(signedIn ? (this.activeSessionKey ?? 'signed-in') : undefined)
   }
 
-  private handleNoUpdateSignal(): void {
+  private isBusyPhase(): boolean {
+    return this.state.phase === 'downloading'
+      || this.state.phase === 'verifying'
+      || this.state.phase === 'installing'
+  }
+
+  private async handleNoUpdateSignal(): Promise<void> {
     this.lastSignalForceEligible = false
+    const currentVersion = this.options.clientMetadata.appVersion?.trim() ?? ''
     if (this.state.phase === 'available' || this.state.phase === 'ready' || this.state.phase === 'error') {
-      const currentVersion = this.options.clientMetadata.appVersion?.trim() ?? ''
       const hasPersistedWarning = Boolean(currentVersion && this.warningRecord?.warnedCurrentVersion === currentVersion)
       this.publish({
         phase: 'idle',
@@ -418,6 +471,9 @@ export class ClientUpdateManager {
         pendingForceOnNextOpen: false,
         forceWarningAcknowledged: hasPersistedWarning,
       })
+    }
+    if (currentVersion) {
+      await this.cleanupPendingInstallers({ maxVersionInclusive: currentVersion })
     }
   }
 
@@ -469,7 +525,7 @@ export class ClientUpdateManager {
 
     const signal = parsedSignal.data
     if (!signal.hasUpdate || !currentVersion || !signal.version || !isNewerVersion(signal.version, currentVersion)) {
-      this.handleNoUpdateSignal()
+      await this.handleNoUpdateSignal()
       return
     }
 
@@ -667,6 +723,7 @@ export class ClientUpdateManager {
         const candidate = parsed.data.hasUpdate ? parsed.data.release ?? null : null
         if (!candidate || candidate.platform !== platform || !isNewerVersion(candidate.version, currentVersion)) {
           this.lastSignalForceEligible = false
+          await this.cleanupPendingInstallers()
           const hasPersistedWarning = this.warningRecord?.warnedCurrentVersion === currentVersion
           return this.publish({
             phase: 'idle',
@@ -724,7 +781,8 @@ export class ClientUpdateManager {
         // Reuse an already-downloaded installer if it exists in pending-updates and passes SHA-256.
         const nodePlatform = toNodePlatform(release.platform)
         if (nodePlatform !== null) {
-          const finalPath = join(this.options.pendingDir(), buildInstallerFileName(release.id, release.fileName))
+          const finalName = buildInstallerFileName(release.id, release.fileName)
+          const finalPath = join(this.options.pendingDir(), finalName)
           const existing = await verifyPreparedInstaller({
             installerPath: finalPath,
             expectedSha256: release.sha256,
@@ -733,6 +791,13 @@ export class ClientUpdateManager {
             signal: active,
           })
           if (existing.ok) {
+            await this.cleanupPendingInstallers({ keepFileName: finalName })
+            this.options.log?.('info', 'update.download.reused', `Reused verified client update ${release.version}`, {
+              currentVersion,
+              releaseVersion: release.version,
+              releaseId: release.id,
+              forceUpdate: shouldActivateForce,
+            })
             return this.publish({
               phase: 'ready',
               currentVersion,
@@ -908,7 +973,7 @@ export class ClientUpdateManager {
         const digest = await streamSha256File(partPath)
         if (sha256Equal(digest.sha256, release.sha256)) {
           await rename(partPath, finalPath)
-          await this.cleanupOldInstallers(dir, finalName)
+          await this.removePendingInstallers({ keepFileName: finalName })
           if (this.disposed || this.state.release?.id !== release.id) return this.getState()
           return this.publish({
             phase: 'ready',
@@ -949,7 +1014,6 @@ export class ClientUpdateManager {
     const task = this.runDownload({
       release,
       session,
-      dir,
       finalName,
       finalPath,
       partPath,
@@ -967,7 +1031,6 @@ export class ClientUpdateManager {
   private async runDownload(params: {
     readonly release: ClientReleaseInfo
     readonly session: UpdateSession
-    readonly dir: string
     readonly finalName: string
     readonly finalPath: string
     readonly partPath: string
@@ -975,7 +1038,7 @@ export class ClientUpdateManager {
     readonly generation: number
     readonly signal: AbortSignal
   }): Promise<void> {
-    const { release, session, dir, finalName, finalPath, partPath, generation, signal } = params
+    const { release, session, finalName, finalPath, partPath, generation, signal } = params
     let offset = params.initialOffset
     const downloadUrl = hubApiUrl(`${session.endpoint}/tpcoworkapi/client-releases/${encodeURIComponent(release.id)}/download`)
 
@@ -1153,7 +1216,7 @@ export class ClientUpdateManager {
       }
 
       await rename(partPath, finalPath)
-      await this.cleanupOldInstallers(dir, finalName)
+      await this.removePendingInstallers({ keepFileName: finalName })
       if (isStale()) return
 
       this.options.log?.('info', 'update.download.ready', `Verified client update ${release.version}`, {
@@ -1194,16 +1257,54 @@ export class ClientUpdateManager {
     }
   }
 
-  private async cleanupOldInstallers(dir: string, keepFileName: string): Promise<void> {
+  /** Safely remove stale top-level installers (and `.part` files) from `pendingDir()` unless a transfer is active. */
+  async cleanupPendingInstallers(options: {
+    readonly keepFileName?: string | undefined
+    readonly maxVersionInclusive?: string | undefined
+  } = {}): Promise<number> {
+    if (this.disposed || this.isBusyPhase()) return 0
+    return await this.removePendingInstallers(options)
+  }
+
+  private async removePendingInstallers(options: {
+    readonly keepFileName?: string | undefined
+    readonly maxVersionInclusive?: string | undefined
+  } = {}): Promise<number> {
+    const dir = this.options.pendingDir()
+    const maxVersion = options.maxVersionInclusive?.trim() || undefined
+    let removedCount = 0
     try {
+      const dirStat = await lstat(dir)
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return 0
       const entries = await readdir(dir, { withFileTypes: true })
       for (const entry of entries) {
-        if (entry.name === keepFileName) continue
-        if (entry.isFile() || entry.isSymbolicLink()) {
-          await rm(join(dir, entry.name), { force: true }).catch(() => undefined)
+        const name = entry.name
+        if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) continue
+        if (options.keepFileName && name === options.keepFileName) continue
+        if (!INSTALLER_OR_PART_PATTERN.test(name)) continue
+        if (maxVersion !== undefined) {
+          const fileVersion = extractInstallerVersion(name)
+          if (!fileVersion) continue
+          const comparison = tryCompareSemVer(fileVersion, maxVersion)
+          if (comparison === null || comparison > 0) continue
         }
+        const entryPath = join(dir, name)
+        if (!isPathContainedInDir(entryPath, dir)) continue
+        try {
+          const entryStat = await lstat(entryPath)
+          if (!entryStat.isFile() && !entryStat.isSymbolicLink()) continue
+          await rm(entryPath, { force: true })
+          removedCount++
+        } catch { /* Best-effort per-file cleanup. */ }
       }
-    } catch { /* Best-effort cleanup of older installers. */ }
+      if (removedCount > 0) {
+        this.options.log?.('info', 'update.pending.cleaned', `Cleaned ${String(removedCount)} stale pending installer file(s)`, {
+          removedCount,
+          ...(maxVersion !== undefined ? { maxVersionInclusive: maxVersion } : {}),
+        })
+      }
+    } catch { /* Missing or inaccessible pending-updates directory is safe to ignore. */ }
+    return removedCount
   }
 
   /** Abort an active download, optionally discarding the `.part` file, and return to `available` (or `idle`). */

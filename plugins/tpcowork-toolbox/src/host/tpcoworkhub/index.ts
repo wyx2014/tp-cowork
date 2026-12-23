@@ -1149,6 +1149,9 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     let hubOrigin = 'unconfigured'
     try { hubOrigin = safeOrigin(this.endpoint()) } catch { /* unconfigured */ }
     return {
+      appVersion: this.clientMetadata.appVersion ?? null,
+      platform: this.clientMetadata.platform,
+      arch: this.clientMetadata.arch,
       hubEnv: HUB_ENV,
       hubOrigin,
       loginChannel: this.loginChannel,
