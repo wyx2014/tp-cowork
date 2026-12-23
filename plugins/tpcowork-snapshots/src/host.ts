@@ -20,13 +20,18 @@ import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-agent'
+import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type { FsTarget } from '@deepseek-ai/dsh-fs'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import type { Session } from '@deepseek-ai/dsh-session'
+import { createUserMessage, type ContextFormed } from '@deepseek-ai/dsh-llm'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-persistence'
+import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-tools'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-typert-registry'
+import type {} from '@deepseek-ai/dsh-workspace'
 import z from '@deepseek-ai/schemastery'
 import { snapshotsContribution, type RestoreSnapshotResult, type SnapshotTurnSummary } from './remote.ts'
 import {
@@ -35,7 +40,16 @@ import {
   DEFAULT_THRESHOLD_MB,
   shouldExcludePath,
 } from './rules.ts'
-import { listSessionSnapshots, restoreTurnSnapshot, sanitizeSegment, type SnapshotEntry, type TurnMeta } from './storage.ts'
+import { buildSessionDirInstruction, loadOrCreateSessionDir } from './session-dir.ts'
+import {
+  listSessionSnapshots,
+  migrateRemainingSnapshots,
+  PendingSessionDeletes,
+  restoreTurnSnapshot,
+  sanitizeSegment,
+  type SnapshotEntry,
+  type TurnMeta,
+} from './storage.ts'
 import {
   captureBaseline,
   diffWorkspaceToTurn,
@@ -47,6 +61,12 @@ declare module '@deepseek-ai/cordis' {
   interface Context { tpcoworkSnapshots: SnapshotsService }
 }
 
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'tpcowork-snapshots': { kind: 'tpcowork-snapshots' } & ContextFormed
+  }
+}
+
 export const name = 'tpcowork-snapshots'
 export const inject = ['fs']
 
@@ -55,6 +75,8 @@ export interface Config {
   enabled: boolean
   /** Optional custom root directory; defaults to `<dshHome>/snapshots`. */
   rootDir: string
+  /** Allocate a dedicated `YYYY_MM_DD_HH-mm-ss` output folder per session inside the workspace. */
+  sessionSubdir: boolean
   /** Capture workspace-wide changes made by Shell/Python/external tools via baseline diffing. */
   captureWorkspace: boolean
   /** Maximum single file size (MiB) eligible for backup. Defaults to 100 MiB (matching WorkBuddy). */
@@ -68,6 +90,7 @@ export interface Config {
 export const Config: z<Config> = z.object({
   enabled: z.boolean().default(true),
   rootDir: z.string().default(''),
+  sessionSubdir: z.boolean().default(true),
   captureWorkspace: z.boolean().default(true),
   thresholdMb: z.number().default(DEFAULT_THRESHOLD_MB),
   maxWorkspaceFiles: z.number().default(DEFAULT_MAX_WORKSPACE_FILES),
@@ -97,19 +120,141 @@ export class SnapshotsService extends TypertRemoteService {
   static inject = ['typert']
   private readonly rootDir: string
   private readonly onRestored: (sessionId: string, turn: number) => void
+  private readonly pendingDeletes = new PendingSessionDeletes(join(resolveDshHome(), 'tpcowork', 'snapshots-pending-delete.json'))
+
   constructor(ctx: Context, options: SnapshotsServiceOptions) {
     super(ctx, 'tpcoworkSnapshots')
     this.rootDir = options.rootDir
     this.onRestored = options.onRestored
     ctx.typert.register(snapshotsContribution)
+    void Promise.resolve().then(() => this.drainPendingDeletes()).catch((error: unknown) => {
+      ctx.logger.warn(`tpcowork-snapshots: deferred session cleanup failed: ${String(error)}`)
+    })
   }
+
+  private async drainPendingDeletes(): Promise<void> {
+    const persistence = this.ctx.get('sessionPersistence')
+    const sessions = this.ctx.get('sessions')
+    if (persistence === undefined) return
+    const deferred = await this.pendingDeletes.list()
+    if (deferred.size === 0) return
+    const kept: string[] = []
+    for (const id of deferred) {
+      if (sessions?.get(id as SessionId) !== undefined) {
+        kept.push(id)
+        continue
+      }
+      try {
+        const snapshot = await persistence.stat(id as SessionId)
+        if (snapshot !== undefined) {
+          await persistence.delete(id as SessionId, { expectedRevision: snapshot.revision })
+        }
+      } catch {
+        kept.push(id)
+      }
+    }
+    await this.pendingDeletes.replace(kept)
+  }
+
+  private async hideAndQueueDelete(sessionId: string): Promise<void> {
+    const registry = this.ctx.get('workspaceRegistry')
+    const sid = sessionId as SessionId
+    if (registry !== undefined) {
+      for (const workspace of registry.list()) {
+        if (workspace.sessionIds.includes(sid)) {
+          try { await workspace.detachSession(sid) } catch { /* best-effort */ }
+        }
+      }
+      try { await registry.archiveSession(sid) } catch { /* best-effort */ }
+    }
+    try {
+      this.ctx.emit('api-session/removed', sid)
+    } catch { /* best-effort */ }
+    await this.pendingDeletes.add(sessionId).catch(() => {})
+  }
+
+  private async findRollbackBoundary(sessionId: string, targetTurn: number): Promise<{
+    atSeq: number | undefined
+    title: string | undefined
+    workspaceId: string | undefined
+  }> {
+    const sid = sessionId as SessionId
+    const registry = this.ctx.get('workspaceRegistry')
+    const workspaceId = registry?.list().find(workspace => workspace.sessionIds.includes(sid))?.id
+
+    let title: string | undefined
+    let atSeq: number | undefined
+    const query = this.ctx.get('sessionQuery')
+    if (query !== undefined) {
+      try {
+        using observed = await query.observeSession(sid)
+        const titleProj = (observed.projections?.values as Record<string, unknown> | undefined)?.title
+        if (typeof titleProj === 'string' && titleProj.trim() !== '') {
+          title = titleProj
+        } else if (typeof titleProj === 'object' && titleProj !== null) {
+          const nested = (titleProj as { title?: unknown }).title
+          if (typeof nested === 'string' && nested.trim() !== '') title = nested
+        }
+        if (targetTurn > 1) {
+          for (const event of observed.events) {
+            if (event.type === 'turn/end' && typeof event.data.turn === 'number' && event.data.turn < targetTurn) {
+              atSeq = event.seq
+            }
+          }
+        }
+      } catch (error) {
+        this.ctx.logger.warn(`tpcowork-snapshots: could not observe session ${sessionId} for rollback cut: ${String(error)}`)
+      }
+    }
+
+    return { atSeq, title, workspaceId }
+  }
+
   list(input: { sessionId: string }): Promise<SnapshotTurnSummary[]> {
     return listSessionSnapshots(this.rootDir, input.sessionId)
   }
+
   async restore(input: { sessionId: string; turn: number }): Promise<RestoreSnapshotResult> {
+    const { atSeq, title, workspaceId } = await this.findRollbackBoundary(input.sessionId, input.turn)
     const result = await restoreTurnSnapshot(this.rootDir, input.sessionId, input.turn)
     this.onRestored(input.sessionId, input.turn)
-    return result
+
+    const controller = this.ctx.get('sessionController')
+    if (controller === undefined) {
+      return { ...result, ...(workspaceId !== undefined ? { workspaceId } : {}) }
+    }
+
+    if (atSeq !== undefined) {
+      try {
+        const forked = await controller.fork({ sessionId: input.sessionId as SessionId, atSeq })
+        if (title !== undefined) {
+          try { await controller.rename({ sessionId: forked.sessionId, title }) } catch { /* best-effort */ }
+        }
+        await migrateRemainingSnapshots(this.rootDir, input.sessionId, forked.sessionId, input.turn)
+        await this.hideAndQueueDelete(input.sessionId)
+        return {
+          ...result,
+          replacementSessionId: forked.sessionId,
+          ...(workspaceId !== undefined ? { workspaceId } : {}),
+        }
+      } catch (error) {
+        this.ctx.logger.warn(`tpcowork-snapshots: file restore succeeded, but session rewind failed for ${input.sessionId}: ${String(error)}`)
+        return { ...result, ...(workspaceId !== undefined ? { workspaceId } : {}) }
+      }
+    }
+
+    // Rolling back turn 1 (or no earlier completed turn exists): hide old session so UI opens a fresh blank session.
+    try {
+      await this.hideAndQueueDelete(input.sessionId)
+      return {
+        ...result,
+        replacementSessionId: null,
+        ...(workspaceId !== undefined ? { workspaceId } : {}),
+      }
+    } catch (error) {
+      this.ctx.logger.warn(`tpcowork-snapshots: failed to clear rolled-back first-turn session ${input.sessionId}: ${String(error)}`)
+      return { ...result, ...(workspaceId !== undefined ? { workspaceId } : {}) }
+    }
   }
 }
 
@@ -190,6 +335,18 @@ export function apply(ctx: Context, config: Config): void {
   const sessions = new Map<Session, SessionState>()
   const sessionsById = new Map<string, SessionState>()
   const actors = new WeakMap<object, { state: SessionState; turn: number }>()
+  const sessionDirInjected = new WeakSet<Session>()
+
+  const hasInjectedSessionDir = (session: Session): boolean => {
+    if (sessionDirInjected.has(session)) return true
+    for (const event of session.snapshotEvents()) {
+      if (event.type === 'user/message' && event.data.source.kind === 'tpcowork-snapshots') {
+        sessionDirInjected.add(session)
+        return true
+      }
+    }
+    return false
+  }
 
   const onRestored = (sessionId: string, revertedFromTurn: number): void => {
     const state = sessionsById.get(sessionId)
@@ -434,6 +591,35 @@ export function apply(ctx: Context, config: Config): void {
     await captureIntent(target, actor)
     return intent
   }, { prepend: true })
+
+  ctx.on('agent/pre-step', async ({ agent, messages, step, signal }, next): Promise<PreStepDecision> => {
+    const decision = await next()
+    if (!config.sessionSubdir) return decision
+    if (decision.kind === 'reject' || (step === 1 && (decision.handledLocally || decision.messages.length === 0))) {
+      return decision
+    }
+    const session = agent.session
+    const cwd = session.header.cwd
+    if (cwd === undefined || !isTopLevelSession(session) || hasInjectedSessionDir(session)) {
+      return decision
+    }
+    signal.throwIfAborted()
+    let record
+    try {
+      record = await loadOrCreateSessionDir(rootDir, session.id, cwd)
+    } catch (error) {
+      ctx.logger.warn(`tpcowork-snapshots: failed to allocate session subdir for ${session.id}: ${String(error)}`)
+      return decision
+    }
+    signal.throwIfAborted()
+    sessionDirInjected.add(session)
+    const message = createUserMessage({
+      content: [{ type: 'text', text: buildSessionDirInstruction(record) }],
+      source: { kind: 'tpcowork-snapshots', form: 'instructions' },
+    })
+    const lastClaimed = decision.messages.findLastIndex(entry => messages.includes(entry))
+    return { ...decision, messages: decision.messages.toSpliced(lastClaimed + 1, 0, message) }
+  })
 
   ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
     const state = sessions.get(agent.session)

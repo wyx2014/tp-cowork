@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { compileExclusionRules, shouldExcludePath } from '../src/rules.ts'
-import { listSessionSnapshots, restoreTurnSnapshot, type TurnMeta } from '../src/storage.ts'
+import { buildSessionDirInstruction, loadOrCreateSessionDir } from '../src/session-dir.ts'
+import {
+  listSessionSnapshots,
+  migrateRemainingSnapshots,
+  PendingSessionDeletes,
+  restoreTurnSnapshot,
+  type TurnMeta,
+} from '../src/storage.ts'
 import {
   captureBaseline,
   diffWorkspaceToTurn,
@@ -130,6 +137,83 @@ describe('tpcowork-snapshots storage (multi-turn rollback)', () => {
     const archivedA = historyAfter1.find(name => name.endsWith('.a.md'))
     expect(archivedA).toBeDefined()
     expect(await readFile(join(historyDir, archivedA!), 'utf8')).toBe('a-v1')
+  })
+
+  it('migrates earlier turn snapshots to forked replacement session and queues pending deletes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'tpcowork-snapshots-migrate-'))
+    tempDirs.push(root)
+    const snapshotsRoot = join(root, 'snapshots')
+    const oldId = 'session-old'
+    const newId = 'session-new'
+    const fileA = join(root, 'a.md')
+
+    const oldMetaDir = join(snapshotsRoot, oldId, '.modify_backup_meta')
+    const oldCommit1 = join(snapshotsRoot, oldId, 'modify_backup_v2', 'commits', '1', 'snapshots')
+    const oldObj = join(snapshotsRoot, oldId, 'objects', 'ab')
+    await mkdir(oldMetaDir, { recursive: true })
+    await mkdir(oldCommit1, { recursive: true })
+    await mkdir(oldObj, { recursive: true })
+    await writeFile(join(oldCommit1, 'ab123456.a.md'), 'old-content', 'utf8')
+    await writeFile(join(oldObj, 'ab123456'), 'old-content', 'utf8')
+    await writeFile(join(oldMetaDir, '1.json'), JSON.stringify({
+      sessionId: oldId,
+      turn: 1,
+      updatedAt: '2026-12-23T00:00:00.000Z',
+      entries: {
+        [fileA]: {
+          path: fileA,
+          kind: 'file',
+          snapshotFile: 'ab123456.a.md',
+          sha1: 'ab123456',
+          size: 11,
+          capturedAt: '2026-12-23T00:00:00.000Z',
+        },
+      },
+    } satisfies TurnMeta))
+
+    const count = await migrateRemainingSnapshots(snapshotsRoot, oldId, newId, 2)
+    expect(count).toBe(1)
+
+    const listedNew = await listSessionSnapshots(snapshotsRoot, newId)
+    expect(listedNew.map(item => item.turn)).toEqual([1])
+    expect(await readFile(join(snapshotsRoot, newId, 'modify_backup_v2', 'commits', '1', 'snapshots', 'ab123456.a.md'), 'utf8')).toBe('old-content')
+    expect(await readFile(join(snapshotsRoot, newId, 'objects', 'ab', 'ab123456'), 'utf8')).toBe('old-content')
+
+    const pending = new PendingSessionDeletes(join(root, 'pending.json'))
+    expect([...await pending.list()]).toEqual([])
+    await pending.add(oldId)
+    await pending.add(oldId)
+    expect([...await pending.list()]).toEqual([oldId])
+    await pending.replace([])
+    expect([...await pending.list()]).toEqual([])
+  })
+
+  it('allocates idempotent per-session timestamped subdirs and migrates session-dir.json', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'tpcowork-snapshots-sdir-'))
+    tempDirs.push(root)
+    const workspace = join(root, 'workspace')
+    const snapshotsRoot = join(root, 'snapshots')
+    await mkdir(workspace, { recursive: true })
+
+    const fixedNow = new Date(2026, 11, 23, 16, 15, 1)
+    const rec1 = await loadOrCreateSessionDir(snapshotsRoot, 'session-a', workspace, fixedNow)
+    expect(rec1.folderName).toBe('2026_12_23_16-15-01')
+    expect((await stat(rec1.sessionDir)).isDirectory()).toBe(true)
+
+    // Calling again for the same session returns the exact same directory.
+    const rec1Again = await loadOrCreateSessionDir(snapshotsRoot, 'session-a', workspace, new Date(2026, 11, 23, 16, 20, 0))
+    expect(rec1Again.sessionDir).toBe(rec1.sessionDir)
+
+    // Another session at the same second gets a -2 suffix.
+    const rec2 = await loadOrCreateSessionDir(snapshotsRoot, 'session-b', workspace, fixedNow)
+    expect(rec2.folderName).toBe('2026_12_23_16-15-01-2')
+    expect(buildSessionDirInstruction(rec1)).toContain(rec1.sessionDir)
+
+    // Migrating snapshots copies session-dir.json to the forked replacement session.
+    await mkdir(join(snapshotsRoot, 'session-a', '.modify_backup_meta'), { recursive: true })
+    await migrateRemainingSnapshots(snapshotsRoot, 'session-a', 'session-a-fork', 2)
+    const recFork = await loadOrCreateSessionDir(snapshotsRoot, 'session-a-fork', workspace)
+    expect(recFork.sessionDir).toBe(rec1.sessionDir)
   })
 })
 

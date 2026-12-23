@@ -1,7 +1,7 @@
 /** Disk reader and restorer for WorkBuddy-style `modify_backup_v2` turn snapshots. */
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { copyFile, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { RestoreSnapshotResult, SnapshotTurnSummary } from './remote.ts'
@@ -110,7 +110,13 @@ export async function restoreTurnSnapshot(rootDir: string, sessionId: string, tu
   const sessionDir = join(rootDir, sanitizeSegment(sessionId))
   const metaDir = join(sessionDir, '.modify_backup_meta')
   const fileHistoryDir = join(sessionDir, 'file-history')
-  const names = await readdir(metaDir)
+  let names: string[]
+  try {
+    names = await readdir(metaDir)
+  } catch (error) {
+    if (isMissing(error)) return { restored: [], removed: [], revertedTurns: [] }
+    throw error
+  }
 
   const targetMetas: TurnMeta[] = []
   for (const name of names) {
@@ -126,7 +132,7 @@ export async function restoreTurnSnapshot(rootDir: string, sessionId: string, tu
   }
   targetMetas.sort((a, b) => a.turn - b.turn)
   if (targetMetas.length === 0) {
-    throw new Error(`No snapshot metadata found for turn >= ${turn}`)
+    return { restored: [], removed: [], revertedTurns: [] }
   }
 
   const effective = new Map<string, { entry: SnapshotEntry; sourceTurn: number }>()
@@ -173,4 +179,110 @@ export async function restoreTurnSnapshot(rootDir: string, sessionId: string, tu
   }
 
   return { restored, removed, revertedTurns }
+}
+
+/**
+ * Copy persisted snapshots for turns `< beforeTurn` (and the CAS `objects/` store)
+ * from `fromSessionId` to `toSessionId` so a forked replacement session keeps its
+ * earlier turns' rollback buttons intact.
+ */
+export async function migrateRemainingSnapshots(
+  rootDir: string,
+  fromSessionId: string,
+  toSessionId: string,
+  beforeTurn: number,
+): Promise<number> {
+  const fromDir = join(rootDir, sanitizeSegment(fromSessionId))
+  const toDir = join(rootDir, sanitizeSegment(toSessionId))
+  const fromMetaDir = join(fromDir, '.modify_backup_meta')
+
+  let names: string[]
+  try {
+    names = await readdir(fromMetaDir)
+  } catch (error) {
+    if (isMissing(error)) return 0
+    throw error
+  }
+
+  const toMetaDir = join(toDir, '.modify_backup_meta')
+  let migrated = 0
+
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    let meta: TurnMeta
+    try {
+      meta = JSON.parse(await readFile(join(fromMetaDir, name), 'utf8')) as TurnMeta
+    } catch {
+      continue
+    }
+    if (typeof meta.turn !== 'number' || meta.turn >= beforeTurn) continue
+
+    await mkdir(toMetaDir, { recursive: true })
+    const updated: TurnMeta = { ...meta, sessionId: toSessionId }
+    await writeFile(join(toMetaDir, `${meta.turn}.json`), JSON.stringify(updated, null, 2), 'utf8')
+
+    const fromCommit = join(fromDir, 'modify_backup_v2', 'commits', String(meta.turn))
+    const toCommit = join(toDir, 'modify_backup_v2', 'commits', String(meta.turn))
+    try {
+      await stat(fromCommit)
+      await mkdir(dirname(toCommit), { recursive: true })
+      await cp(fromCommit, toCommit, { recursive: true, force: true })
+    } catch (error) {
+      if (!isMissing(error)) throw error
+    }
+    migrated += 1
+  }
+
+  const fromObjects = join(fromDir, 'objects')
+  const toObjects = join(toDir, 'objects')
+  try {
+    await stat(fromObjects)
+    await cp(fromObjects, toObjects, { recursive: true, force: true })
+  } catch (error) {
+    if (!isMissing(error)) throw error
+  }
+
+  const fromSessionDir = join(fromDir, 'session-dir.json')
+  const toSessionDir = join(toDir, 'session-dir.json')
+  try {
+    const parsed = JSON.parse(await readFile(fromSessionDir, 'utf8')) as Record<string, unknown>
+    await mkdir(toDir, { recursive: true })
+    await writeFile(toSessionDir, JSON.stringify({ ...parsed, sessionId: toSessionId }, null, 2), 'utf8')
+  } catch (error) {
+    if (!isMissing(error)) throw error
+  }
+
+  return migrated
+}
+
+/**
+ * Durable queue of replaced session IDs whose files should be deleted on next Host startup
+ * (DSH keeps opened sessions loaded until exit and only deletes unloaded persisted sessions).
+ */
+export class PendingSessionDeletes {
+  constructor(private readonly filePath: string) {}
+
+  async list(): Promise<Set<string>> {
+    try {
+      const raw = JSON.parse(await readFile(this.filePath, 'utf8')) as unknown
+      if (!Array.isArray(raw)) return new Set()
+      return new Set(raw.filter((item): item is string => typeof item === 'string' && item.length > 0))
+    } catch (error) {
+      if (isMissing(error)) return new Set()
+      throw error
+    }
+  }
+
+  async add(sessionId: string): Promise<void> {
+    const items = await this.list()
+    if (items.has(sessionId)) return
+    items.add(sessionId)
+    await this.replace([...items])
+  }
+
+  async replace(sessionIds: readonly string[]): Promise<void> {
+    await mkdir(dirname(this.filePath), { recursive: true })
+    const unique = [...new Set(sessionIds.filter(Boolean))]
+    await writeFile(this.filePath, JSON.stringify(unique, null, 2), 'utf8')
+  }
 }

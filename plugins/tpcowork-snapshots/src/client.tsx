@@ -11,6 +11,7 @@ import { Button, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteResult, TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import {
@@ -27,12 +28,14 @@ const namespace = 'tpcowork.snapshots'
 
 const en = {
   rollback: 'Revert to before this turn',
-  modalTitle: 'Revert files to before this turn',
-  modalDesc: 'The following workspace files will be restored to their state before this turn:',
-  modalDescMulti: 'Reverting to before this turn will also undo the following {extra} turn(s). Affected files:',
+  modalTitle: 'Revert conversation and artifacts',
+  modalDesc: 'Reverting will restore the following artifacts and clear messages from this turn onward:',
+  modalDescMulti: 'Reverting will also undo {extra} following turn(s) and restore the following artifacts:',
+  modalTitleNoFiles: 'No artifact changes — messages only',
+  modalDescNoFiles: 'This turn has no artifact versions. Reverting keeps current files unchanged and only rewinds the conversation.',
   tagRestore: 'Restore',
   tagRemove: 'Delete new',
-  confirm: 'Confirm revert',
+  confirm: 'Revert',
   cancel: 'Cancel',
   close: 'Close',
   restoring: 'Reverting…',
@@ -42,12 +45,14 @@ const en = {
 
 const zh: Record<keyof typeof en, string> = {
   rollback: '回退到此轮之前',
-  modalTitle: '回退到此轮之前',
-  modalDesc: '以下工作区文件将恢复到本轮修改前的状态：',
-  modalDescMulti: '回退到本轮之前将同时撤销后续 {extra} 轮的变更，共影响以下文件：',
+  modalTitle: '回退会话与产物版本',
+  modalDesc: '回退会话后将恢复以下产物版本，并清理本轮及之后的对话内容：',
+  modalDescMulti: '回退会话后将同时回退后续 {extra} 轮对话，并恢复以下产物版本：',
+  modalTitleNoFiles: '当前对话无产物版本，回退将仅回退对话内容',
+  modalDescNoFiles: '当前对话无产物版本，回退会话后产物版本不变，仅回退消息内容',
   tagRestore: '恢复旧版',
   tagRemove: '删除新建',
-  confirm: '确认回退',
+  confirm: '回退',
   cancel: '取消',
   close: '关闭',
   restoring: '回退中…',
@@ -171,6 +176,7 @@ interface ActionProps {
   messageId: MessageId
   t: Translate
   store: SessionSnapshotStore
+  onRewound: (result: RestoreSnapshotResult) => void
 }
 
 function RevertIcon() {
@@ -182,7 +188,7 @@ function RevertIcon() {
   )
 }
 
-function SnapshotRollbackAction({ messageId, t, store }: ActionProps): React.ReactElement | null {
+function SnapshotRollbackAction({ messageId, t, store, onRewound }: ActionProps): React.ReactElement | null {
   const anchorRef = useRef<HTMLSpanElement>(null)
   const [turn, setTurn] = useState<number | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
@@ -212,24 +218,28 @@ function SnapshotRollbackAction({ messageId, t, store }: ActionProps): React.Rea
     return () => clearTimeout(timer)
   }, [reverted])
 
-  const summary = turn === null ? undefined : turns.get(turn)
-  if (!summary || summary.files.length === 0 || turn === null) {
+  if (turn === null) {
     return <span ref={anchorRef} style={{ display: 'none' }} aria-hidden="true" />
   }
 
   const aggregated = aggregateTurnsFrom(turns, turn)
-  const modalDesc = aggregated.turnCount > 1
-    ? t('modalDescMulti').replace('{extra}', String(aggregated.turnCount - 1))
-    : t('modalDesc')
+  const hasFiles = aggregated.files.length > 0
+  const modalTitle = hasFiles ? t('modalTitle') : t('modalTitleNoFiles')
+  const modalDesc = !hasFiles
+    ? t('modalDescNoFiles')
+    : aggregated.turnCount > 1
+      ? t('modalDescMulti').replace('{extra}', String(aggregated.turnCount - 1))
+      : t('modalDesc')
 
   const handleConfirm = async () => {
     if (busy || turn === null) return
     setBusy(true)
     setError(null)
     try {
-      await store.restore(turn)
+      const result = await store.restore(turn)
       setModalOpen(false)
       setReverted(true)
+      onRewound(result)
     } catch {
       setError(t('failed'))
     } finally {
@@ -256,7 +266,7 @@ function SnapshotRollbackAction({ messageId, t, store }: ActionProps): React.Rea
       <Modal
         open={modalOpen}
         onClose={() => { if (!busy) setModalOpen(false) }}
-        title={t('modalTitle')}
+        title={modalTitle}
         description={modalDesc}
         closeLabel={t('close')}
         footer={(
@@ -268,16 +278,18 @@ function SnapshotRollbackAction({ messageId, t, store }: ActionProps): React.Rea
           </div>
         )}
       >
-        <ul className="tps-modal-list">
-          {aggregated.files.map(file => (
-            <li key={file.path} className="tps-modal-item" title={file.path}>
-              <span className="tps-modal-name">{file.name}</span>
-              <span className="tps-modal-tag" data-kind={file.kind}>
-                {t(file.kind === 'absent' ? 'tagRemove' : 'tagRestore')}
-              </span>
-            </li>
-          ))}
-        </ul>
+        {hasFiles && (
+          <ul className="tps-modal-list">
+            {aggregated.files.map(file => (
+              <li key={file.path} className="tps-modal-item" title={file.path}>
+                <span className="tps-modal-name">{file.name}</span>
+                <span className="tps-modal-tag" data-kind={file.kind}>
+                  {t(file.kind === 'absent' ? 'tagRemove' : 'tagRestore')}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
         {error && <p className="tps-modal-error" role="alert">{error}</p>}
       </Modal>
     </>
@@ -307,13 +319,22 @@ export async function apply(ctx: Context): Promise<void> {
       }
       return store
     }
+    const onRewound = (result: RestoreSnapshotResult): void => {
+      const uiWorkspace = uiCtx.get('uiWorkspace')
+      if (uiWorkspace === undefined) return
+      if (typeof result.replacementSessionId === 'string' && result.replacementSessionId.length > 0) {
+        uiWorkspace.openSession(result.replacementSessionId as SessionId)
+      } else if (result.replacementSessionId === null) {
+        uiWorkspace.startSession(result.workspaceId as never)
+      }
+    }
     uiCtx.effect(() => () => { stores.clear() })
     uiCtx.effect(() => uiCtx.slots.inject('conversation.chat.assistant-actions', () => uiCtx.slots.register({
       name: 'conversation.chat.assistant-actions',
       id: 'tpcowork-snapshots.rollback',
       order: 20,
       locale: namespace,
-      inject: (sessionId: SessionId) => ({ store: storeFor(sessionId), t }),
+      inject: (sessionId: SessionId) => ({ store: storeFor(sessionId), t, onRewound }),
     }, SnapshotRollbackAction as (props: ActionProps) => React.ReactElement | null)))
   })
 }
