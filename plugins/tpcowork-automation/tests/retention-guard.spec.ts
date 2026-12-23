@@ -16,7 +16,10 @@ afterEach(async () => {
 
 type Guard = (workspace: LegacyDefaultWorkspaceCandidate) => boolean | Promise<boolean>
 
-function createFakeRegistry(withGuard = true) {
+function createFakeRegistry(
+  withGuard = true,
+  workspaces: readonly { readonly id: string; readonly path: string }[] = [],
+) {
   const guards = new Set<Guard>()
   const disposeSpy = vi.fn()
   const registerSpy = vi.fn((guard: Guard) => {
@@ -26,7 +29,9 @@ function createFakeRegistry(withGuard = true) {
       guards.delete(guard)
     }
   })
-  const registry = withGuard ? { registerLegacyDefaultRetentionGuard: registerSpy } : {}
+  const registry = withGuard
+    ? { list: () => workspaces, registerLegacyDefaultRetentionGuard: registerSpy }
+    : { list: () => workspaces }
   return { registry, guards, registerSpy, disposeSpy }
 }
 
@@ -120,5 +125,18 @@ describe('legacy default workspace retention guard', () => {
     // A registry without registerLegacyDefaultRetentionGuard mounts cleanly without throwing.
     const legacyCtx = await createContext(createFakeRegistry(false).registry)
     await expect(legacyCtx.plugin(AutomationService)).resolves.toBeDefined()
+  })
+
+  it('resolves workspace id from workspaceRegistry.list() when the guard receives a WorkspaceRecord without id', async () => {
+    const legacyPath = '/Users/alice/Documents/deepseek-harness/default-workspace'
+    const fake = createFakeRegistry(true, [{ id: 'ws-record-only', path: legacyPath }])
+    const ctx = await createContext(fake.registry)
+    await ctx.plugin(AutomationService)
+
+    // Task binds only projectId with an empty workspacePath, matching real WorkspaceRecord guard calls.
+    await ctx.automation.create(manualDraft({ projectId: WorkspaceId('ws-record-only'), workspacePath: '' }))
+    const [guard] = [...fake.guards]
+    expect(guard!({ path: legacyPath })).toBe(true)
+    expect(guard!({ path: '/Users/alice/Documents/tpcowork/default-workspace' })).toBe(false)
   })
 })

@@ -56,6 +56,7 @@ export interface LegacyDefaultWorkspaceCandidate {
 }
 
 interface WorkspaceRegistryWithRetentionGuard {
+  list?: () => readonly { readonly id: string; readonly path: string }[]
   registerLegacyDefaultRetentionGuard?: (
     guard: (workspace: LegacyDefaultWorkspaceCandidate) => boolean | Promise<boolean>,
   ) => () => void
@@ -114,7 +115,10 @@ export class AutomationService extends TypertRemoteService implements Automation
         guardFiber = ctx.inject(['workspaceRegistry'], wsCtx => {
           const registry = wsCtx.get('workspaceRegistry') as WorkspaceRegistryWithRetentionGuard | undefined
           if (typeof registry?.registerLegacyDefaultRetentionGuard !== 'function') return
-          wsCtx.effect(() => registry.registerLegacyDefaultRetentionGuard!(workspace => this.hasTaskForWorkspace(workspace)))
+          wsCtx.effect(() => registry.registerLegacyDefaultRetentionGuard!(workspace => {
+            const resolvedId = workspace.id ?? this.resolveWorkspaceIdByPath(registry, workspace.path)
+            return this.hasTaskForWorkspace(resolvedId === undefined ? workspace : { ...workspace, id: resolvedId })
+          }))
         })
         if (ctx.get('workspaceRegistry') !== undefined) await guardFiber
         return dispose
@@ -127,6 +131,17 @@ export class AutomationService extends TypertRemoteService implements Automation
     })
   }
   async [Service.init](): Promise<void> { await this.initialized }
+
+  private resolveWorkspaceIdByPath(
+    registry: WorkspaceRegistryWithRetentionGuard,
+    path: string,
+    platform: NodeJS.Platform = process.platform,
+  ): string | undefined {
+    const trimmed = path.trim()
+    if (!trimmed || typeof registry.list !== 'function') return undefined
+    const key = folderKey(trimmed, platform)
+    return registry.list().find(item => folderKey(item.path, platform) === key)?.id
+  }
 
   /** True when any persisted active task binds the candidate workspace by projectId or normalized workspacePath. */
   hasTaskForWorkspace(workspace: LegacyDefaultWorkspaceCandidate, platform: NodeJS.Platform = process.platform): boolean {

@@ -113,8 +113,9 @@ export function apply(ctx: Context, config: Config): void {
     })
   }
   const checkExistingMigration = (scope: Context): void => {
-    const fromGet = typeof scope.get === 'function' ? scope.get('workspaceRegistry') : undefined
-    const registry = (fromGet ?? (scope as { workspaceRegistry?: unknown }).workspaceRegistry) as WorkspaceRegistryWithMigration | undefined
+    const registry = (typeof scope.get === 'function'
+      ? scope.get('workspaceRegistry')
+      : (scope as { workspaceRegistry?: unknown }).workspaceRegistry) as WorkspaceRegistryWithMigration | undefined
     scheduleMigration(registry?.getDefaultWorkspaceMigration?.())
   }
   ctx.effect(() => () => { disposed = true }, 'tpcowork-memory.migration')

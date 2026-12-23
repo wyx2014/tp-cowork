@@ -3,6 +3,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import * as MemoryPlugin from '../src/host.ts'
 import { apply, type DefaultWorkspaceMigrationRecord } from '../src/host.ts'
 import { MemoryStore, memoryRoot } from '../src/store.ts'
 
@@ -284,5 +286,41 @@ describe('memory plugin', () => {
     await vi.waitFor(() => expect(mounted.warns.length).toBeGreaterThan(0))
     readFileSpy.mockRestore()
     mounted.dispose()
+  })
+
+  it('activates cleanly under real Cordis when workspaceRegistry is absent or arrives later', async () => {
+    const legacyPath = '/docs/deepseek-harness/default-workspace'
+    const nextPath = '/docs/tpcowork/default-workspace'
+    await new MemoryStore(memoryRoot(home, legacyPath)).save(
+      { name: 'cordis-fact', description: 'Migrated via real Cordis inject', type: 'project', body: 'Cordis real context.' },
+      's1',
+    )
+    const ctx = new Context()
+    try {
+      ctx.provide('tools' as never, { register: () => () => {} } as never)
+      ctx.provide('systemPrompt' as never, { section: () => () => {} } as never)
+      ctx.provide('llm' as never, {} as never)
+
+      // Mount before workspaceRegistry exists — must NOT throw Cordis's "cannot get property without inject".
+      await expect(ctx.plugin(MemoryPlugin, { enabled: true })).resolves.toBeDefined()
+
+      // Provide workspaceRegistry afterwards — ctx.inject(['workspaceRegistry']) catches up migration automatically.
+      ctx.provide('workspaceRegistry' as never, {
+        getDefaultWorkspaceMigration: () => ({
+          fromWorkspaceId: 'ws-legacy',
+          fromPath: legacyPath,
+          toWorkspaceId: 'ws-new',
+          toPath: nextPath,
+          mode: 'archived',
+          migratedAt: '2026-12-23T09:00:00.000Z',
+        }),
+      } as never)
+
+      await vi.waitFor(async () => {
+        expect(await new MemoryStore(memoryRoot(home, nextPath)).read('cordis-fact')).toContain('Cordis real context.')
+      })
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })
