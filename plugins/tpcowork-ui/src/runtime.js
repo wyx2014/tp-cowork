@@ -17,7 +17,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
   const BackToWorkspace = ({ t }) => t('backToWorkspace');
   // The page shows the active section's name as its title. DSH keeps the selection inside the shell, so this header
   // action follows the navigation row marked current and hands its label to the stylesheet as a custom property.
-  const SectionTitle = ({ browserLabel, usageLabel, appearanceLabel }) => {
+  const SectionTitle = ({ browserLabel, mailPhoneLabel, usageLabel, appearanceLabel }) => {
     const ref = React.useRef(null);
     React.useEffect(() => {
       const panel = ref.current?.closest('[role="dialog"]');
@@ -25,10 +25,12 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
       if (!panel || !nav) return undefined;
       const sync = () => {
         const labelOfBrowser = browserLabel?.();
+        const labelOfMailPhone = mailPhoneLabel?.();
         const labelOfUsage = usageLabel?.();
         for (const button of nav.querySelectorAll('button')) {
           const icon = button.querySelector('svg');
           if (icon && labelOfBrowser && button.textContent.trim() === labelOfBrowser) icon.dataset.tpcoworkNavIcon = 'browser';
+          if (icon && labelOfMailPhone && button.textContent.trim() === labelOfMailPhone) icon.dataset.tpcoworkNavIcon = 'mail-phone';
           if (icon && labelOfUsage && button.textContent.trim() === labelOfUsage) icon.dataset.tpcoworkNavIcon = 'usage';
           if (icon && appearanceLabel && button.textContent.trim() === appearanceLabel) icon.dataset.tpcoworkNavIcon = 'appearance';
         }
@@ -166,7 +168,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
             return typeof label === 'function' ? label() : label;
           };
           // The usage section is @tpcowork/dsh-usage's; its row gets the reference product's bar chart icon.
-          return { appearanceLabel: ctx.locale.bind('tpcowork')('appearanceTitle'), browserLabel: sectionLabel('@tpcowork/dsh-browser'), usageLabel: sectionLabel('usage') };
+          return { appearanceLabel: ctx.locale.bind('tpcowork')('appearanceTitle'), browserLabel: sectionLabel('@tpcowork/dsh-browser'), mailPhoneLabel: sectionLabel('mail-phone'), usageLabel: sectionLabel('usage') };
         },
       }, SectionTitle));
       ctx.slots.inject('settings.action', () => ctx.slots.register({

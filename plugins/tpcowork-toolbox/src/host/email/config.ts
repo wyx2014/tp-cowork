@@ -257,7 +257,7 @@ export class EmailConfigStore {
       const raw = await readFile(this.configPath, 'utf8')
       const parsed = savedEmailConfigSchema.safeParse(JSON.parse(raw))
       if (!parsed.success || !isValidEmailAddress(parsed.data.email)) {
-        throw new EmailConfigError('email/config-corrupt', '已保存的办公邮箱配置格式损坏，请在「技能 → 办公邮箱 → 设置邮箱」中重新保存。')
+        throw new EmailConfigError('email/config-corrupt', '已保存的办公邮箱配置格式损坏，请在「设置 → 邮箱电话」中重新保存。')
       }
       return {
         version: 1,
@@ -466,11 +466,11 @@ export class EmailConfigStore {
     try {
       saved = await this.readSavedFile()
     } catch {
-      return ['已保存的办公邮箱配置无法读取，请在「技能 → 办公邮箱 → 设置邮箱」中重新保存。']
+      return ['已保存的办公邮箱配置无法读取，请在「设置 → 邮箱电话」中重新保存。']
     }
     const envelope = await this.readSecretEnvelope()
     if (!saved || !envelope) {
-      return ['请先在「技能 → 办公邮箱 → 设置邮箱」中填写邮箱地址与密码。']
+      return ['请先在「设置 → 邮箱电话」中填写邮箱地址与密码。']
     }
     return []
   }
@@ -479,12 +479,12 @@ export class EmailConfigStore {
   async resolveActive(): Promise<ResolvedActiveEmailConfig> {
     const cleared = await this.reconcileAccountOwnership()
     if (cleared) {
-      throw new EmailConfigError('email/not-configured', '检测到已切换登录账号，原办公邮箱配置已自动清空，请在「技能 → 办公邮箱 → 设置邮箱」重新配置。')
+      throw new EmailConfigError('email/not-configured', '检测到已切换登录账号，原办公邮箱配置已自动清空，请在「设置 → 邮箱电话」重新配置。')
     }
     const saved = await this.readSavedFile()
     const envelope = await this.readSecretEnvelope()
     if (!saved || !envelope) {
-      throw new EmailConfigError('email/not-configured', '尚未配置办公邮箱，请前往「技能 → 办公邮箱 → 设置邮箱」填写邮箱地址与密码。')
+      throw new EmailConfigError('email/not-configured', '尚未配置办公邮箱，请前往「设置 → 邮箱电话」填写邮箱地址与密码。')
     }
     const server = this.resolveServerParams()
     const password = await this.vault.decrypt(envelope, this.aad(saved.email))

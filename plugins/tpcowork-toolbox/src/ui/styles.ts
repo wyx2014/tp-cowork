@@ -4,6 +4,7 @@ import { teamStyles } from './teams/styles.ts'
 import { storeStyles } from './tpcoworkhub/styles.ts'
 import { mcpStyles } from './mcp-styles.ts'
 import { emailStyles } from './email-styles.ts'
+import { mailPhoneStyles } from './mail-phone-styles.ts'
 import { suggestionStyles } from './suggestions/styles.ts'
 import { hotSkillsStyles } from './hot-skills-styles.ts'
 
@@ -156,6 +157,7 @@ ${teamStyles}
 ${storeStyles}
 ${mcpStyles}
 ${emailStyles}
+${mailPhoneStyles}
 
 .tp-skill-heading,.tp-capability-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .tp-skill-heading img,.tp-capability-heading img { width: 32px; height: 32px; object-fit: contain; flex: none; }

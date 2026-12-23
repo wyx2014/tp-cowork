@@ -317,7 +317,7 @@ describe('HotSkills sidebar pill and Top 10 dropdown', () => {
     expect(consumeStore).toHaveBeenCalledOnce()
     cleanup()
 
-    // Blocked email skill opens EmailSetup with a gentle notice toast.
+    // Blocked email skill shows a gentle notice toast and routes to unified Settings → Mail & Phone.
     const consumeLocal = vi.fn()
     const skillsCat = catalog().skills
     skillsCat.items.push({
@@ -338,7 +338,7 @@ describe('HotSkills sidebar pill and Top 10 dropdown', () => {
       })))
     await waitFor(() => expect(consumeLocal).toHaveBeenCalledOnce())
     expect(screen.getByRole('status').textContent).toContain('Email needs configuration.')
-    expect(screen.getByRole('form')).toBeTruthy()
+    expect(api.openMailPhoneSettings).toHaveBeenCalledWith('email')
   })
 
   it('registers sidebar.brand.actions in registerToolboxUi, starts a session with mounted skill for ready skills, and falls back to setup for blocked skills', async () => {
@@ -352,6 +352,7 @@ describe('HotSkills sidebar pill and Top 10 dropdown', () => {
         'conversation.input.selection': { kind: 'list', scope: 'session' },
         'conversation.input.dock': { kind: 'list', scope: 'session' },
         'settings.general.item': { kind: 'list', scope: 'root' },
+        'settings.section': { kind: 'list', scope: 'root' },
         'shell.overlay': { kind: 'list', scope: 'root' },
       },
     }, (() => null) as never)
