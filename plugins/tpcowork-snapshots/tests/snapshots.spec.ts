@@ -1,5 +1,5 @@
 /** Unit tests for WorkBuddy-aligned multi-turn rollback, workspace baseline diff, and exclusion rules. */
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -89,7 +89,8 @@ describe('tpcowork-snapshots storage (multi-turn rollback)', () => {
     const listed = await listSessionSnapshots(snapshotsRoot, sessionId)
     expect(listed.map(item => item.turn)).toEqual([1, 2, 3])
 
-    // Roll back to before turn 2 -> restores a.md to v1, removes b.pptx & c.png, cleans turns 2 & 3
+    // Roll back to before turn 2 -> restores a.md to v1, removes b.pptx & c.png,
+    // hides turns 2 & 3 from list(), while keeping commits/ and archiving V2 into file-history/.
     const r2 = await restoreTurnSnapshot(snapshotsRoot, sessionId, 2)
     expect(r2.restored).toEqual([fileA])
     expect(r2.removed.sort()).toEqual([fileB, fileC].sort())
@@ -101,11 +102,34 @@ describe('tpcowork-snapshots storage (multi-turn rollback)', () => {
     const remainingAfter2 = await listSessionSnapshots(snapshotsRoot, sessionId)
     expect(remainingAfter2.map(item => item.turn)).toEqual([1])
 
-    // Roll back to before turn 1 -> deletes a.md
+    // Snapshot commits remain on disk (matching WorkBuddy).
+    expect(await readFile(join(snap2Dir, 'aaa11111.a.md'), 'utf8')).toBe('a-v1')
+    expect(await readFile(join(snap3Dir, 'bbb22222.a.md'), 'utf8')).toBe('a-v2')
+
+    // Reverted metadata moved into .modify_backup_meta/reverted/.
+    const revertedMetaFiles = await readdir(join(metaDir, 'reverted'))
+    expect(revertedMetaFiles.filter(name => name.startsWith('2.')).length).toBe(1)
+    expect(revertedMetaFiles.filter(name => name.startsWith('3.')).length).toBe(1)
+
+    // Pre-rollback copies (b.pptx and c.png) archived under <sessionDir>/file-history/.
+    const historyDir = join(snapshotsRoot, sessionId, 'file-history')
+    const historyFiles = await readdir(historyDir)
+    const archivedB = historyFiles.find(name => name.endsWith('.b.pptx'))
+    const archivedC = historyFiles.find(name => name.endsWith('.c.png'))
+    expect(archivedB).toBeDefined()
+    expect(archivedC).toBeDefined()
+    expect(await readFile(join(historyDir, archivedB!), 'utf8')).toBe('pptx-v2')
+    expect(await readFile(join(historyDir, archivedC!), 'utf8')).toBe('png-v3')
+
+    // Roll back to before turn 1 -> deletes a.md and archives a-v1 into file-history/.
     const r1 = await restoreTurnSnapshot(snapshotsRoot, sessionId, 1)
     expect(r1.removed).toEqual([fileA])
     expect(r1.revertedTurns).toEqual([1])
     await expect(stat(fileA)).rejects.toMatchObject({ code: 'ENOENT' })
+    const historyAfter1 = await readdir(historyDir)
+    const archivedA = historyAfter1.find(name => name.endsWith('.a.md'))
+    expect(archivedA).toBeDefined()
+    expect(await readFile(join(historyDir, archivedA!), 'utf8')).toBe('a-v1')
   })
 })
 

@@ -1,6 +1,9 @@
 /** Disk reader and restorer for WorkBuddy-style `modify_backup_v2` turn snapshots. */
-import { copyFile, mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import type { RestoreSnapshotResult, SnapshotTurnSummary } from './remote.ts'
 
 export type SnapshotEntry =
@@ -54,18 +57,59 @@ export async function listSessionSnapshots(rootDir: string, sessionId: string): 
   return turns.sort((a, b) => a.turn - b.turn)
 }
 
+async function archivePreRollbackFile(filePath: string, fileHistoryDir: string, turn: number): Promise<void> {
+  let info
+  try {
+    info = await stat(filePath)
+  } catch (error) {
+    if (isMissing(error)) return
+    throw error
+  }
+  if (!info.isFile()) return
+
+  await mkdir(fileHistoryDir, { recursive: true })
+  const tempPath = join(fileHistoryDir, `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`)
+  const hash = createHash('sha1')
+
+  try {
+    const read = createReadStream(filePath)
+    read.on('data', (chunk: string | Buffer) => {
+      hash.update(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+    })
+    await pipeline(read, createWriteStream(tempPath))
+
+    const sha1 = hash.digest('hex')
+    const safeName = sanitizeSegment(basename(filePath) || 'file')
+    const targetPath = join(fileHistoryDir, `${turn}-${sha1.slice(0, 8)}.${safeName}`)
+    try {
+      await stat(targetPath)
+      await rm(tempPath, { force: true })
+    } catch {
+      await rename(tempPath, targetPath)
+    }
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {})
+    if (isMissing(error)) return
+    throw error
+  }
+}
+
 /**
  * Restore the workspace back to its state right before `turn`:
  * - Collects every persisted metadata file with `t >= turn` in ascending turn order.
  * - Keeps the earliest recorded entry per file path (the state immediately prior to the first
  *   mutation at or after `turn`), so each affected file is written/removed at most once.
+ * - Before overwriting or deleting each workspace file, archives the current (pre-rollback)
+ *   copy under `<sessionDir>/file-history/<turn>-<sha1-8>.<filename>` (mirroring WorkBuddy).
  * - `kind: 'file'` copies the saved snapshot file back over `entry.path`.
  * - `kind: 'absent'` deletes `entry.path` because the file did not exist before that turn.
- * - Removes metadata and snapshot directories for all reverted turns (`t >= turn`).
+ * - Moves reverted metadata `<t>.json` into `.modify_backup_meta/reverted/` (hiding them from
+ *   the UI list) while preserving `modify_backup_v2/commits/<t>/` on disk for auditability.
  */
 export async function restoreTurnSnapshot(rootDir: string, sessionId: string, turn: number): Promise<RestoreSnapshotResult> {
   const sessionDir = join(rootDir, sanitizeSegment(sessionId))
   const metaDir = join(sessionDir, '.modify_backup_meta')
+  const fileHistoryDir = join(sessionDir, 'file-history')
   const names = await readdir(metaDir)
 
   const targetMetas: TurnMeta[] = []
@@ -98,6 +142,7 @@ export async function restoreTurnSnapshot(rootDir: string, sessionId: string, tu
   const removed: string[] = []
 
   for (const { entry, sourceTurn } of effective.values()) {
+    await archivePreRollbackFile(entry.path, fileHistoryDir, sourceTurn)
     if (entry.kind === 'absent') {
       await rm(entry.path, { force: true })
       removed.push(entry.path)
@@ -113,10 +158,18 @@ export async function restoreTurnSnapshot(rootDir: string, sessionId: string, tu
     restored.push(entry.path)
   }
 
+  const revertedDir = join(metaDir, 'reverted')
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const revertedTurns = targetMetas.map(meta => meta.turn)
+  await mkdir(revertedDir, { recursive: true })
   for (const revertedTurn of revertedTurns) {
-    await rm(join(metaDir, `${revertedTurn}.json`), { force: true })
-    await rm(join(sessionDir, 'modify_backup_v2', 'commits', String(revertedTurn)), { recursive: true, force: true })
+    const srcMeta = join(metaDir, `${revertedTurn}.json`)
+    const dstMeta = join(revertedDir, `${revertedTurn}.${stamp}.json`)
+    try {
+      await rename(srcMeta, dstMeta)
+    } catch (error) {
+      if (!isMissing(error)) throw error
+    }
   }
 
   return { restored, removed, revertedTurns }
