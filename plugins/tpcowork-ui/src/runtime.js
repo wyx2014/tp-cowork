@@ -55,7 +55,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
   const ModelControls = createModelControls(React, ReactDOM.createPortal, primitives);
   const feedbackToast = createFloatingToast(React, ReactDOM.createPortal);
   const HelpMenu = createHelpMenu(React, ReactDOM.createPortal, primitives, brandIcon, classes.frame.frame, feedbackToast, appVersion);
-  const UpdateCard = createUpdateCard(React, ReactDOM.createPortal, primitives, feedbackToast);
+  const UpdateCard = createUpdateCard(React, ReactDOM.createPortal, primitives, feedbackToast, classes);
   // With the archive filter hidden, a view saved as "show" or "only archived" would strand archived rows in the
   // sidebar. The filter lives in the workspace browser's view store, which its slot registration carries.
   const keepArchivedHidden = slots => {
