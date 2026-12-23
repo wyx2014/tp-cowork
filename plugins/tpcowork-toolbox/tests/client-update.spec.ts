@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ownerPeer } from '../../../../deepseek-harness/packages/api/gateway/tests/peer.ts'
 import { compareSemVer, isNewerVersion, parseSemVer } from '../src/host/tpcoworkhub/semver.ts'
 import { buildInstallerFileName, verifyPreparedInstaller } from '../src/host/tpcoworkhub/update-paths.ts'
-import { ClientUpdateManager, type UpdateSession } from '../src/host/tpcoworkhub/updater.ts'
+import { ClientUpdateManager, extractInstallerVersion, type UpdateSession } from '../src/host/tpcoworkhub/updater.ts'
 import { hubFixture, secret } from './tpcoworkhub-fixture.ts'
 
 const sha256Hex = (data: Buffer | string) => createHash('sha256').update(data).digest('hex')
@@ -1097,5 +1097,208 @@ describe('ClientUpdateManager', () => {
     const afterLogout = await service.updateState()
     expect(afterLogout.phase).toBe('idle')
     expect(afterLogout.release).toBeNull()
+  })
+
+  it('extracts comparable installer versions while stripping platform and packaging tags', () => {
+    expect(extractInstallerVersion('rel-90-tpcowork-0.1.0-rc.90-win-x64-unsigned.exe')).toBe('0.1.0-rc.90')
+    expect(extractInstallerVersion('rel-90-tpcowork-0.1.0-rc.90-win-x64-unsigned.exe.part')).toBe('0.1.0-rc.90')
+    expect(extractInstallerVersion('rel-89-tpcowork-0.1.0-rc.89.exe')).toBe('0.1.0-rc.89')
+    expect(extractInstallerVersion('rel-91-tpcowork-0.1.0-rc.91-win-x64-unsigned.exe')).toBe('0.1.0-rc.91')
+    expect(extractInstallerVersion('rel-90-tpcowork-0.1.0-rc.90.20261222.1.1-win-x64.exe')).toBe('0.1.0-rc.90.20261222.1.1')
+    expect(extractInstallerVersion('tpcowork-0.1.0-win-x64.exe')).toBe('0.1.0')
+    expect(extractInstallerVersion('tpcowork-linux-0.1.0-rc.90-x64.deb')).toBe('0.1.0-rc.90')
+    expect(extractInstallerVersion('tpcowork-0.1.0-rc.90-arm64.dmg')).toBe('0.1.0-rc.90')
+    expect(extractInstallerVersion('tpcowork-0.1.0-rc.90.win.x64.exe')).toBe('0.1.0-rc.90')
+    expect(extractInstallerVersion('rel-0.1.0-rc.91-tpcowork-0.1.0-rc.90-win.exe')).toBe('0.1.0-rc.90')
+    expect(extractInstallerVersion('rel-80-old.exe')).toBeNull()
+    expect(extractInstallerVersion('notes.txt')).toBeNull()
+  })
+
+  it('cleans <= currentVersion stale installers on syncSession while keeping newer packages', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'rel-90-tpcowork-0.1.0-rc.90-win-x64-unsigned.exe'), Buffer.from('rc90'))
+    await writeFile(join(dir, 'rel-89-tpcowork-0.1.0-rc.89.exe'), Buffer.from('rc89'))
+    await writeFile(join(dir, 'rel-89-tpcowork-0.1.0-rc.89.exe.part'), Buffer.from('rc89-part'))
+    await writeFile(join(dir, 'rel-91-tpcowork-0.1.0-rc.91-win-x64-unsigned.exe'), Buffer.from('rc91'))
+    await writeFile(join(dir, 'rel-80-old.exe'), Buffer.from('unversioned'))
+    await writeFile(join(dir, 'keep-me.txt'), Buffer.from('unrelated'))
+
+    const logs: Array<{ level: string; event: string; data?: Record<string, unknown> }> = []
+    const manager = new ClientUpdateManager({
+      getSession: async () => undefined,
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.90', platform: 'windows', arch: 'x64' },
+      pendingDir: () => dir,
+      log: (level, event, _msg, data) => { logs.push({ level, event, data }) },
+    })
+    managers.push(manager)
+
+    manager.syncSession('https://hub.example\0u1')
+    await vi.waitFor(async () => {
+      expect((await readdir(dir)).sort()).toEqual([
+        'keep-me.txt',
+        'rel-80-old.exe',
+        'rel-91-tpcowork-0.1.0-rc.91-win-x64-unsigned.exe',
+      ])
+    })
+    expect(logs.some(entry => entry.level === 'info' && entry.event === 'update.pending.cleaned' && entry.data?.removedCount === 3 && entry.data?.maxVersionInclusive === '0.1.0-rc.90')).toBe(true)
+  })
+
+  it('cleans <= currentVersion on heartbeat hasUpdate=false without deleting newer packages during rollout windows', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'rel-90-tpcowork-0.1.0-rc.90-win-x64-unsigned.exe'), Buffer.from('rc90'))
+    await writeFile(join(dir, 'rel-89-tpcowork-0.1.0-rc.89.exe.part'), Buffer.from('rc89-part'))
+    await writeFile(join(dir, 'rel-91-tpcowork-0.1.0-rc.91-win-x64-unsigned.exe'), Buffer.from('rc91'))
+
+    const manager = new ClientUpdateManager({
+      getSession: async () => undefined,
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.90', platform: 'windows', arch: 'x64' },
+      pendingDir: () => dir,
+    })
+    managers.push(manager)
+
+    // Seed session directly via onHeartbeatAck with hasUpdate=false after placing fresh files.
+    await manager.onHeartbeatAck({
+      serverTime: Date.now(),
+      nextIntervalSec: 60,
+      updateSignal: { hasUpdate: false, version: '', forceUpdate: false, isGray: false },
+    }, 'https://hub.example\0u1')
+    expect((await readdir(dir)).sort()).toEqual(['rel-91-tpcowork-0.1.0-rc.91-win-x64-unsigned.exe'])
+  })
+
+  it('clears all stale installers when checkForUpdates confirms up-to-date', async () => {
+    const dir = await makeTempDir()
+    await writeFile(join(dir, 'rel-90-tpcowork-0.1.0-rc.90-win-x64-unsigned.exe'), Buffer.from('rc90'))
+    await writeFile(join(dir, 'rel-91-tpcowork-0.1.0-rc.91-win-x64-unsigned.exe'), Buffer.from('rc91'))
+    await writeFile(join(dir, 'rel-80-old.exe'), Buffer.from('old'))
+    await writeFile(join(dir, 'rel-80-old.exe.part'), Buffer.from('part'))
+    await writeFile(join(dir, 'other.deb'), Buffer.from('deb'))
+    await writeFile(join(dir, 'other.dmg'), Buffer.from('dmg'))
+    await writeFile(join(dir, 'keep-me.txt'), Buffer.from('unrelated'))
+
+    const endpoint = await startMockUpdateServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ code: 200, data: { hasUpdate: false, release: null } }))
+    })
+    const logs: Array<{ event: string; data?: Record<string, unknown> }> = []
+    const manager = new ClientUpdateManager({
+      getSession: async () => ({ endpoint, token: 'tok-1' }),
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.90', platform: 'windows', arch: 'x64' },
+      pendingDir: () => dir,
+      log: (_level, event, _msg, data) => { logs.push({ event, data }) },
+    })
+    managers.push(manager)
+
+    const result = await manager.checkForUpdates({ manual: true })
+    expect(result.phase).toBe('idle')
+    expect(result.upToDateNotice).toBe(true)
+    expect(await readdir(dir)).toEqual(['keep-me.txt'])
+    expect(logs.some(entry => entry.event === 'update.pending.cleaned' && entry.data?.removedCount === 6 && entry.data?.maxVersionInclusive === undefined)).toBe(true)
+  })
+
+  it('cleans obsolete installers and logs update.download.reused when reusing a verified cached package', async () => {
+    const dir = await makeTempDir()
+    const payload = Buffer.from('cached-rc91-bytes')
+    const release = {
+      id: 'rel-91',
+      version: '0.1.0-rc.91',
+      platform: 'windows' as const,
+      arch: 'x64',
+      fileName: 'tpcowork-0.1.0-rc.91-win-x64-unsigned.exe',
+      fileSize: payload.byteLength,
+      sha256: sha256Hex(payload),
+      releaseNotes: 'Cached release',
+      publishedAt: null,
+      isGray: false,
+    }
+    const finalName = buildInstallerFileName(release.id, release.fileName)
+    await writeFile(join(dir, finalName), payload)
+    await writeFile(join(dir, 'rel-89-tpcowork-0.1.0-rc.89.exe'), Buffer.from('old-89'))
+    await writeFile(join(dir, 'rel-90-tpcowork-0.1.0-rc.90-win-x64-unsigned.exe.part'), Buffer.from('old-90-part'))
+
+    const endpoint = await startMockUpdateServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ code: 200, data: { hasUpdate: true, forceUpdate: false, release } }))
+    })
+    const logs: Array<{ level: string; event: string; data?: Record<string, unknown> }> = []
+    const manager = new ClientUpdateManager({
+      getSession: async () => ({ endpoint, token: 'tok-1' }),
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.90', platform: 'windows', arch: 'x64' },
+      pendingDir: () => dir,
+      log: (level, event, _msg, data) => { logs.push({ level, event, data }) },
+    })
+    managers.push(manager)
+
+    const reused = await manager.checkForUpdates({ manual: false })
+    expect(reused.phase).toBe('ready')
+    expect(await readdir(dir)).toEqual([finalName])
+    expect(logs).toContainEqual({
+      level: 'info',
+      event: 'update.download.reused',
+      data: {
+        currentVersion: '0.1.0-rc.90',
+        releaseVersion: '0.1.0-rc.91',
+        releaseId: 'rel-91',
+        forceUpdate: false,
+      },
+    })
+    expect(logs.some(entry => entry.event === 'update.pending.cleaned' && entry.data?.removedCount === 2)).toBe(true)
+  })
+
+  it('skips cleanup during downloading/verifying/installing and ignores subdirectories or symlinked pendingDir', async () => {
+    const root = await makeTempDir()
+    const pendingDir = join(root, 'pending-updates')
+    const outsideDir = join(root, 'outside')
+    const nestedDir = join(pendingDir, 'nested.exe')
+    await mkdir(nestedDir, { recursive: true })
+    await mkdir(outsideDir, { recursive: true })
+    await writeFile(join(nestedDir, 'inner.exe'), Buffer.from('nested'))
+    await writeFile(join(pendingDir, 'rel-89-tpcowork-0.1.0-rc.89.exe'), Buffer.from('rc89'))
+    const outsideFile = join(outsideDir, 'rel-89-outside.exe')
+    await writeFile(outsideFile, Buffer.from('outside'))
+
+    const manager = new ClientUpdateManager({
+      getSession: async () => undefined,
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.90', platform: 'windows', arch: 'x64' },
+      pendingDir: () => pendingDir,
+    })
+    managers.push(manager)
+
+    for (const busyPhase of ['downloading', 'verifying', 'installing'] as const) {
+      ;(manager as unknown as { state: { phase: string } }).state.phase = busyPhase
+      expect(await manager.cleanupPendingInstallers({ maxVersionInclusive: '0.1.0-rc.90' })).toBe(0)
+      expect((await readdir(pendingDir)).sort()).toEqual(['nested.exe', 'rel-89-tpcowork-0.1.0-rc.89.exe'])
+    }
+
+    ;(manager as unknown as { state: { phase: string } }).state.phase = 'idle'
+    expect(await manager.cleanupPendingInstallers({ maxVersionInclusive: '0.1.0-rc.90' })).toBe(1)
+    expect(await readdir(pendingDir)).toEqual(['nested.exe'])
+    expect(await readdir(nestedDir)).toEqual(['inner.exe'])
+
+    const symlinkDir = join(root, 'linked-pending')
+    await symlink(outsideDir, symlinkDir)
+    const symlinkManager = new ClientUpdateManager({
+      getSession: async () => undefined,
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-1', appVersion: '0.1.0-rc.90', platform: 'windows', arch: 'x64' },
+      pendingDir: () => symlinkDir,
+    })
+    managers.push(symlinkManager)
+    expect(await symlinkManager.cleanupPendingInstallers()).toBe(0)
+    expect(await readdir(outsideDir)).toEqual(['rel-89-outside.exe'])
+  })
+
+  it('includes appVersion, platform, and arch in ToolboxTpcoworkHub diagnosticSnapshot', async () => {
+    const { service } = await hubFixture()
+    const snapshot = service.diagnosticSnapshot()
+    expect(snapshot).toHaveProperty('appVersion')
+    expect(snapshot).toHaveProperty('platform')
+    expect(snapshot).toHaveProperty('arch')
+    expect(typeof snapshot.platform).toBe('string')
+    expect(typeof snapshot.arch).toBe('string')
   })
 })

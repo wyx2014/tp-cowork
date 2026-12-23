@@ -10,6 +10,7 @@ import { runCommand } from '../package-command.mjs'
 import { stageCoreBundle } from '../stage-core-bundle.mjs'
 import { withStagedWindowsApplication } from '../stage-windows-smoke.mjs'
 import { assertNoComputerUseBundles, assertNoPackagedComputerUse } from '../packaged-computer-use.mjs'
+import { assertPackagedProductVersion } from '../packaged-version.mjs'
 
 test('Windows packaging keeps the browser and excludes Computer Use in all deployment modes', async () => {
   for (const deployment of ['standalone', 'test', 'production']) {
@@ -219,4 +220,48 @@ test('Windows NSIS finish-page relaunch prefers app exe, checks ExecShellAsUser 
   assert.equal(windowsFinishPageRelaunch(branded), branded, 'finish-page relaunch transform must be idempotent')
   const existing = `${baseNsis}\n!macro customFinishPage\n  Page custom CustomFinish\n!macroend\n`
   assert.equal(windowsFinishPageRelaunch(existing), existing, 'must not override an existing customFinishPage macro')
+})
+
+test('packaged version smoke verifies app.asar manifest and split toolbox buildVersion', async t => {
+  const resources = await mkdtemp(join(tmpdir(), 'tp-packaged-version-'))
+  t.after(() => rm(resources, { recursive: true, force: true }))
+  const appDir = join(resources, 'app.asar')
+  const toolboxLib = join(appDir, 'dsh/node_modules/@tpcowork/dsh-toolbox/lib')
+  await mkdir(toolboxLib, { recursive: true })
+  await writeFile(join(appDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-desktop', version: '0.1.0-rc.91' }))
+  const chunkContent = (embedded, product = '0.1.0-rc.91') => `function resolveAppVersion(options) {
+    const env = options?.env ?? process.env;
+    const buildVersion = options && "buildVersion" in options ? options.buildVersion : true ? ${JSON.stringify(embedded)} : void 0;
+    const productVersion = options && "productVersion" in options ? options.productVersion : (${JSON.stringify(product)}.trim() ? ${JSON.stringify(product)} : void 0) ?? readProductPackageVersion();
+    const candidates = [env.TPCOWORK_APP_VERSION, env.DSH_DESKTOP_BUILD_VERSION, buildVersion, productVersion];
+    return candidates.find(Boolean);
+  }\n`
+  await writeFile(join(toolboxLib, 'chunk-meta.js'), chunkContent('0.1.0-rc.91'))
+  assert.equal(assertPackagedProductVersion(resources, { expectedVersion: 'v0.1.0-rc.91', bundles: ['@tpcowork/dsh-toolbox'] }), '0.1.0-rc.91')
+
+  // Rejects mismatched embedded toolbox build version even if app.asar matches.
+  await writeFile(join(toolboxLib, 'chunk-meta.js'), chunkContent('0.1.0-rc.90'))
+  assert.throws(() => assertPackagedProductVersion(resources, { expectedVersion: '0.1.0-rc.91', bundles: ['@tpcowork/dsh-toolbox'] }), /embedded build version/u)
+
+  // Rejects empty embedded build version.
+  await writeFile(join(toolboxLib, 'chunk-meta.js'), chunkContent(''))
+  assert.throws(() => assertPackagedProductVersion(resources, { expectedVersion: '0.1.0-rc.91', bundles: ['@tpcowork/dsh-toolbox'] }), /embedded build version/u)
+
+  // Rejects invalid embedded product version while allowing auto CI build versions to differ from root package.json.
+  await writeFile(join(toolboxLib, 'chunk-meta.js'), chunkContent('0.1.0-rc.91', 'invalid+meta'))
+  assert.throws(() => assertPackagedProductVersion(resources, { expectedVersion: '0.1.0-rc.91', bundles: ['@tpcowork/dsh-toolbox'] }), /embedded product version/u)
+  await writeFile(join(appDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-desktop', version: '0.1.0-rc.91.20261223.1.1' }))
+  await writeFile(join(toolboxLib, 'chunk-meta.js'), chunkContent('0.1.0-rc.91.20261223.1.1', '0.1.0-rc.91'))
+  assert.equal(assertPackagedProductVersion(resources, { expectedVersion: '0.1.0-rc.91.20261223.1.1', bundles: ['@tpcowork/dsh-toolbox'] }), '0.1.0-rc.91.20261223.1.1')
+
+  // Rejects mismatched app.asar/package.json version.
+  await writeFile(join(toolboxLib, 'chunk-meta.js'), chunkContent('0.1.0-rc.91'))
+  await writeFile(join(appDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-desktop', version: '0.1.0-rc.90' }))
+  assert.throws(() => assertPackagedProductVersion(resources, { expectedVersion: '0.1.0-rc.91', bundles: ['@tpcowork/dsh-toolbox'] }), /app\.asar\/package\.json version/u)
+
+  // Skips toolbox check when bundle manifest omits @tpcowork/dsh-toolbox.
+  await writeFile(join(appDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-desktop', version: '0.1.0-rc.91' }))
+  await rm(join(toolboxLib, 'chunk-meta.js'))
+  assert.equal(assertPackagedProductVersion(resources, { expectedVersion: '0.1.0-rc.91', bundles: ['@tpcowork/dsh-ui'] }), '0.1.0-rc.91')
+  assert.throws(() => assertPackagedProductVersion(resources, { expectedVersion: '0.1.0-rc.91', bundles: ['@tpcowork/dsh-toolbox'] }), /resolveAppVersion bundle/u)
 })

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { assertNoPackagedComputerUse } from './packaged-computer-use.mjs'
+import { assertPackagedProductVersion } from './packaged-version.mjs'
 import bundledPetAnimations from '../plugins/dsh-pet/src/shared/bundled-animations.json' with { type: 'json' }
 
 const resources = process.argv[2]
@@ -66,6 +67,7 @@ const core = JSON.parse(readFileSync(join(runtime, 'node_modules/@tpcowork/dsh-c
 // Only the explicitly configured deployment key may ship; a developer's local key never may.
 assert.equal(core.apiKey, core.modelSource === 'skillhub' ? undefined : process.env.TPCOWORK_DEEPSEEK_API_KEY || undefined,
   'Login-managed packages must never embed a shared model key')
+const verifiedVersion = assertPackagedProductVersion(resources, { bundles: product.bundles })
 const toolbox = join(runtime, 'node_modules/@tpcowork/dsh-toolbox')
 const browser = JSON.parse(readFileSync(join(toolbox, 'runtime/playwright.json'), 'utf8'))
 assert.equal(browser.platform, process.platform)
@@ -77,4 +79,4 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/
 execFileSync(python, ['-I', '-B', '-c', 'import pptx,docx,PIL,yaml; print("Installed product Python ready")'], {
   env: { ...env, PATH: '', PYTHONPATH: '', PYTHONHOME: '' }, stdio: 'inherit', windowsHide: true, timeout: 60_000,
 })
-console.log(`TP Cowork: ${product.bundles.length} installed bundles, browser archive and offline Python verified`)
+console.log(`TP Cowork: ${product.bundles.length} installed bundles, version ${verifiedVersion}, browser archive and offline Python verified`)
