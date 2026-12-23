@@ -27,6 +27,18 @@
     "light": "rgba(13,13,13,0.55)",
     "dark": "rgba(255,255,255,0.6)"
   },
+  "--tpcowork-login-switch-color": {
+    "light": "rgba(13,13,13,0.52)",
+    "dark": "rgba(255,255,255,0.56)"
+  },
+  "--tpcowork-login-switch-hover-bg": {
+    "light": "rgba(11,127,255,0.08)",
+    "dark": "rgba(128,190,255,0.14)"
+  },
+  "--tpcowork-login-switch-hover-color": {
+    "light": "#1f2937",
+    "dark": "#f8fafc"
+  },
   "--dsw-alias-bg-base": {
     "light": "var(--dsw-static-neutral-75)",
     "dark": "var(--dsw-static-neutral-875)"

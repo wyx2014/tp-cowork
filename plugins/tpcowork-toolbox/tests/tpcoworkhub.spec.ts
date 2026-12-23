@@ -102,8 +102,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
   it.each([
     ['local', 'http://localhost:8080'],
     ['test', 'http://isptest.tpasset.com:54905'],
-    ['production-internal', 'https://isp.tpasset.com'],
-    ['production-outsource', 'https://api.isp.tpasset.com'],
+    ['production', 'https://isp.tpasset.com'],
   ])('uses the prefixed website authorization page for %s', async (_environment, endpoint) => {
     const { service, requests } = await hubFixture({ endpointOverride: endpoint })
     expect(await service.browserAuth()).toEqual({
@@ -112,7 +111,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     expect(requests).toHaveLength(0)
   })
 
-  it.each(['http://isptest.tpasset.com:54905', 'https://isp.tpasset.com', 'https://api.isp.tpasset.com'])('finishes browser sign-in and loads the model config and skills through %s', async (origin) => {
+  it.each(['http://isptest.tpasset.com:54905', 'https://isp.tpasset.com'])('finishes browser sign-in and loads the model config and skills through %s', async (origin) => {
     const { ctx, state, endpoint, service } = await hubFixture({ endpointOverride: origin })
     const fetch = globalThis.fetch
     const paths: string[] = []
@@ -1356,29 +1355,59 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     expect(await service.account()).toMatchObject({ configured: false, state: 'expired' })
     await expect(service.list({})).rejects.toMatchObject({ code: 'tpcoworkhub/session-expired' })
   })
-  it('supports switching between internal (default) and outsource Hub channels and restores outsource sessions after restart', async () => {
-    const outsource = await hubFixture()
-    const { ctx, service, endpoint: internalEndpoint, requests: internalRequests, start, attach } = await hubFixture({
-      outsourceEndpointOverride: outsource.endpoint,
+  it('switches between protocol and loopback login modes, resets to protocol after login/logout, and safely ignores legacy retired-channel cache', async () => {
+    const { ctx, service, endpoint } = await hubFixture({
+      // Legacy profiles may still carry retired channel keys; Host must ignore them without failing.
+      ...({ outsourceEndpointOverride: 'https://api.isp.tpasset.com' } as Record<string, unknown>),
     })
-    expect((await service.browserAuth()).loginUrl).toBe(`${internalEndpoint}/tp-cowork/desktop/authorize`)
-    expect(await ctx.typertGateway.invoke({ peer: ownerPeer(ctx), namespace: 'toolboxTpcoworkHub', method: 'selectLoginChannel', args: { request: { channel: 'outsource' } } }))
-      .toEqual({ channel: 'outsource' })
-    expect((await service.browserAuth()).loginUrl).toBe(`${outsource.endpoint}/tp-cowork/desktop/authorize`)
-    const internalBefore = internalRequests.length
+    const internal = service as unknown as {
+      defaultHubEndpoint: string
+      defaultSsoPortalUrl: string
+    }
+    internal.defaultHubEndpoint = endpoint
+    internal.defaultSsoPortalUrl = 'https://login.cntaiping.com'
+
+    expect(await service.browserAuth()).toEqual({
+      loginUrl: 'https://login.cntaiping.com',
+      timeoutMs: 300000,
+      mode: 'protocol',
+    })
+    expect(await ctx.typertGateway.invoke({
+      peer: ownerPeer(ctx),
+      namespace: 'toolboxTpcoworkHub',
+      method: 'selectLoginAuthMode',
+      args: { request: { mode: 'loopback' } },
+    })).toEqual({ mode: 'loopback' })
+    expect(await service.browserAuth()).toEqual({
+      loginUrl: `${endpoint}/tp-cowork/desktop/authorize`,
+      timeoutMs: 300000,
+      mode: 'loopback',
+    })
+
+    // Completing browser sign-in resets preferred auth mode back to default protocol.
     expect(await service.acceptBrowserSession({ token: secret })).toEqual({ configured: true })
     expect(await service.account()).toMatchObject({ configured: true, state: 'signed_in' })
-    expect((await service.list({})).items.length).toBeGreaterThan(0)
-    expect(internalRequests.length).toBe(internalBefore)
-    expect(outsource.requests.some(row => row.path === '/tpcoworkapi/convex/query')).toBe(true)
+    expect(await service.browserAuth()).toEqual({
+      loginUrl: 'https://login.cntaiping.com',
+      timeoutMs: 300000,
+      mode: 'protocol',
+    })
 
-    const { service: restarted } = await attach(await start())
-    expect(await restarted.account()).toMatchObject({ configured: true, state: 'signed_in' })
-    expect((await restarted.list({})).items.length).toBeGreaterThan(0)
-    expect(internalRequests.length).toBe(internalBefore)
+    // Switching to loopback then logging out also resets back to protocol.
+    await service.selectLoginAuthMode({ mode: 'loopback' })
+    await service.logout()
+    expect(await service.browserAuth()).toEqual({
+      loginUrl: 'https://login.cntaiping.com',
+      timeoutMs: 300000,
+      mode: 'protocol',
+    })
 
-    await restarted.logout()
-    expect((await restarted.browserAuth()).loginUrl).toBe(`${internalEndpoint}/tp-cowork/desktop/authorize`)
+    // Legacy stored session pointing to a retired endpoint is gracefully treated as signed_out without throwing.
+    await ctx.credentials.modifyRecord(sessionKey, async () => ({
+      kind: 'grant',
+      payload: { endpoint: 'https://api.isp.tpasset.com', token: secret, user: { id: 'u-old', username: 'old-user' } },
+    }))
+    expect(await service.account()).toMatchObject({ configured: false, state: 'signed_out' })
   })
 
   it('injects normalized client metadata headers on every Hub request and persists a non-legacy deviceId across restarts', async () => {
@@ -1650,33 +1679,37 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     expect((await ctx.skills.get('self-improvement'))?.content).toContain('Admin v2')
   })
 
-  it('returns protocol mode with allowlisted SSO portal when configured and falls back to loopback on endpointOverride or outsource', async () => {
+  it('returns protocol mode with allowlisted SSO portal by default and switches to loopback when requested or on endpointOverride', async () => {
     const { service } = await hubFixture({ endpointOverride: '' })
     const internal = service as unknown as {
       defaultHubEndpoint: string
-      defaultOutsourceEndpoint: string
       defaultSsoPortalUrl: string
     }
     internal.defaultHubEndpoint = 'http://isptest.tpasset.com:54905'
-    internal.defaultOutsourceEndpoint = 'http://isptest.tpasset.com:54905'
     internal.defaultSsoPortalUrl = 'https://login.test.cntaiping.com'
     expect(await service.browserAuth()).toEqual({
       loginUrl: 'https://login.test.cntaiping.com',
       timeoutMs: 300000,
       mode: 'protocol',
     })
+    await service.selectLoginAuthMode({ mode: 'loopback' })
+    expect(await service.browserAuth()).toEqual({
+      loginUrl: 'http://isptest.tpasset.com:54905/tp-cowork/desktop/authorize',
+      timeoutMs: 300000,
+      mode: 'loopback',
+    })
 
+    await service.selectLoginAuthMode({ mode: 'protocol' })
     internal.defaultHubEndpoint = 'https://isp.tpasset.com'
-    internal.defaultOutsourceEndpoint = 'https://api.isp.tpasset.com'
     internal.defaultSsoPortalUrl = 'https://login.cntaiping.com'
     expect(await service.browserAuth()).toEqual({
       loginUrl: 'https://login.cntaiping.com',
       timeoutMs: 300000,
       mode: 'protocol',
     })
-    await service.selectLoginChannel({ channel: 'outsource' })
+    await service.selectLoginAuthMode({ mode: 'loopback' })
     expect(await service.browserAuth()).toEqual({
-      loginUrl: 'https://api.isp.tpasset.com/tp-cowork/desktop/authorize',
+      loginUrl: 'https://isp.tpasset.com/tp-cowork/desktop/authorize',
       timeoutMs: 300000,
       mode: 'loopback',
     })

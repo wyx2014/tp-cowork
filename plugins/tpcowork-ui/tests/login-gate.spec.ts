@@ -43,13 +43,14 @@ function mount(initial: { status: string; phase: string; error?: string }) {
 it('blocks every workbench surface until login and restores the barrier on logout or expiry', async () => {
   const fixture = mount({ status: 'loading', phase: 'idle' })
   expect(screen.getByText('正在确认账号…')).toBeTruthy()
+  expect(screen.getByTestId('login-mode-toggle').hasAttribute('disabled')).toBe(true)
   expect(fixture.background.hidden).toBe(true)
   expect(fixture.background.hasAttribute('inert')).toBe(true)
   expect(screen.queryByRole('button', { name: 'Private workspace' })).toBeNull()
   fixture.publish({ status: 'signed_out', phase: 'idle' })
   expect(screen.getByRole('heading', { name: '欢迎来到 TP Cowork' })).toBeTruthy()
-  expect(screen.getByText('连接账号，开始使用 TP Cowork')).toBeTruthy()
-  expect(screen.getAllByRole('button')).toHaveLength(1)
+  expect(screen.getByText('通过公司统一门户扫码连接你的账号')).toBeTruthy()
+  expect(screen.getAllByRole('button')).toHaveLength(2)
   expect(screen.queryByRole('radiogroup')).toBeNull()
   expect(screen.queryByRole('status')).toBeNull()
   expect(screen.queryByRole('alert')).toBeNull()
@@ -57,8 +58,21 @@ it('blocks every workbench surface until login and restores the barrier on logou
   fireEvent.keyDown(document, { key: 'Escape' })
   fireEvent.click(document.querySelector('[data-dsh-modal-part="mask"]')!)
   expect(screen.getByRole('dialog', { name: '欢迎来到 TP Cowork' })).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: '开始登录' }))
-  expect(fixture.startSignIn).toHaveBeenCalledExactlyOnceWith('internal')
+  const modeToggle = screen.getByTestId('login-mode-toggle')
+  expect(modeToggle.getAttribute('aria-label')).toBe('切换账号密码登录')
+  expect(modeToggle.getAttribute('data-login-mode')).toBe('protocol')
+  expect(modeToggle.querySelector('[data-icon="key-round"]')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '扫码登录' }))
+  expect(fixture.startSignIn).toHaveBeenCalledExactlyOnceWith('protocol')
+  // Toggling to password mode updates copy, icon, and sign-in mode without immediately launching the browser.
+  fireEvent.click(modeToggle)
+  expect(fixture.startSignIn).toHaveBeenCalledTimes(1)
+  expect(screen.getByText('使用账号密码连接你的工作空间')).toBeTruthy()
+  expect(modeToggle.getAttribute('aria-label')).toBe('切换扫码登录')
+  expect(modeToggle.getAttribute('data-login-mode')).toBe('loopback')
+  expect(modeToggle.querySelector('[data-icon="qr-code"]')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '账号密码登录' }))
+  expect(fixture.startSignIn).toHaveBeenLastCalledWith('loopback')
   // A settings portal opened by an application command must also remain hidden and inert.
   const portal = document.createElement('div')
   portal.textContent = 'Private settings'
@@ -75,6 +89,9 @@ it('blocks every workbench surface until login and restores the barrier on logou
   expect(portal.getAttribute('aria-hidden')).toBe('false')
   fixture.publish({ status: 'signed_out', phase: 'idle' })
   expect(screen.queryByRole('button', { name: 'Private workspace' })).toBeNull()
+  // Signing out after authentication resets the login gate back to default QR mode.
+  expect(screen.getByTestId('login-mode-toggle').getAttribute('data-login-mode')).toBe('protocol')
+  expect(screen.getByRole('button', { name: '扫码登录' })).toBeTruthy()
   fixture.publish({ status: 'signed_in', phase: 'idle' })
   fixture.publish({ status: 'expired', phase: 'idle' })
   expect(screen.getByText('登录已过期，请重新登录')).toBeTruthy()
@@ -82,14 +99,38 @@ it('blocks every workbench surface until login and restores the barrier on logou
   portal.remove()
 })
 
+it('shows hover tooltips inside the modal overlay for both login modes without being hidden by workbench isolation', async () => {
+  const fixture = mount({ status: 'signed_out', phase: 'idle' })
+  const toggle = screen.getByTestId('login-mode-toggle')
+  fireEvent.mouseEnter(toggle)
+  const qrTooltip = await screen.findByRole('tooltip')
+  expect(qrTooltip.textContent).toBe('切换账号密码登录')
+  expect(qrTooltip.closest('[data-dsh-modal-part="overlay"]')).toBeTruthy()
+  expect(qrTooltip.hasAttribute('hidden')).toBe(false)
+  fireEvent.click(toggle)
+  fireEvent.mouseLeave(toggle)
+  fireEvent.mouseEnter(toggle)
+  const pwdTooltip = await screen.findByRole('tooltip')
+  expect(pwdTooltip.textContent).toBe('切换扫码登录')
+  expect(pwdTooltip.closest('[data-dsh-modal-part="overlay"]')).toBeTruthy()
+  expect(pwdTooltip.hasAttribute('hidden')).toBe(false)
+  fixture.publish({ status: 'signed_out', phase: 'waiting' })
+  expect(toggle.hasAttribute('disabled')).toBe(true)
+  expect(screen.queryByRole('tooltip')).toBeNull()
+})
+
 it('keeps waiting and failed authentication on the login page with cancel and retry', () => {
   const fixture = mount({ status: 'signed_out', phase: 'waiting' })
   expect(screen.queryByRole('button', { name: 'Private workspace' })).toBeNull()
   expect(screen.getByRole('button', { name: '等待浏览器登录…' }).hasAttribute('disabled')).toBe(true)
+  expect(screen.getByTestId('login-mode-toggle').hasAttribute('disabled')).toBe(true)
   fireEvent.click(screen.getByRole('button', { name: '取消登录' }))
   expect(fixture.cancelSignIn).toHaveBeenCalledOnce()
+  fixture.publish({ status: 'signed_out', phase: 'committing' })
+  expect(screen.getByTestId('login-mode-toggle').hasAttribute('disabled')).toBe(true)
   fixture.publish({ status: 'signed_out', phase: 'idle' })
   expect(screen.getByRole('dialog', { name: '欢迎来到 TP Cowork' })).toBeTruthy()
+  expect(screen.getByTestId('login-mode-toggle').hasAttribute('disabled')).toBe(false)
   fixture.publish({ status: 'unavailable', phase: 'idle', error: 'failed' })
   expect(screen.getByRole('alert').textContent).toContain('暂时无法登录')
   fireEvent.click(screen.getByRole('button', { name: '重试' }))
@@ -126,7 +167,7 @@ it('keeps the desktop caption menu available when it mounts before or after logi
       expect(host.hidden || host.inert).toBe(false)
       expect(host.hasAttribute('aria-hidden')).toBe(false)
       expect(other.hidden && other.inert).toBe(true)
-      const login = screen.getByRole('button', { name: '开始登录' })
+      const login = screen.getByRole('button', { name: '扫码登录' })
       login.focus()
       expect(fireEvent.keyDown(login, { key: 'Tab' })).toBe(true)
       button.focus()
@@ -185,7 +226,7 @@ it.each([
   }
 })
 
-it.each(['internal', 'outsource'])('selects %s on Host before starting browser sign-in', async channel => {
+it.each(['protocol', 'loopback'])('selects %s auth mode on Host before starting browser sign-in', async mode => {
   const order: string[] = []
   const bridge = {
     state: vi.fn(async () => ({ status: 'signed_out', phase: 'idle' })),
@@ -194,10 +235,10 @@ it.each(['internal', 'outsource'])('selects %s on Host before starting browser s
     signOut: vi.fn(async () => ({ status: 'signed_out', phase: 'idle' })),
     subscribe: () => () => {},
   }
-  const selectChannel = vi.fn(async (selected: string) => { order.push(`channel:${selected}`); return { ok: true, value: { channel: selected } } })
-  const account = createTpcoworkHubAccount(bridge, selectChannel)
-  await account.startSignIn(channel)
-  expect(order).toEqual([`channel:${channel}`, 'start'])
+  const selectAuthMode = vi.fn(async (selected: string) => { order.push(`mode:${selected}`); return { ok: true, value: { mode: selected } } })
+  const account = createTpcoworkHubAccount(bridge, selectAuthMode)
+  await account.startSignIn(mode)
+  expect(order).toEqual([`mode:${mode}`, 'start'])
   await account.dispose()
 })
 

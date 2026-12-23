@@ -39,9 +39,6 @@ describe('resolveHubSearchUrl', () => {
     expect(resolveHubSearchUrl('https://isp.tpasset.com/')).toBe(
       'https://isp.tpasset.com/tpcoworkapi/tpcoworkapi/web-search',
     )
-    expect(resolveHubSearchUrl('https://api.isp.tpasset.com')).toBe(
-      'https://api.isp.tpasset.com/tpcoworkapi/tpcoworkapi/web-search',
-    )
     expect(resolveHubSearchUrl('https://custom-hub.example.com/')).toBe(
       'https://custom-hub.example.com/tpcoworkapi/web-search',
     )

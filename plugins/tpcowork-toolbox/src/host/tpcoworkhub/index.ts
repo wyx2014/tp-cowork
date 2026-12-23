@@ -19,7 +19,7 @@ import type { CollectBundleOptions, CollectedDiagnosticsBundle, TpcoworkDiagnost
 import { emitDiagnosticLog } from '../../../../tpcowork-diagnostics/src/logger.ts'
 import { maskSecrets, truncateText } from '../../../../tpcowork-diagnostics/src/mask-secrets.ts'
 import type {} from '../../host.ts'
-import type { InstallSource, TpcoworkHubApi, TpcoworkHubFile, TpcoworkHubLoginChannel, TpcoworkHubSkill } from '../../contracts/index.ts'
+import type { InstallSource, TpcoworkHubApi, TpcoworkHubBrowserAuthMode, TpcoworkHubFile, TpcoworkHubSkill } from '../../contracts/index.ts'
 import type { ResolvedSourcePackage, SkillInstaller } from '../installer/index.ts'
 import { parseSkill, safeResource, sha256, type SkillFile } from '../installer/files.ts'
 import { extractZipEntries } from '../installer/archive.ts'
@@ -30,7 +30,7 @@ import { resolveBrowserAuthTarget } from './hub-environment.ts'
 import { buildClientHeaders, buildHeartbeatPayload, buildOfflinePayload, deviceIdFilePath, loadOrCreateDeviceId, normalizeArch, normalizePlatform, resolveAppVersion, type ClientMetadata } from './client-metadata.ts'
 import { HEARTBEAT_PATH, HEARTBEAT_TIMEOUT_MS, OFFLINE_PATH, OFFLINE_TIMEOUT_MS, PresenceController } from './presence.ts'
 import { decode, detail, fileContentSchema, loginResultSchema, page, parseHandoffExchangeResponse, remoteCount, websiteUserSchema } from './protocol.ts'
-import { acknowledgeForceUpdateWarningSchema, browserSessionSchema, cancelUpdateDownloadSchema, checkForUpdatesSchema, detailSchema, dismissUpdateSchema, feedbackIssueAttachments, feedbackIssuePage, feedbackIssueQuery, feedbackReceiptSchema, feedbackSchema, handoffCodeSchema, hostContribution, hubInstallSchema, listSchema, loginChannelSchema, loginSchema, modelKeyRevealSchema, preparedUpdateRequestSchema, publishResultSchema, publishSchema, userSchema } from './remote.ts'
+import { acknowledgeForceUpdateWarningSchema, browserSessionSchema, cancelUpdateDownloadSchema, checkForUpdatesSchema, detailSchema, dismissUpdateSchema, feedbackIssueAttachments, feedbackIssuePage, feedbackIssueQuery, feedbackReceiptSchema, feedbackSchema, handoffCodeSchema, hostContribution, hubInstallSchema, listSchema, loginAuthModeSchema, loginSchema, modelKeyRevealSchema, preparedUpdateRequestSchema, publishResultSchema, publishSchema, userSchema } from './remote.ts'
 import { CLIENT_UPDATE_WARNING_FILENAME, PENDING_UPDATES_DIRNAME } from './update-paths.ts'
 import { ClientUpdateManager } from './updater.ts'
 import { uploadFiles } from './upload.ts'
@@ -56,13 +56,12 @@ export const name = 'toolbox-tpcoworkhub'
 export const inject = ['credentials', 'skills', 'profileContext', 'typert', 'toolboxInstaller']
 export interface Config {
   /** A Hub address for this profile only; empty uses the build's Hub ({@link HUB_ENDPOINT}). */
-  endpointOverride: string; outsourceEndpointOverride: string; passwordEncoding: 'legacy' | 'sha256'; requestTimeoutMs: number; pageSize: number; maxCatalogItems: number; maxResponseBytes: number; browserAuthTimeoutMs: number
+  endpointOverride: string; passwordEncoding: 'legacy' | 'sha256'; requestTimeoutMs: number; pageSize: number; maxCatalogItems: number; maxResponseBytes: number; browserAuthTimeoutMs: number
   /** Internal APIs skills may call with the user's login through the relay: name → base URL. `hub` is always the Hub. */
   apis: Record<string, string>
 }
 declare const __TPCOWORK_HUB_ENV__: string | undefined
 declare const __TPCOWORK_HUB_ENDPOINT__: string | undefined
-declare const __TPCOWORK_HUB_OUTSOURCE_ENDPOINT__: string | undefined
 declare const __TPCOWORK_HUB_SSO_PORTAL_URL__: string | undefined
 /** The local Hub that unbuilt source and tests use; `hub-environments.json` `local` lists the same address. */
 export const LOCAL_HUB_ENDPOINT = 'http://localhost:8080'
@@ -73,13 +72,11 @@ export const HUB_ENV: string = typeof __TPCOWORK_HUB_ENV__ === 'string' && __TPC
  * Profiles keep no Hub address of their own, so installing a production build over a test one switches Hubs.
  */
 export const HUB_ENDPOINT: string = typeof __TPCOWORK_HUB_ENDPOINT__ === 'string' ? __TPCOWORK_HUB_ENDPOINT__ : LOCAL_HUB_ENDPOINT
-export const HUB_OUTSOURCE_ENDPOINT: string = typeof __TPCOWORK_HUB_OUTSOURCE_ENDPOINT__ === 'string' ? __TPCOWORK_HUB_OUTSOURCE_ENDPOINT__ : HUB_ENDPOINT
 /** Optional unified SSO portal URL baked in for test/production builds; empty in local builds. */
 export const HUB_SSO_PORTAL_URL: string = typeof __TPCOWORK_HUB_SSO_PORTAL_URL__ === 'string' ? __TPCOWORK_HUB_SSO_PORTAL_URL__ : ''
 export const Config = z.object({
-  // Profiles from builds before 2026-11-11 carry `endpoint` written by the release patch; it is ignored, not migrated.
+  // Profiles from older builds may carry legacy `endpoint` or `outsourceEndpointOverride`; Schemastery ignores them silently.
   endpointOverride: z.string().default('').description('Hub address for this profile only; leave empty to use the Hub this build was made for.'),
-  outsourceEndpointOverride: z.string().default('').description('Outsource Hub address for this profile only; leave empty to use the build default.'),
   passwordEncoding: z.union(['legacy', 'sha256']).default('legacy'),
   requestTimeoutMs: z.number().min(1).default(30000), pageSize: z.number().min(1).max(100).default(30),
   maxCatalogItems: z.number().min(1).default(10000), maxResponseBytes: z.number().min(1).default(96 * 1024 * 1024),
@@ -270,8 +267,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private verifyRetryTimer: ReturnType<typeof setTimeout> | undefined
   private verifyRetryKey: string | undefined
   private verifyRetryAttempt = 0
-  private loginChannel: TpcoworkHubLoginChannel = 'internal'
-  private activeSessionEndpoint: string | undefined
+  private preferredAuthMode: TpcoworkHubBrowserAuthMode = 'protocol'
   private gatewayMcps: readonly GatewayMcpConnection[] = []
   private gatewayLoading = false
   private mcpSource: 'skillhub' | 'new-api' | null = null
@@ -291,7 +287,6 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   protected retryDelays: readonly number[] = DEFAULT_DOWNLOAD_RETRY_DELAYS_MS
   protected verifyRetryDelays: readonly number[] = VERIFY_RETRY_DELAYS_MS
   protected defaultHubEndpoint = HUB_ENDPOINT
-  protected defaultOutsourceEndpoint = HUB_OUTSOURCE_ENDPOINT
   protected defaultSsoPortalUrl = HUB_SSO_PORTAL_URL
   constructor(ctx: Context, readonly config: Config, readonly installer: SkillInstaller) {
     super(ctx, 'toolboxTpcoworkHub')
@@ -337,9 +332,9 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     this.updater = new ClientUpdateManager({
       getSession: async () => {
         try {
-          const allowed = this.allowedEndpoints()
+          const expected = this.endpoint()
           const record = await this.stored()
-          if (!record?.token || record.expired || !allowed.has(record.endpoint)) return undefined
+          if (!record?.token || record.expired || record.endpoint !== expected) return undefined
           if (this.rejected.has(sha256(record.endpoint + '\0' + record.token))) return undefined
           return {
             endpoint: record.endpoint,
@@ -448,11 +443,11 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           if (current === revision) this.setGatewayLoading(false)
         }
         const promise = this.run(AbortSignal.any([loading.signal, AbortSignal.timeout(15_000)]), async active => {
-          const allowed = this.allowedEndpoints()
+          const expected = this.endpoint()
           const record = await this.stored()
           active.throwIfAborted()
           if (current !== revision) return
-          if (!record || !allowed.has(record.endpoint) || !record.token || record.expired || !record.user) {
+          if (!record || record.endpoint !== expected || !record.token || record.expired || !record.user) {
             configuredSessionId = undefined
             fallbackRevision = null
             this.lastFallbackRevision = null
@@ -582,7 +577,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         let pending = inFlight?.promise
         if (!pending && !configuredSessionId) {
           const record = await this.stored().catch(() => undefined)
-          if (record?.token && record.user && !record.expired && this.allowedEndpoints().has(record.endpoint)) {
+          if (record?.token && record.user && !record.expired && record.endpoint === this.endpoint()) {
             pending = refresh()
           }
         }
@@ -602,7 +597,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         const checking = checkController = new AbortController()
         void this.run(AbortSignal.any([checking.signal, AbortSignal.timeout(VERIFY_TIMEOUT_MS)]), async active => {
           const record = await this.stored()
-          if (!record?.token || !record.user || record.expired || !this.allowedEndpoints().has(record.endpoint)) return
+          if (!record?.token || !record.user || record.expired || record.endpoint !== this.endpoint()) return
           const result = await this.request('/tpcoworkapi/model-fallback/status', { method: 'GET' }, active, record.token, false, record.endpoint)
           active.throwIfAborted()
           const marker = (result as { revision?: unknown } | null)?.revision
@@ -1114,17 +1109,9 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       return url.href.replace(/\/+$/, '')
     } catch { throw new TpcoworkHubError('not-configured') }
   }
-  private endpointFor(channel: TpcoworkHubLoginChannel): string {
-    if (channel === 'outsource') {
-      return this.parseEndpoint(this.config.outsourceEndpointOverride || this.config.endpointOverride || this.defaultOutsourceEndpoint)
-    }
+  private endpoint(): string {
     return this.parseEndpoint(this.config.endpointOverride || this.defaultHubEndpoint)
   }
-  private allowedEndpoints(): Set<string> {
-    return new Set([this.endpointFor('internal'), this.endpointFor('outsource')])
-  }
-  private loginEndpoint(): string { return this.endpointFor(this.loginChannel) }
-  private endpoint(): string { return this.activeSessionEndpoint ?? this.endpointFor(this.loginChannel) }
   private run<T>(signal: AbortSignal | undefined, work: (active: AbortSignal) => Promise<T>, authenticated = true): Promise<T> {
     const active = AbortSignal.any([this.lifetime.signal, ...(authenticated ? [this.authLifetime.signal] : []), ...(signal ? [signal] : [])])
     const pending = (async () => {
@@ -1154,7 +1141,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       arch: this.clientMetadata.arch,
       hubEnv: HUB_ENV,
       hubOrigin,
-      loginChannel: this.loginChannel,
+      authMode: this.preferredAuthMode,
       loggedIn: this.lastLoggedIn,
       fallbackRevision: this.lastFallbackRevision,
       gatewayMcpCount: this.gatewayMcps.length,
@@ -1166,14 +1153,12 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   }
   private async stored(): Promise<Session | undefined> {
     try {
-      const allowed = this.allowedEndpoints()
+      const expected = this.endpoint()
       const record = session(await this.ctx.credentials.readRecord(sessionKey))
       this.lifetime.signal.throwIfAborted()
-      if (!record || !allowed.has(record.endpoint)) {
-        this.activeSessionEndpoint = undefined
+      if (!record || record.endpoint !== expected) {
         return record
       }
-      this.activeSessionEndpoint = record.endpoint
       if (record.token) {
         const tokenHash = sha256(record.endpoint + '\0' + record.token)
         const pendingExpire = this.expiring.get(tokenHash)
@@ -1196,10 +1181,10 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     }
   }
   private async token(): Promise<string> {
-    const allowed = this.allowedEndpoints()
+    const expected = this.endpoint()
     const record = await this.stored()
-    if (!record || !allowed.has(record.endpoint) || !record.token) {
-      throw new TpcoworkHubError(record && allowed.has(record.endpoint) && record.expired ? 'session-expired' : 'login-required')
+    if (!record || record.endpoint !== expected || !record.token) {
+      throw new TpcoworkHubError(record && record.endpoint === expected && record.expired ? 'session-expired' : 'login-required')
     }
     if (this.rejected.has(sha256(record.endpoint + '\0' + record.token))) throw new TpcoworkHubError('session-expired')
     return record.token
@@ -1335,11 +1320,11 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     return pending
   }
   async account(): ReturnType<TpcoworkHubApi['account']> {
-    let allowed: Set<string>
-    try { allowed = this.allowedEndpoints() } catch { return { configured: false, writable: false, state: 'unconfigured' } }
+    let expected: string
+    try { expected = this.endpoint() } catch { return { configured: false, writable: false, state: 'unconfigured' } }
     try {
       const restored = await this.stored()
-      if (restored && allowed.has(restored.endpoint) && restored.token && !restored.expired
+      if (restored && restored.endpoint === expected && restored.token && !restored.expired
         && !this.rejected.has(sha256(restored.endpoint + '\0' + restored.token))) {
         await this.verify(restored.endpoint, restored.token, {
           ...(restored.user?.id !== undefined ? { expectedUserId: restored.user.id } : {}),
@@ -1347,7 +1332,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       }
       const record = await this.stored()
       const { writable } = await this.ctx.credentials.describeRecord(sessionKey)
-      const matched = record !== undefined && allowed.has(record.endpoint)
+      const matched = record !== undefined && record.endpoint === expected
       const expired = matched && (record.expired || (record.token && this.rejected.has(sha256(record.endpoint + '\0' + record.token))))
       const configured = matched && !!record.token && !expired
       this.lastLoggedIn = configured
@@ -1628,23 +1613,23 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       '/tpcoworkapi/feedback/issues?page=' + String(page), {}, active, await this.token(),
     )))
   }
-  async selectLoginChannel(request: Parameters<TpcoworkHubApi['selectLoginChannel']>[0]): ReturnType<TpcoworkHubApi['selectLoginChannel']> {
+  async selectLoginAuthMode(request: Parameters<TpcoworkHubApi['selectLoginAuthMode']>[0]): ReturnType<TpcoworkHubApi['selectLoginAuthMode']> {
     const invocation = this.ctx.invocation
     if (invocation && invocation.peer.principal.kind !== 'owner') throw new TpcoworkHubError('invalid-request')
-    const { channel } = parse(loginChannelSchema, request)
-    const endpoint = this.endpointFor(channel)
-    const previousChannel = this.loginChannel
-    this.loginChannel = channel
-    if (previousChannel !== channel) {
+    const { mode } = parse(loginAuthModeSchema, request)
+    const endpoint = this.endpoint()
+    const previousMode = this.preferredAuthMode
+    this.preferredAuthMode = mode
+    if (previousMode !== mode) {
       emitDiagnosticLog(this.ctx, {
         level: 'info',
         module: 'auth',
-        event: 'auth.channel.selected',
-        msg: `Switched Hub login channel (${previousChannel} -> ${channel})`,
-        data: { previousChannel, channel, origin: safeOrigin(endpoint) },
+        event: 'auth.mode.selected',
+        msg: `Switched Hub login auth mode (${previousMode} -> ${mode})`,
+        data: { previousMode, authMode: mode, origin: safeOrigin(endpoint) },
       })
     }
-    return { channel }
+    return { mode }
   }
   async modelConnection(): ReturnType<TpcoworkHubApi['modelConnection']> {
     return this.ctx.get('tpcoworkGateway')?.modelConnection() ?? null
@@ -1671,13 +1656,13 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     return { publicKey: Buffer.from(sender).toString('base64'), iv: Buffer.from(iv).toString('base64'), ciphertext: Buffer.from(ciphertext).toString('base64') }
   }
   async browserAuth(): ReturnType<TpcoworkHubApi['browserAuth']> {
-    const loginEndpoint = this.loginEndpoint()
+    const loginEndpoint = this.endpoint()
     let defaultEndpoint = ''
     try { defaultEndpoint = this.parseEndpoint(this.defaultHubEndpoint) } catch { defaultEndpoint = '' }
     return resolveBrowserAuthTarget({
       loginEndpoint,
       defaultEndpoint,
-      loginChannel: this.loginChannel,
+      preferredMode: this.preferredAuthMode,
       endpointOverride: this.config.endpointOverride,
       ssoPortalUrl: this.defaultSsoPortalUrl,
       timeoutMs: this.config.browserAuthTimeoutMs,
@@ -1714,13 +1699,13 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         module: 'auth',
         event: 'auth.credentials.write_failed',
         msg: 'Failed to store browser session in credentials store',
-        data: { channel: this.loginChannel, origin: safeOrigin(endpoint) },
+        data: { authMode: this.preferredAuthMode, origin: safeOrigin(endpoint) },
         error,
       }, secrets)
       throw new TpcoworkHubError('credentials-unavailable')
     }
     this.stopVerifyRetry()
-    this.activeSessionEndpoint = endpoint
+    this.preferredAuthMode = 'protocol'
     this.lastLoggedIn = true
     this.verified.set(sha256(endpoint + '\0' + token), Date.now())
     return { configured: true }
@@ -1731,7 +1716,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         const startedAt = Date.now()
         const { token } = parse(browserSessionSchema, request)
         const secrets = [token]
-        const endpoint = this.loginEndpoint()
+        const endpoint = this.endpoint()
         try {
           return await this.commitSessionToken(token, endpoint, active, secrets)
         } catch (error) {
@@ -1743,7 +1728,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               msg: scrubSecrets(`Failed to accept Hub browser session (${sanitizeErrorCause(error, secrets)})`, secrets),
               durationMs: Date.now() - startedAt,
               data: {
-                channel: this.loginChannel,
+                authMode: this.preferredAuthMode,
                 origin: safeOrigin(endpoint),
                 ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
                 ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
@@ -1764,7 +1749,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         const startedAt = Date.now()
         const { code } = parse(handoffCodeSchema, request)
         const secrets: string[] = [code]
-        const endpoint = this.loginEndpoint()
+        const endpoint = this.endpoint()
         try {
           if (!(await this.ctx.credentials.describeRecord(sessionKey)).writable) throw new TpcoworkHubError('credentials-unavailable')
           const exchangeRaw = await this.request(
@@ -1789,7 +1774,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               msg: scrubSecrets(`Failed to exchange desktop handoff code (${sanitizeErrorCause(error, secrets)})`, secrets),
               durationMs: Date.now() - startedAt,
               data: {
-                channel: this.loginChannel,
+                authMode: this.preferredAuthMode,
                 origin: safeOrigin(endpoint),
                 ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
                 ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
@@ -1809,7 +1794,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       const work = this.authTail.then(async () => {
         const startedAt = Date.now()
         const input = parse(loginSchema, request)
-        const endpoint = this.loginEndpoint()
+        const endpoint = this.endpoint()
         try {
           let password: string
           try {
@@ -1823,7 +1808,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               module: 'auth',
               event: 'auth.credentials.resolve_failed',
               msg: 'Failed to resolve password credential reference for Hub login',
-              data: { channel: this.loginChannel, origin: safeOrigin(endpoint) },
+              data: { authMode: this.preferredAuthMode, origin: safeOrigin(endpoint) },
               error,
             })
             throw new TpcoworkHubError('credentials-unavailable')
@@ -1843,13 +1828,13 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               module: 'auth',
               event: 'auth.credentials.write_failed',
               msg: 'Failed to persist Hub login session',
-              data: { channel: this.loginChannel, origin: safeOrigin(endpoint) },
+              data: { authMode: this.preferredAuthMode, origin: safeOrigin(endpoint) },
               error,
             })
             throw new TpcoworkHubError('credentials-unavailable')
           }
           this.stopVerifyRetry()
-          this.activeSessionEndpoint = endpoint
+          this.preferredAuthMode = 'protocol'
           this.lastLoggedIn = true
           this.verified.set(sha256(endpoint + '\0' + result.token), Date.now())
           return { configured: true }
@@ -1862,7 +1847,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
               msg: `Hub login failed (${sanitizeErrorCause(error)})`,
               durationMs: Date.now() - startedAt,
               data: {
-                channel: this.loginChannel,
+                authMode: this.preferredAuthMode,
                 origin: safeOrigin(endpoint),
                 ...(httpStatusOf(error) !== undefined ? { httpStatus: httpStatusOf(error) } : {}),
                 ...(error instanceof TpcoworkHubError ? { errCode: error.code } : {}),
@@ -1881,10 +1866,10 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     const seq = ++this.presenceSyncSeq
     try {
       if (this.lifetime.signal.aborted) return
-      const allowed = this.allowedEndpoints()
+      const expected = this.endpoint()
       const record = await this.stored()
       if (seq !== this.presenceSyncSeq || this.lifetime.signal.aborted) return
-      if (!record || !allowed.has(record.endpoint) || !record.token || record.expired) {
+      if (!record || record.endpoint !== expected || !record.token || record.expired) {
         this.presence.sync(undefined)
         this.updater.syncSession(undefined)
         return
@@ -1910,9 +1895,9 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         let offlineSession = this.presence.activeSession()
         if (!offlineSession) {
           try {
-            const allowed = this.allowedEndpoints()
+            const expected = this.endpoint()
             const record = await this.stored()
-            if (record?.token && !record.expired && allowed.has(record.endpoint)) {
+            if (record?.token && !record.expired && record.endpoint === expected) {
               offlineSession = {
                 endpoint: record.endpoint,
                 token: record.token,
@@ -1937,9 +1922,8 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           void this.syncPresence()
           throw new TpcoworkHubError('credentials-unavailable')
         }
-        this.activeSessionEndpoint = undefined
         this.lastLoggedIn = false
-        this.loginChannel = 'internal'
+        this.preferredAuthMode = 'protocol'
         this.resetMcpState()
         this.setGatewayMcps([])
         this.clearSkillAuthState()
