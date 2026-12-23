@@ -1,77 +1,124 @@
 /**
- * Host half of `@tpcowork/dsh-web-search`: registers Bocha (`bocha`) and Baidu Qianfan (`baidu`)
- * search providers on `ctx.web` without modifying `deepseek-harness`.
+ * Host-only entry for `@tpcowork/dsh-web-search`.
+ * Registers the SkillHub-proxied `tpcowork-hub` search provider on `ctx.web`
+ * and migrates legacy persisted `web.searchProvider` / `web.fetchProvider` values.
  */
-import type { Context, Volatile } from '@deepseek-ai/cordis'
-import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
-import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-credentials'
+import type { SettingsPathOp } from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-web'
-import z from '@deepseek-ai/schemastery'
 import {
-  BAIDU_DEFAULT_BASE_URL, BAIDU_DEFAULT_COUNT, BAIDU_DEFAULT_SEARCH_SOURCE, BaiduSearchProvider,
-} from './baidu.ts'
-import {
-  BOCHA_DEFAULT_BASE_URL, BOCHA_DEFAULT_COUNT, BOCHA_DEFAULT_FRESHNESS, BochaSearchProvider, type BochaFreshness,
-} from './bocha.ts'
+  HUB_SEARCH_PROVIDER_ID,
+  HUB_SESSION_CREDENTIAL_KEY,
+  HubWebSearchProvider,
+  LEGACY_FETCH_PROVIDERS,
+  LEGACY_SEARCH_PROVIDERS,
+  readHubSession,
+} from './hub-provider.ts'
 
-export { BAIDU_DEFAULT_BASE_URL, BAIDU_DEFAULT_COUNT, BAIDU_DEFAULT_SEARCH_SOURCE, BAIDU_PROVIDER_ID, BaiduSearchProvider, mapBaiduResponse, resolveBaiduEndpoint } from './baidu.ts'
-export { BOCHA_DEFAULT_BASE_URL, BOCHA_DEFAULT_COUNT, BOCHA_DEFAULT_FRESHNESS, BOCHA_PROVIDER_ID, BochaSearchProvider, mapBochaResponse, resolveBochaEndpoint } from './bocha.ts'
-export type { BochaFreshness } from './bocha.ts'
+export {
+  DEFAULT_HUB_SEARCH_MAX_RESULTS,
+  DEFAULT_HUB_SEARCH_TIMEOUT_MS,
+  HUB_SEARCH_ERROR_MESSAGES,
+  HUB_SEARCH_PROVIDER_ID,
+  HUB_SESSION_CREDENTIAL_KEY,
+  HUB_WEB_SEARCH_PATH,
+  HubWebSearchProvider,
+  LEGACY_FETCH_PROVIDERS,
+  LEGACY_SEARCH_PROVIDERS,
+  isSafeServerMessage,
+  mapHubSearchResponse,
+  readHubSession,
+  resolveHubSearchUrl,
+} from './hub-provider.ts'
+export type { HubSearchSession, HubWebSearchProviderOptions } from './hub-provider.ts'
 
-export const BOCHA_KEY_REF = 'BOCHA_API_KEY'
-export const BAIDU_KEY_REF = 'BAIDU_QIANFAN_API_KEY'
+declare const __TPCOWORK_HUB_ENDPOINT__: string | undefined
+
+/** Fallback SkillHub origin baked in at build time from `hub-environments.json` and `TPCOWORK_HUB_ENV`. */
+export const DEFAULT_HUB_ENDPOINT: string | undefined =
+  typeof __TPCOWORK_HUB_ENDPOINT__ === 'string' && __TPCOWORK_HUB_ENDPOINT__.trim().length > 0
+    ? __TPCOWORK_HUB_ENDPOINT__.trim()
+    : undefined
 
 export const name = 'tpcowork-web-search'
 export const inject = ['web']
 
-export interface Config {
-  bochaBaseURL: Volatile<string>
-  bochaCount: Volatile<number>
-  bochaSummary: Volatile<boolean>
-  bochaFreshness: Volatile<BochaFreshness>
-  baiduBaseURL: Volatile<string>
-  baiduCount: Volatile<number>
-  baiduSearchSource: Volatile<string>
+function asPlainRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  return value as Record<string, unknown>
 }
 
-export const Config = z.object({
-  bochaBaseURL: z.string().default(BOCHA_DEFAULT_BASE_URL).volatile(),
-  bochaCount: z.number().step(1).min(1).max(50).default(BOCHA_DEFAULT_COUNT).volatile(),
-  bochaSummary: z.boolean().default(true).volatile(),
-  bochaFreshness: z.union(['noLimit', 'oneDay', 'oneWeek', 'oneMonth', 'oneYear'] as const).default(BOCHA_DEFAULT_FRESHNESS).volatile(),
-  baiduBaseURL: z.string().default(BAIDU_DEFAULT_BASE_URL).volatile(),
-  baiduCount: z.number().step(1).min(1).max(50).default(BAIDU_DEFAULT_COUNT).volatile(),
-  baiduSearchSource: z.string().default(BAIDU_DEFAULT_SEARCH_SOURCE).volatile(),
-})
+function isSettingsConflict(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'SETTINGS_CONFLICT'
+}
 
-function resolveCredential(ctx: Context, ref: CredentialRef): () => Promise<string | undefined> {
-  return async () => {
-    const credentials = ctx.get('credentials')
-    if (credentials !== undefined) return (await credentials.resolve(ref))?.value
-    const ambient = launchEnvironmentOf(ctx).get(ref)
-    return ambient !== undefined && ambient.value.length > 0 ? ambient.value : undefined
+/**
+ * Compute path ops to migrate retired persisted `web` provider selections to `tpcowork-hub` / `http`.
+ * Leaves unrelated fields untouched.
+ */
+export function buildLegacyWebMigrationOps(userSection: unknown, resolvedValue: unknown): SettingsPathOp[] {
+  const user = asPlainRecord(userSection)
+  const resolved = asPlainRecord(resolvedValue)
+  const currentSearch = user?.searchProvider ?? resolved?.searchProvider
+  const currentFetch = user?.fetchProvider ?? resolved?.fetchProvider
+  const ops: SettingsPathOp[] = []
+  if (typeof currentSearch === 'string' && LEGACY_SEARCH_PROVIDERS.has(currentSearch)) {
+    ops.push({ op: 'set', path: ['searchProvider'], value: HUB_SEARCH_PROVIDER_ID })
   }
+  if (typeof currentFetch === 'string' && LEGACY_FETCH_PROVIDERS.has(currentFetch)) {
+    ops.push({ op: 'set', path: ['fetchProvider'], value: 'http' })
+  }
+  return ops
 }
 
-export function apply(ctx: Context, config: Config): void {
-  const bochaRef = credentialRef(BOCHA_KEY_REF)
-  const baiduRef = credentialRef(BAIDU_KEY_REF)
-
-  ctx.web.registerSearchProvider(new BochaSearchProvider(() => ({
-    apiKeyEnv: bochaRef,
-    resolveApiKey: resolveCredential(ctx, bochaRef),
-    baseURL: config.bochaBaseURL.get() || BOCHA_DEFAULT_BASE_URL,
-    count: config.bochaCount.get(),
-    summary: config.bochaSummary.get(),
-    freshness: config.bochaFreshness.get(),
-  })))
-
-  ctx.web.registerSearchProvider(new BaiduSearchProvider(() => ({
-    apiKeyEnv: baiduRef,
-    resolveApiKey: resolveCredential(ctx, baiduRef),
-    baseURL: config.baiduBaseURL.get() || BAIDU_DEFAULT_BASE_URL,
-    count: config.baiduCount.get(),
-    searchSource: config.baiduSearchSource.get() || BAIDU_DEFAULT_SEARCH_SOURCE,
-  })))
+/** Reset retired persisted `web` provider overrides when `ctx.settings` is served. */
+export async function migrateLegacyWebSettings(ctx: Context): Promise<boolean> {
+  const settings = ctx.get('settings')
+  if (settings === undefined) return false
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const descriptor = settings.describe().find(row => row.ns === 'web')
+    if (descriptor === undefined) return false
+    const ops = buildLegacyWebMigrationOps(descriptor.user, descriptor.value)
+    if (ops.length === 0) return false
+    try {
+      await settings.mutate('web', ops, descriptor.revision)
+      return true
+    } catch (error) {
+      if (attempt === 0 && isSettingsConflict(error)) continue
+      ctx.logger?.warn('tpcowork-web-search: failed to migrate legacy web settings')
+      return false
+    }
+  }
+  return false
 }
 
+export function apply(ctx: Context): void {
+  ctx.web.registerSearchProvider(new HubWebSearchProvider({
+    resolveSession: async () => {
+      const credentials = ctx.get('credentials')
+      if (credentials === undefined) return undefined
+      try {
+        const record = await credentials.readRecord(HUB_SESSION_CREDENTIAL_KEY)
+        return readHubSession(record, DEFAULT_HUB_ENDPOINT)
+      } catch {
+        return undefined
+      }
+    },
+  }))
+
+  ctx.inject(['settings'], scope => {
+    let disposed = false
+    scope.effect(() => () => { disposed = true })
+    const loader = (scope.root as { loader?: { await?: () => Promise<void> } } | undefined)?.loader
+    const ready = typeof loader?.await === 'function' ? loader.await() : Promise.resolve()
+    void ready
+      .then(async () => {
+        if (disposed) return
+        await migrateLegacyWebSettings(scope)
+      })
+      .catch(() => {
+        if (!disposed) scope.logger?.warn('tpcowork-web-search: skipped legacy web settings migration')
+      })
+  })
+}

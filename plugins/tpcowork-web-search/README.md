@@ -1,18 +1,19 @@
 # `@tpcowork/dsh-web-search`
 
-TP Cowork 外部网页搜索插件，在不修改 `deepseek-harness` 底座的前提下，通过 `ctx.web.registerSearchProvider` 注册 **博查（Bocha）** 与 **百度千帆（Baidu Qianfan）** 搜索提供方，并在 TP Cowork 全窗口设置页提供「网页搜索」下拉配置界面。
+TP Cowork 纯 Host 网页搜索插件，在不修改 `deepseek-harness` 底座的前提下，通过 SkillHub 统一代理接口提供 `web_search` 能力，隐藏设置页中的「网页搜索」菜单并停用底座 DeepSeek 网页搜索与设置页。
 
 ## 功能组成
 
-- **Host（`src/host.ts`、`src/bocha.ts`、`src/baidu.ts`）**：
-  - 向 `ctx.web` 注册 `bocha` 与 `baidu` 两个 `WebSearchProvider`；
-  - 每次搜索实时读取 volatile 配置（修改即刻生效，无需重启）；
-  - 密钥通过 DSH `credentials` 服务（`BOCHA_API_KEY` / `BAIDU_QIANFAN_API_KEY`）解析，支持环境变量回落，不写入配置文件；
-  - 禁用 HTTP 重定向（`redirect: 'error'`），规范化返回 `WebSearchResult`。
-- **Client（`src/client.tsx`、`src/locales.ts`）**：
-  - 在 `settings.section` 注册「网页搜索 / Web search」页面；
-  - 通过下拉选择框在 `DeepSeek`、`博查`、`百度千帆` 之间切换，右上角显示「当前生效」状态标签；
-  - 通过 DSH `configForms` 分别读写 `web`（`searchProvider`）、`tpcowork-web-search`（博查/百度参数）与 `web-search-deepseek`（DeepSeek 参数），并通过 `remote.credentials` 安全保存各提供方 API Key。
+- **`cordis.patch.yml`**：
+  - 将 `web` 的默认配置设置为 `searchProvider: tpcowork-hub` 与 `fetchProvider: http`（完整保留匿名公网 `web_fetch`）；
+  - 停用 `web-search-deepseek`、`web-deepseek-api` 和 `ui-settings-web-search`。
+- **Host（`src/host.ts`、`src/hub-provider.ts`）**：
+  - 向 `ctx.web` 注册唯一搜索提供方 `tpcowork-hub`，不暴露任何 `volatile` 配置项、secret schema 或前端设置页；
+  - 复用 `credentialKey('toolbox-tpcoworkhub', 'session')` 中的 `{ endpoint, token }`（`payload.endpoint` 缺失时回落构建期 `TPCOWORK_HUB_ENV` 对应的 SkillHub 地址）和 `hubApiUrl()` 网关前缀逻辑；
+  - 直接请求 `POST /tpcoworkapi/web-search`（携带 `Authorization: Bearer <token>`、`redirect: 'error'`、透传 `AbortSignal` 与 20 秒超时保护），不经过 `relay.ts`；
+  - 返回结构校验 `{ sources, truncated }` 并仅保留合法 `http://` / `https://` URL；
+  - 错误响应采用安全白名单过滤与温和中文兜底，不透传原始响应体、内部地址、Token 或供应商信息；
+  - 启动后在 `ctx.settings` 可用时自动将老用户持久化的 `web.searchProvider`（`deepseek-official` / `deepseek-search-api` / `bocha` / `baidu`）迁移为 `tpcowork-hub`，并将 `web.fetchProvider`（`deepseek-fetch-api`）迁移为 `http`。
 
 ## 构建与测试
 
@@ -21,4 +22,3 @@ node plugins/tpcowork-web-search/build.mjs --typecheck
 node plugins/tpcowork-web-search/build.mjs
 npm --prefix plugins/tpcowork-web-search test
 ```
-
