@@ -6,7 +6,7 @@
 
 在「设置 → 记忆」中管理「工作区记忆」。开关写入用户配置层的 `enabled`（`.volatile()` 字段），后续启动和升级沿用已保存的选择。开启后注册提示段和工具，所有会话从下一条消息起生效。关闭后撤下提示段和工具，并中止进行中的提取。Host 提供本插件配置时显示设置页。
 
-开启后，开关下方出现 ZCode 的记忆查看器（`MemorySettingsSection` / `MemorySettingsViewer` 的布局与文案）：没有记忆时显示虚线框「暂无已保存的工作区记忆」；有记忆时显示工作区选择器、记忆条数、文件搜索、「文件」标题和刷新按钮，以及 `MEMORY.md` 在前、其余按名称排序的文件列表，每行带更新时间（30 分钟内相对时间，之后为今天/昨天/星期/日期）。列表来自 Host 的只读 Remote `memoryCatalog.list`，扫描 `$DSH_HOME/memories/projects/*/memory/*.md`；已注册工作区使用其标题并按侧栏顺序排在前面，其余按最近更新排序并显示目录名。Host 有桌面时，每行右侧是打开按钮：主按钮用默认应用打开，下拉列出其他可用应用和「在文件夹中显示」（经 Session Remote 的 `openWorkspacePath`）。
+开启后，开关下方出现 ZCode 的记忆查看器（`MemorySettingsSection` / `MemorySettingsViewer` 的布局与文案）：没有记忆时显示虚线框「暂无已保存的工作区记忆」；有记忆时显示工作区选择器、记忆条数、文件搜索、「文件」标题和刷新按钮，以及 `MEMORY.md` 在前、其余按名称排序的文件列表，每行带更新时间（30 分钟内相对时间，之后为今天/昨天/星期/日期）。列表来自 Host 的只读 Remote `memoryCatalog.list`，扫描 `$DSH_HOME/memories/projects/*/memory/*.md`；已注册工作区使用其标题并按侧栏顺序排在前面，其余按最近更新排序并显示目录名；其中语言中性标题 `default-workspace` 与 `legacy-default-workspace` 在客户端按当前语言显示为「默认工作区 / Default workspace」与「旧默认工作区 / Previous default workspace」。Host 有桌面时，每行右侧是打开按钮：主按钮用默认应用打开，下拉列出其他可用应用和「在文件夹中显示」（经 Session Remote 的 `openWorkspacePath`）。
 
 | 配置 | 默认 | 说明 |
 | --- | --- | --- |
@@ -24,6 +24,14 @@ $DSH_HOME/memories/projects/<目录名-路径哈希16位>/memory/
 ```
 
 隔离键与 ZCode 相同：工作区绝对路径（Windows 转小写）的 SHA-256 前 16 位，加目录名 slug。`DSH_HOME` 未设置时使用 `~/.dsh`。类型只有 `user`、`feedback`、`project`、`reference`。
+
+### 默认工作区升级单向迁移
+
+老用户默认工作区由旧目录（如 `deepseek-harness`）切换至 `tpcowork` 时，插件同时监听 `workspace/default-migrated` 事件并在启动就绪时检查 `workspaceRegistry.getDefaultWorkspaceMigration?.()`，调用 `migrateDefaultWorkspaceMemory()` 将旧默认工作区的合法 `*.md` 事实文件一次性单向拷贝到新默认工作区目录并重建干净的 `MEMORY.md`：
+
+- 绝不修改或删除旧工作区记忆目录；
+- 幂等标记原子写入 `$DSH_HOME/tpcowork/memory-default-workspace-migrated.json`，避免用户在新工作区主动清空记忆后被二次复活；
+- 目标记忆目录已存在合法记忆文件时跳过覆盖并写入标记；源目录不存在或无合法记忆文件时直接跳过；任意 I/O 异常仅记录 warn，不阻断启动。
 
 ## 模型看到什么
 

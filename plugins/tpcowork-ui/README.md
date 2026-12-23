@@ -49,6 +49,8 @@
 
 模型设置只提供「添加自定义模型 API」，点击后直接填写 API 地址、协议、密钥和模型，不显示第三方模型提供商目录或添加方式切换。产品组合设置 `ui-settings-models.providerCatalog: false`，需使用支持此选项的 DSH 模型设置模块；`llm-pi-ai` 继续提供自定义 API 协议和配置存储，已有配置仍可编辑。
 
+默认工作区通过 `cordis.patch.yml` 为 `workspace-controller` 配置 `applicationDirectory: tpcowork` 与 `legacyApplicationDirectories: [deepseek-harness]`，使新装与升级用户的默认工作区落在 `<系统文档>/tpcowork/default-workspace`，并配合底座完成旧 `deepseek-harness` 默认工作区的平滑切换与留档。
+
 侧栏底部通过 `settings.launcher` 插槽显示圆形头像与「连接使用」，已登录时显示账号首字头像和名称，右侧保留独立设置按钮。点击账号入口显示「界面语言」「界面主题」和「连接使用／退出登录」。语言使用全局语言设置，支持系统默认及已注册语言；主题支持系统默认、深色、浅色，并与通用设置同步。菜单支持键盘操作、关闭后焦点返回、长账号名称截断和收起侧栏布局。点击菜单中的「连接使用」使用系统默认浏览器打开 TP Cowork Hub 授权页；浏览器已登录时直接确认账号，未登录时使用网站现有的用户名、密码页面。确认后侧栏显示账号名称，并与技能商店共享登录、重启恢复和退出状态。需要包含 TP Cowork Hub 桥接的桌面壳、已启用的 toolbox 插件，以及支持 `/desktop/authorize` 的网站；网站地址和等待时限由 toolbox 的 `tpcoworkhub` 配置提供，见[工具箱使用说明](../../docs/toolbox/user-guide.md)。等待认证时保留外观选项和独立设置按钮，可从账号菜单取消登录；可在桌面或网站取消，关闭浏览器标签页后可从桌面取消，未取消则等待超时。超时显示重试提示，禁用外观插件会取消尚未提交的登录并恢复 DSH 原版菜单。
 
 「通用设置」最后一张卡片在「新手引导」之后显示「诊断信息 › 导出…」，代替 DSH Desktop 托盘中的「导出诊断信息…」：按钮经桌面桥接 `browserAutomation.request('diagnostics', …)` 交给主进程确认隐私、生成诊断包并在文件管理器中显示，导出期间按钮显示「正在导出…」；没有桌面桥接（普通浏览器）时不显示该行，桥接不支持时在说明处提示重新构建浏览器插件。诊断包内容见[诊断信息](../tpcowork-diagnostics/README.md)。

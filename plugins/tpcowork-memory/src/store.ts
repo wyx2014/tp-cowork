@@ -48,9 +48,14 @@ export function memoryRoot(home: string, cwd: string, platform: NodeJS.Platform 
   return join(home, 'memories', 'projects', `${slug}-${hash}`, 'memory')
 }
 
+/** True when `name` is a valid kebab-case fact file slug (excluding `MEMORY` and path separators). */
+export function isValidMemoryName(name: string): boolean {
+  return NAME.test(name)
+}
+
 /** Reject anything but a short kebab-case slug, so a name can never leave the memory directory. */
 export function assertMemoryName(name: string): string {
-  if (!NAME.test(name)) throw new Error(`memory name must be a short kebab-case slug (a-z, 0-9, -): ${JSON.stringify(name)}`)
+  if (!isValidMemoryName(name)) throw new Error(`memory name must be a short kebab-case slug (a-z, 0-9, -): ${JSON.stringify(name)}`)
   return name
 }
 

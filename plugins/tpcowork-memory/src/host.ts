@@ -21,7 +21,14 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import { ExtractionScheduler, parseExtraction, TranscriptBuffer } from './extraction.ts'
 import { EXTRACTION_SYSTEM, extractionInput, indexMessage, MEMORY_SECTION, type TranscriptMessage } from './prompt.ts'
 import { catalogContribution } from './catalog-remote.ts'
+import { migrateDefaultWorkspaceMemory, type DefaultWorkspaceMigrationRecord } from './migration.ts'
 import { listCatalog, MEMORY_TYPES, MemoryStore, memoryRoot, type CatalogWorkspace, type MemoryType } from './store.ts'
+
+export { migrateDefaultWorkspaceMemory, migrationMarkerPath, type DefaultWorkspaceMigrationRecord, type MemoryMigrationResult } from './migration.ts'
+
+interface WorkspaceRegistryWithMigration {
+  getDefaultWorkspaceMigration?: () => DefaultWorkspaceMigrationRecord | undefined
+}
 
 declare module '@deepseek-ai/cordis' { interface Context { memoryCatalog: MemoryCatalog } }
 
@@ -92,6 +99,31 @@ export function apply(ctx: Context, config: Config): void {
     if (store === undefined) stores.set(root, store = new MemoryStore(root))
     return store
   }
+  let disposed = false
+  let migrationChain: Promise<void> = Promise.resolve()
+  const scheduleMigration = (record: DefaultWorkspaceMigrationRecord | undefined): void => {
+    if (!record || disposed) return
+    migrationChain = migrationChain.then(async () => {
+      if (disposed) return
+      try {
+        await migrateDefaultWorkspaceMemory(home, record, { logger: ctx.logger })
+      } catch (error) {
+        ctx.logger.warn('default workspace memory migration failed: %o', error)
+      }
+    })
+  }
+  const checkExistingMigration = (scope: Context): void => {
+    const fromGet = typeof scope.get === 'function' ? scope.get('workspaceRegistry') : undefined
+    const registry = (fromGet ?? (scope as { workspaceRegistry?: unknown }).workspaceRegistry) as WorkspaceRegistryWithMigration | undefined
+    scheduleMigration(registry?.getDefaultWorkspaceMigration?.())
+  }
+  ctx.effect(() => () => { disposed = true }, 'tpcowork-memory.migration')
+  ;(ctx.on as (event: string, listener: (record: DefaultWorkspaceMigrationRecord) => void) => void)(
+    'workspace/default-migrated',
+    record => { scheduleMigration(record) },
+  )
+  checkExistingMigration(ctx)
+  ctx.inject(['workspaceRegistry'], wsCtx => { checkExistingMigration(wsCtx) })
   ctx.inject(['typert'], catalogCtx => { catalogCtx.plugin(MemoryCatalog) })
   const buffers = new WeakMap<Session, TranscriptBuffer>()
   const bufferOf = (session: Session): TranscriptBuffer => {
@@ -189,6 +221,7 @@ export function apply(ctx: Context, config: Config): void {
     const cwd = workspaceOf(agent.session)
     if (cwd === undefined || decision.kind === 'reject' || (step === 1 && (decision.handledLocally || decision.messages.length === 0))) return decision
     if (alreadyIndexed(agent.session)) return decision
+    await migrationChain
     signal.throwIfAborted()
     let index: string | undefined
     try { index = await storeFor(cwd).index() } catch (error) {

@@ -53,7 +53,7 @@ node plugins/tpcowork-automation/tests/artifact-smoke.mjs
 
 ## 服务与持久化
 
-加载包根入口后提供 `ctx.automation`，依赖 `storageDomain` 和 `typert`。`cordis.patch.yml` 只插入本插件。Host 组合等待现有 agents、agentLoop、sessions、sessionPersistence、sessionQuery、workingDirectory、workspaceRegistry、agentDefaultModel 和 tools 服务就绪后自动注册 DshAutomationExecutor；服务不足时仍可管理定义，但 enabled=false。域名为 `tpcowork_automation`，版本为 1，表名为 `tasks`；存储位置由宿主的 storage-domain 路由决定，例如 JSON 后端下的 `tpcowork_automation.json`，不按客户端目录另建数据库。
+加载包根入口后提供 `ctx.automation`，依赖 `storageDomain` 和 `typert`。`cordis.patch.yml` 只插入本插件。`AutomationService` 在打开持久化存储后向 `workspaceRegistry.registerLegacyDefaultRetentionGuard?.()` 注册旧默认工作区保留守卫（按 `projectId` 或与 `executor.ts` 同口径规范化的 `workspacePath` 命中时返回 `true`，销毁时注销 disposer），避免默认工作区迁移在旧目录为空但已绑定定时任务时将其误删；项目选择器 `AutomationProjectPicker` 按当前语言将 `default-workspace` 与 `legacy-default-workspace` 分别展示为「默认工作区 / Default workspace」与「旧默认工作区 / Previous default workspace」。Host 组合等待现有 agents、agentLoop、sessions、sessionPersistence、sessionQuery、workingDirectory、workspaceRegistry、agentDefaultModel 和 tools 服务就绪后自动注册 DshAutomationExecutor；服务不足时仍可管理定义，但 enabled=false。域名为 `tpcowork_automation`，版本为 1，表名为 `tasks`；存储位置由宿主的 storage-domain 路由决定，例如 JSON 后端下的 `tpcowork_automation.json`，不按客户端目录另建数据库。
 
 每次变更串行执行，校验整个任务记录，等待后端持久化后再更新可读状态并发出通知。读取返回独立快照；写入失败保持旧状态且不发出成功通知。JSON 语法、版本、记录类型、任务键、运行归属、重复运行、状态、会话关联或结果可用性有误时，加载失败并返回 `automation/invalid_persistence`，保留原数据。采用 storage-domain 默认的拒绝策略，不使用 backup-and-skip，不把损坏记录替换成空库。
 

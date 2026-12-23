@@ -185,6 +185,16 @@ export const css = `
 `
 
 const PAGE = 50
+export const DEFAULT_WORKSPACE_TITLE = 'default-workspace'
+export const LEGACY_DEFAULT_WORKSPACE_TITLE = 'legacy-default-workspace'
+
+/** Map language-neutral default workspace titles to the active UI language, preserving custom names verbatim. */
+export function formatWorkspaceTitle(title: string | null, t: Translate): string {
+  if (title === null) return t('unclassified')
+  if (title === DEFAULT_WORKSPACE_TITLE) return t('defaultWorkspace')
+  if (title === LEGACY_DEFAULT_WORKSPACE_TITLE) return t('legacyDefaultWorkspace')
+  return title
+}
 
 /** A select-like trigger opening a check menu, standing in for ZCode's Select. */
 function SelectMenu({ id, label, value, options, disabled, onChange }: {
@@ -278,7 +288,7 @@ export function ArchivesPage({ t, api, form }: ArchivesPageProps) {
   const all = useMemo(() => archiveGroups(sources), [sources])
   const groups = useMemo(() => archiveGroups(sources, { query, sort, project }), [sources, query, sort, project])
   const visible = useMemo(() => groups.flatMap(group => group.tasks), [groups])
-  const nameOf = (group: ArchiveGroup) => group.title ?? t('unclassified')
+  const nameOf = (group: ArchiveGroup) => formatWorkspaceTitle(group.title, t)
   const formatter = useMemo(() => new Intl.DateTimeFormat(document.documentElement.lang || undefined,
     { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }), [])
 
