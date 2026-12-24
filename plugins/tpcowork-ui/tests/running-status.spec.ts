@@ -17,15 +17,22 @@ import ShortcutsService from '../../../../deepseek-harness/packages/client/short
 import { createClientModuleSystem } from '../../../../deepseek-harness/packages/client/modules/src/client/index.ts'
 import type { ClientBundleRegistration, ClientModuleLoaderTarget, WebBootGraph } from '../../../../deepseek-harness/packages/client/modules/src/client/index.ts'
 import {
+  RUNNING_BUSY_THRESHOLD_MS,
   RUNNING_INITIAL_COPY,
   RUNNING_INITIAL_HOLD_MS,
   RUNNING_PHRASE_INTERVAL_MS,
   RUNNING_PHRASES,
+  createModelWaitState,
+  createModelWaitTracker,
   createRunningStatus,
   createRunningStatusRotator,
   createShuffleBag,
+  foldModelWaitEvent,
+  formatRunningBusyMessage,
   formatRunningDurationSuffix,
   formatRunningElapsed,
+  formatRunningWaitSeconds,
+  getModelWaitAnchor,
   selectRunningStatusPool,
 } from '../src/running-status.js'
 
@@ -61,6 +68,99 @@ function makeDeterministicRng(seed = 0x12345678) {
   return () => {
     state = (1664525 * state + 1013904223) >>> 0
     return state / 0x100000000
+  }
+}
+
+type MockSessionEventEntry = {
+  type: 'event' | 'transient'
+  event: Record<string, unknown>
+}
+
+function createMockEventSource(initialEntries: MockSessionEventEntry[] = []) {
+  let entries = initialEntries.slice()
+  let revision = 0
+  let snapshot: {
+    entries: readonly MockSessionEventEntry[]
+    hasMore: boolean
+    revision: number
+    change: Record<string, unknown>
+  } = {
+    entries,
+    hasMore: false,
+    revision,
+    change: { kind: 'replace', entries },
+  }
+  const listeners = new Set<() => void>()
+  const emit = () => {
+    for (const listener of listeners) listener()
+  }
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    append(entry: MockSessionEventEntry) {
+      entries = [...entries, entry]
+      revision += 1
+      snapshot = {
+        entries,
+        hasMore: false,
+        revision,
+        change: { kind: 'append', entries: [entry] },
+      }
+      emit()
+    },
+    replace(nextEntries: MockSessionEventEntry[]) {
+      entries = nextEntries.slice()
+      revision += 1
+      snapshot = {
+        entries,
+        hasMore: false,
+        revision,
+        change: { kind: 'replace', entries },
+      }
+      emit()
+    },
+    settleAssistant(attemptId: string, entry?: MockSessionEventEntry) {
+      entries = entries.filter(item => item.type !== 'transient' || (item.event.data as { attemptId?: string } | undefined)?.attemptId !== attemptId)
+      if (entry) entries = [...entries, entry]
+      revision += 1
+      snapshot = {
+        entries,
+        hasMore: false,
+        revision,
+        change: { kind: 'settle-assistant', attemptId, ...(entry ? { entry } : {}) },
+      }
+      emit()
+    },
+  }
+}
+
+function createMockSessionStatusHook(initialPendingBySession: Record<string, unknown> = {}) {
+  let statusMap = new Map<string, { running: boolean; pendingInteraction?: unknown; completionUnread: boolean }>()
+  for (const [id, pending] of Object.entries(initialPendingBySession)) {
+    statusMap.set(id, { running: true, pendingInteraction: pending, completionUnread: false })
+  }
+  const listeners = new Set<() => void>()
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  }
+  const useSessionStatus = <T,>(selector: (snap: typeof statusMap) => T): T =>
+    React.useSyncExternalStore(subscribe, () => selector(statusMap), () => selector(statusMap))
+  return {
+    useSessionStatus,
+    setPending(sessionId: string, pendingInteraction: unknown) {
+      const next = new Map(statusMap)
+      if (pendingInteraction === undefined) {
+        next.set(sessionId, { running: true, completionUnread: false })
+      } else {
+        next.set(sessionId, { running: true, pendingInteraction, completionUnread: false })
+      }
+      statusMap = next
+      for (const listener of listeners) listener()
+    },
   }
 }
 
@@ -474,9 +574,488 @@ it('registers into conversation.chat.running-status at priority 50 via client.js
   expect(RUNNING_PHRASES.zh.playful).toContain(renderedOld.container.querySelector('.tpcowork-running-phrase')?.textContent)
   expect(renderedOld.container.querySelector('.tpcowork-running-duration')?.textContent).toBe('，用时 15秒 ···')
 
+  // Verify the compiled client.js slot inject(sessionId) reads ctx.sessions.binding(sessionId).eventSource end-to-end.
+  const liveNow = Date.now()
+  const mockLiveSource = createMockEventSource([
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: liveNow - 18_000, data: { turn: 1 } } },
+    { type: 'event', event: { type: 'step/start', seq: 2, time: liveNow - 18_000, data: { turn: 1, step: 1 } } },
+  ])
+  ctx!.provide('sessions', {
+    binding: (id: string) => (id === 's-injected' ? { sessionId: id, eventSource: mockLiveSource } : undefined),
+  } as never)
+  const injectedProps = entries[0].inject('s-injected') as { getEventSource?: () => unknown }
+  expect(typeof injectedProps.getEventSource).toBe('function')
+  expect(injectedProps.getEventSource?.()).toBe(mockLiveSource)
+  const renderedBusy = render(React.createElement(entries[0].component, {
+    startTime: liveNow - 18_000,
+    sessionId: 's-injected',
+    ...injectedProps,
+    t: (key: string, params?: Record<string, unknown>) => {
+      if (key === 'runningStatusBusy') return `当前内网模型算力繁忙，请求排队中（已等待 ${params?.seconds} 秒），请稍候···`
+      if (key === 'runningStatusBusyAriaLabel') return '当前内网模型算力繁忙，请求排队中，请稍候'
+      return key
+    },
+  }))
+  expect(renderedBusy.container.querySelector('.tpcowork-running-status--busy')).not.toBeNull()
+  expect(renderedBusy.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 18 秒），请稍候···',
+  )
+
   // Unload @tpcowork/dsh-ui and verify the DSH default slot entry is restored.
   await modules.entries.sync(graph(layoutId))
   const remaining = slotsService.entries('conversation.chat.running-status')
   expect(remaining).toHaveLength(1)
   expect(remaining[0].component).toBe(DshDefaultRunningStatus)
+})
+
+it('formats busy copy verbatim in Chinese and English and keeps pure integer seconds past 60s', () => {
+  expect(RUNNING_BUSY_THRESHOLD_MS).toBe(10_000)
+  expect(formatRunningWaitSeconds(1000, 1000)).toBe(1)
+  expect(formatRunningWaitSeconds(1000, 11_000)).toBe(10)
+  expect(formatRunningWaitSeconds(1000, 76_400)).toBe(75)
+
+  expect(formatRunningBusyMessage(1000, 11_000, 'zh')).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 10 秒），请稍候···',
+  )
+  expect(formatRunningBusyMessage(1000, 76_000, 'zh-CN')).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 75 秒），请稍候···',
+  )
+  expect(formatRunningBusyMessage(1000, 11_000, 'en')).toBe(
+    'Intranet model capacity is busy, request queued (waited 10s), please wait···',
+  )
+  expect(formatRunningBusyMessage(1000, 76_000, 'en-US')).toBe(
+    'Intranet model capacity is busy, request queued (waited 75s), please wait···',
+  )
+})
+
+it('stays normal for 0-9s first-token wait, switches to busy at 10s with pure seconds past 60s, and immediately recovers to rotating phrases on assistant/live-chunk', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-24T10:00:00.000Z'))
+  const t0 = Date.now()
+  const localeSource = createMockLocaleSource('zh')
+  const eventSource = createMockEventSource([
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: t0, data: { turn: 1 } } },
+    { type: 'event', event: { type: 'step/start', seq: 2, time: t0, data: { turn: 1, step: 1 } } },
+  ])
+  const RunningStatus = createRunningStatus(React, primitives, localeSource, {
+    rng: makeDeterministicRng(2026),
+  })
+
+  const view = render(React.createElement(RunningStatus, {
+    startTime: t0,
+    sessionId: 's-1',
+    eventSource,
+  }))
+
+  // 0..9s: normal opening copy, never busy.
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe('深度求索中')
+  act(() => { vi.advanceTimersByTime(9_000) })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe('深度求索中')
+  expect(view.container.querySelector('.tpcowork-running-duration')?.textContent).toBe('，用时 9秒 ···')
+
+  // Exactly 10s: enters busy mode with exact Chinese copy, keeps bot icon, drops normal duration suffix.
+  act(() => { vi.advanceTimersByTime(1_000) })
+  expect(view.container.querySelector('.tpcowork-running-icon svg')).not.toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).not.toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-duration')).toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 10 秒），请稍候···',
+  )
+  expect(view.container.querySelector('[role="status"]')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中，请稍候',
+  )
+
+  // Ticks smoothly every second and keeps pure integer seconds past 60s (e.g. 75s).
+  act(() => { vi.advanceTimersByTime(1_000) })
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 11 秒），请稍候···',
+  )
+  act(() => { vi.advanceTimersByTime(64_000) })
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 75 秒），请稍候···',
+  )
+
+  // Switching locale to English renders exact English busy copy and ARIA status.
+  act(() => { localeSource.setActive('en') })
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    'Intranet model capacity is busy, request queued (waited 75s), please wait···',
+  )
+  expect(view.container.querySelector('[role="status"]')?.textContent).toBe(
+    'Intranet model capacity is busy, request queued, please wait',
+  )
+  act(() => { localeSource.setActive('zh') })
+
+  // Receiving assistant/live-chunk immediately exits busy and resumes normal playful phrase rotation (turn >= 12s).
+  act(() => {
+    eventSource.append({
+      type: 'transient',
+      event: {
+        type: 'assistant/live-chunk',
+        seq: 2.5,
+        time: Date.now(),
+        data: { attemptId: 's-1:1', turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: '你好' } },
+      },
+    })
+  })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  const recoveredPhrase = view.container.querySelector('.tpcowork-running-phrase')?.textContent
+  expect([...RUNNING_PHRASES.zh.playful, ...RUNNING_PHRASES.zh.longWait, ...RUNNING_PHRASES.zh.tips]).toContain(recoveredPhrase)
+  expect(view.container.querySelector('.tpcowork-running-duration')?.textContent).toBe('，用时 1分15秒 ···')
+  expect(view.container.querySelector('[role="status"]')?.textContent).toBe('TP Cowork 正在处理中')
+})
+
+it('triggers busy after 10s of mid-stream silence and immediately recovers on the next chunk', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-24T10:05:00.000Z'))
+  const t0 = Date.now()
+  const localeSource = createMockLocaleSource('zh')
+  const eventSource = createMockEventSource([
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: t0, data: { turn: 1 } } },
+    { type: 'event', event: { type: 'step/start', seq: 2, time: t0, data: { turn: 1, step: 1 } } },
+  ])
+  const RunningStatus = createRunningStatus(React, primitives, localeSource, {
+    rng: makeDeterministicRng(77),
+  })
+  const view = render(React.createElement(RunningStatus, {
+    startTime: t0,
+    sessionId: 's-stream',
+    eventSource,
+  }))
+
+  // Stream chunks smoothly at t=2s, t=6s, t=12s -> never triggers busy while streaming.
+  for (const offset of [2_000, 4_000, 6_000]) {
+    act(() => { vi.advanceTimersByTime(offset) })
+    act(() => {
+      eventSource.append({
+        type: 'transient',
+        event: {
+          type: 'assistant/live-chunk',
+          seq: 2 + offset / 100_000,
+          time: Date.now(),
+          data: { attemptId: 's-stream:1', turn: 1, step: 1, chunk: { type: 'reasoning-delta', index: 0, text: '思考中' } },
+        },
+      })
+    })
+    expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  }
+
+  // Silence for 9s after last chunk (t=12s -> t=21s): still normal playful phrase.
+  act(() => { vi.advanceTimersByTime(9_000) })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  expect(RUNNING_PHRASES.zh.playful).toContain(view.container.querySelector('.tpcowork-running-phrase')?.textContent)
+
+  // Reaching 10s since last chunk (t=22s): enters busy with waited 10s (not turn total 22s).
+  act(() => { vi.advanceTimersByTime(1_000) })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).not.toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 10 秒），请稍候···',
+  )
+
+  // New chunk arrives at t=25s -> immediately recovers to normal state.
+  act(() => { vi.advanceTimersByTime(3_000) })
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 13 秒），请稍候···',
+  )
+  act(() => {
+    eventSource.append({
+      type: 'transient',
+      event: {
+        type: 'assistant/live-chunk',
+        seq: 2.9,
+        time: Date.now(),
+        data: { attemptId: 's-stream:1', turn: 1, step: 1, chunk: { type: 'text-delta', index: 1, text: '继续输出' } },
+      },
+    })
+  })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-duration')?.textContent).toBe('，用时 25秒 ···')
+})
+
+it('never false-positives during parallel multi-tool execution and counts only the fresh step wait afterwards', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-24T10:10:00.000Z'))
+  const t0 = Date.now()
+  const localeSource = createMockLocaleSource('zh')
+  const eventSource = createMockEventSource([
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: t0, data: { turn: 1 } } },
+    { type: 'event', event: { type: 'step/start', seq: 2, time: t0, data: { turn: 1, step: 1 } } },
+  ])
+  const RunningStatus = createRunningStatus(React, primitives, localeSource, {
+    rng: makeDeterministicRng(55),
+  })
+  const view = render(React.createElement(RunningStatus, {
+    startTime: t0,
+    sessionId: 's-tools',
+    eventSource,
+  }))
+
+  // Step 1 completes model response and dispatches two parallel tool calls at t=2s.
+  act(() => { vi.advanceTimersByTime(2_000) })
+  act(() => {
+    eventSource.append({
+      type: 'event',
+      event: { type: 'assistant/message', seq: 3, time: Date.now(), surfaceOp: 'append', data: { turn: 1, step: 1 } },
+    })
+    eventSource.append({
+      type: 'event',
+      event: { type: 'tool/call', seq: 4, time: Date.now(), data: { turn: 1, step: 1, callId: 'call-a', name: 'read', arguments: '{}' } },
+    })
+    eventSource.append({
+      type: 'event',
+      event: { type: 'tool/call', seq: 5, time: Date.now(), data: { turn: 1, step: 1, callId: 'call-b', name: 'bash', arguments: '{}' } },
+    })
+  })
+
+  // Tool A finishes after 8s, Tool B keeps running another 15s (total tool time 23s > 10s) -> never busy!
+  act(() => { vi.advanceTimersByTime(8_000) })
+  act(() => {
+    eventSource.append({
+      type: 'event',
+      event: {
+        type: 'tool/result',
+        seq: 6,
+        time: Date.now(),
+        surfaceOp: 'append',
+        data: { turn: 1, step: 1, message: { source: { callId: 'call-a' }, content: [] } },
+      },
+    })
+  })
+  act(() => { vi.advanceTimersByTime(15_000) })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-duration')?.textContent).toBe('，用时 25秒 ···')
+
+  // Tool B finishes at t=25s, step 1 closes, and step 2 starts waiting for model at t=25s.
+  act(() => {
+    eventSource.append({
+      type: 'event',
+      event: {
+        type: 'tool/result',
+        seq: 7,
+        time: Date.now(),
+        surfaceOp: 'append',
+        data: { turn: 1, step: 1, message: { source: { callId: 'call-b' }, content: [] } },
+      },
+    })
+    eventSource.append({
+      type: 'event',
+      event: { type: 'step/end', seq: 8, time: Date.now(), data: { turn: 1, step: 1 } },
+    })
+    eventSource.append({
+      type: 'event',
+      event: { type: 'step/start', seq: 9, time: Date.now(), data: { turn: 1, step: 2 } },
+    })
+  })
+
+  // 9s into step 2 wait (t=34s): still normal playful phrase.
+  act(() => { vi.advanceTimersByTime(9_000) })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+
+  // 10s into step 2 wait (t=35s): triggers busy counting ONLY step 2 wait (10s, NOT turn total 35s).
+  act(() => { vi.advanceTimersByTime(1_000) })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).not.toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 10 秒），请稍候···',
+  )
+})
+
+it('excludes pendingInteraction, active expert workflow runs, and active compaction runs from busy detection', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-24T10:20:00.000Z'))
+  const t0 = Date.now()
+  const localeSource = createMockLocaleSource('zh')
+  const RunningStatus = createRunningStatus(React, primitives, localeSource, {
+    rng: makeDeterministicRng(33),
+  })
+
+  // 1) pendingInteraction suppresses busy even when open step >= 10s, and clears busy if it arrives mid-wait.
+  const pendingEventSource = createMockEventSource([
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: t0, data: { turn: 1 } } },
+    { type: 'event', event: { type: 'step/start', seq: 2, time: t0, data: { turn: 1, step: 1 } } },
+  ])
+  const sessionStatus = createMockSessionStatusHook({ 's-approval': { key: 'req-1', kind: 'approval', sessionId: 's-approval' } })
+  const approvalView = render(React.createElement(RunningStatus, {
+    startTime: t0,
+    sessionId: 's-approval',
+    eventSource: pendingEventSource,
+    useSessionStatus: sessionStatus.useSessionStatus,
+  }))
+  act(() => { vi.advanceTimersByTime(15_000) })
+  expect(approvalView.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  approvalView.unmount()
+
+  // 2) Active tool-workflow/run-start (expert team run) > 10s never triggers busy.
+  const workflowStart = Date.now()
+  const workflowEventSource = createMockEventSource([
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: workflowStart, data: { turn: 1 } } },
+    { type: 'event', event: { type: 'tool-workflow/run-start', seq: 2, time: workflowStart, data: { runId: 'wf-1', name: '资产研究队' } } },
+    // Even if a step were open alongside an unclosed workflow run, activeWorkflows still excludes busy.
+    { type: 'event', event: { type: 'step/start', seq: 3, time: workflowStart, data: { turn: 1, step: 1 } } },
+  ])
+  const workflowView = render(React.createElement(RunningStatus, {
+    startTime: workflowStart,
+    sessionId: 's-workflow',
+    eventSource: workflowEventSource,
+  }))
+  act(() => { vi.advanceTimersByTime(20_000) })
+  expect(workflowView.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  workflowView.unmount()
+
+  // 3) Active compaction/start > 10s never triggers busy.
+  const compactStart = Date.now()
+  const compactEventSource = createMockEventSource([
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: compactStart, data: { turn: 1 } } },
+    { type: 'event', event: { type: 'step/start', seq: 2, time: compactStart, data: { turn: 1, step: 1 } } },
+    { type: 'event', event: { type: 'compaction/start', seq: 3, time: compactStart, data: { compactionId: 'cmp-1' } } },
+  ])
+  const compactView = render(React.createElement(RunningStatus, {
+    startTime: compactStart,
+    sessionId: 's-compact',
+    eventSource: compactEventSource,
+  }))
+  act(() => { vi.advanceTimersByTime(20_000) })
+  expect(compactView.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  compactView.unmount()
+})
+
+it('accumulates wait time continuously across same-step llm/retry without resetting or flickering', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-24T10:30:00.000Z'))
+  const t0 = Date.now()
+  const localeSource = createMockLocaleSource('zh')
+  const eventSource = createMockEventSource([
+    { type: 'event', event: { type: 'turn/start', seq: 1, time: t0, data: { turn: 1 } } },
+    { type: 'event', event: { type: 'step/start', seq: 2, time: t0, data: { turn: 1, step: 1 } } },
+  ])
+  const RunningStatus = createRunningStatus(React, primitives, localeSource, {
+    rng: makeDeterministicRng(11),
+  })
+  const view = render(React.createElement(RunningStatus, {
+    startTime: t0,
+    sessionId: 's-retry',
+    eventSource,
+  }))
+
+  // Attempt fails at t=5s, schedules retry backoff, retry starts at t=8s -> reaches 10s continuously at t=10s!
+  act(() => { vi.advanceTimersByTime(5_000) })
+  act(() => {
+    eventSource.settleAssistant('s-retry:1', {
+      type: 'event',
+      event: { type: 'assistant/attempt', seq: 3, time: Date.now(), data: { turn: 1, step: 1, stream: [] } },
+    })
+    eventSource.append({
+      type: 'event',
+      event: { type: 'llm/retry', seq: 4, time: Date.now(), data: { retryId: 'r-1', turn: 1, step: 1, retry: 1, delayMs: 3000 } },
+    })
+  })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+
+  act(() => { vi.advanceTimersByTime(3_000) })
+  act(() => {
+    eventSource.append({
+      type: 'event',
+      event: { type: 'llm/retry-started', seq: 5, time: Date.now(), data: { retryId: 'r-1', turn: 1, step: 1, retry: 1 } },
+    })
+  })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+
+  // At t=10s (only 2s after retry-started, 10s total from step/start): smoothly enters busy at 10s.
+  act(() => { vi.advanceTimersByTime(2_000) })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).not.toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 10 秒），请稍候···',
+  )
+
+  // A second retry at t=14s does NOT flicker back to normal or reset the counter.
+  act(() => { vi.advanceTimersByTime(4_000) })
+  act(() => {
+    eventSource.append({
+      type: 'event',
+      event: { type: 'llm/retry', seq: 6, time: Date.now(), data: { retryId: 'r-1', turn: 1, step: 1, retry: 2, delayMs: 4000 } },
+    })
+  })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).not.toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 14 秒），请稍候···',
+  )
+})
+
+it('restores accurate busy wait timing on session switch / eventSource replace replay and ignores pre-seed crash artifacts', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-24T10:40:30.000Z'))
+  const now = Date.now()
+  const localeSource = createMockLocaleSource('zh')
+  const RunningStatus = createRunningStatus(React, primitives, localeSource, {
+    rng: makeDeterministicRng(88),
+  })
+
+  // Case 1: Switching into a session whose step/start happened 24s ago (after a prior crashed workflow before session/end-seed).
+  const eventSource = createMockEventSource([
+    { type: 'event', event: { type: 'tool-workflow/run-start', seq: 1, time: now - 120_000, data: { runId: 'stale-wf' } } },
+    { type: 'event', event: { type: 'session/end-seed', seq: 2, time: now - 100_000, data: {} } },
+    { type: 'event', event: { type: 'turn/start', seq: 3, time: now - 25_000, data: { turn: 2 } } },
+    { type: 'event', event: { type: 'step/start', seq: 4, time: now - 24_000, data: { turn: 2, step: 1 } } },
+  ])
+  const view = render(React.createElement(RunningStatus, {
+    startTime: now - 25_000,
+    sessionId: 's-reattach',
+    eventSource,
+  }))
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).not.toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.classList.contains('tpcowork-running-phrase--entering')).toBe(false)
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 24 秒），请稍候···',
+  )
+
+  // Case 2: Live replace event switches window to a step that started 6s ago -> exits busy and enters busy 4s later.
+  act(() => {
+    eventSource.replace([
+      { type: 'event', event: { type: 'turn/start', seq: 10, time: now - 6_000, data: { turn: 3 } } },
+      { type: 'event', event: { type: 'step/start', seq: 11, time: now - 6_000, data: { turn: 3, step: 1 } } },
+    ])
+  })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  act(() => { vi.advanceTimersByTime(3_000) })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  act(() => { vi.advanceTimersByTime(1_000) })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).not.toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe(
+    '当前内网模型算力繁忙，请求排队中（已等待 10 秒），请稍候···',
+  )
+})
+
+it('safely degrades to normal state when eventSource is absent and verifies tracker edge cases directly', () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-24T10:50:00.000Z'))
+  const t0 = Date.now()
+  const localeSource = createMockLocaleSource('zh')
+  const RunningStatus = createRunningStatus(React, primitives, localeSource, {
+    rng: makeDeterministicRng(19),
+  })
+
+  // No eventSource / no getEventSource -> stays completely normal past 10s, 12s, and 42s.
+  const view = render(React.createElement(RunningStatus, { startTime: t0 }))
+  act(() => { vi.advanceTimersByTime(10_000) })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  expect(view.container.querySelector('.tpcowork-running-phrase')?.textContent).toBe('深度求索中')
+  act(() => { vi.advanceTimersByTime(2_000) })
+  expect(view.container.querySelector('.tpcowork-running-status--busy')).toBeNull()
+  expect(RUNNING_PHRASES.zh.playful).toContain(view.container.querySelector('.tpcowork-running-phrase')?.textContent)
+
+  // Direct pure-function check: mid-stream retry shifts anchor to last chunk time instead of jumping to step/start.
+  const state = createModelWaitState()
+  foldModelWaitEvent(state, { type: 'step/start', time: 1_000, data: { turn: 1, step: 1 } })
+  expect(getModelWaitAnchor(state)).toBe(1_000)
+  foldModelWaitEvent(state, {
+    type: 'assistant/live-chunk',
+    time: 20_000,
+    data: { turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: '部分内容' } },
+  })
+  expect(getModelWaitAnchor(state)).toBe(20_000)
+  foldModelWaitEvent(state, { type: 'llm/retry', time: 20_500, data: { turn: 1, step: 1, retry: 1 } })
+  expect(getModelWaitAnchor(state)).toBe(20_000)
+
+  // Direct tracker check with undefined/null eventSource.
+  expect(createModelWaitTracker(null).sync()).toBeNull()
 })

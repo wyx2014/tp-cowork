@@ -1,7 +1,8 @@
-/** Witty running-status phrase rotation, bot icon, and elapsed timer for conversation.chat.running-status. */
+/** Witty running-status phrase rotation, model wait detection, bot icon, and elapsed timer for conversation.chat.running-status. */
 export const RUNNING_INITIAL_HOLD_MS = 12000;
 export const RUNNING_PHRASE_INTERVAL_MS = 30000;
 export const RUNNING_CLOCK_INTERVAL_MS = 1000;
+export const RUNNING_BUSY_THRESHOLD_MS = 10000;
 
 export const RUNNING_INITIAL_COPY = Object.freeze({
   zh: '深度求索中',
@@ -155,6 +156,258 @@ export function formatRunningDurationSuffix(startTime, now, localeId, phase = 'p
 }
 
 /**
+ * Format waited milliseconds as a positive integer second count (>= 1).
+ * Kept in pure seconds even past 60s so busy copy matches `已等待 X 秒` / `waited Xs`.
+ */
+export function formatRunningWaitSeconds(waitStartTime, now) {
+  const delta = Number.isFinite(now - waitStartTime) ? now - waitStartTime : 1000;
+  return Math.max(1, Math.floor(Math.max(1000, delta) / 1000));
+}
+
+/** Format the unified intranet model-capacity busy message for the active locale. */
+export function formatRunningBusyMessage(waitStartTime, now, localeId, t) {
+  const lang = resolveRunningStatusLocale(localeId);
+  const seconds = formatRunningWaitSeconds(waitStartTime, now);
+  const translated = typeof t === 'function' ? t('runningStatusBusy', { seconds }) : '';
+  if (translated && translated !== 'runningStatusBusy') {
+    return translated.replaceAll('{seconds}', String(seconds));
+  }
+  if (lang === 'zh') {
+    return `当前内网模型算力繁忙，请求排队中（已等待 ${seconds} 秒），请稍候\u00b7\u00b7\u00b7`;
+  }
+  return `Intranet model capacity is busy, request queued (waited ${seconds}s), please wait\u00b7\u00b7\u00b7`;
+}
+
+/** Whether an assistant/live-chunk payload represents active model output rather than terminal metadata. */
+function isRunningStatusLiveModelChunk(chunk) {
+  if (!chunk || typeof chunk !== 'object') return false;
+  switch (chunk.type) {
+    case 'usage':
+    case 'finish':
+      return false;
+    case 'text-delta':
+    case 'reasoning-delta':
+      return typeof chunk.text === 'string' && chunk.text.length > 0;
+    case 'tool-call-delta':
+      return (typeof chunk.argumentsDelta === 'string' && chunk.argumentsDelta.length > 0)
+        || (typeof chunk.name === 'string' && chunk.name.length > 0);
+    case 'block-start':
+    case 'block-end':
+    default:
+      return true;
+  }
+}
+
+/** Create an empty incremental model-wait state machine for one Session event stream. */
+export function createModelWaitState() {
+  return {
+    openTurn: null,
+    openStep: null,
+    assistantSettled: false,
+    hadChunkInStep: false,
+    lastChunkTime: null,
+    activeToolCalls: new Set(),
+    activeWorkflows: new Set(),
+    activeCompactions: new Set(),
+  };
+}
+
+/**
+ * Fold one Session event (or SessionEventLikeEntry wrapper) into the model-wait state.
+ * Preserves step/start wait anchors across same-step retries, tracks parallel tool calls
+ * by callId, and excludes workflow/compaction/settled-assistant phases.
+ */
+export function foldModelWaitEvent(state, rawEntry, fallbackNow = Date.now()) {
+  const event = rawEntry && typeof rawEntry === 'object' && 'event' in rawEntry ? rawEntry.event : rawEntry;
+  if (!event || typeof event !== 'object' || typeof event.type !== 'string') return state;
+  const data = event.data && typeof event.data === 'object' ? event.data : {};
+  const time = typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : fallbackNow;
+
+  switch (event.type) {
+    case 'session/end-seed':
+      state.openTurn = null;
+      state.openStep = null;
+      state.assistantSettled = false;
+      state.hadChunkInStep = false;
+      state.lastChunkTime = null;
+      state.activeToolCalls.clear();
+      state.activeWorkflows.clear();
+      state.activeCompactions.clear();
+      return state;
+    case 'turn/start':
+      if (typeof data.turn === 'number') state.openTurn = data.turn;
+      state.openStep = null;
+      state.assistantSettled = false;
+      state.hadChunkInStep = false;
+      state.lastChunkTime = null;
+      state.activeToolCalls.clear();
+      state.activeCompactions.clear();
+      return state;
+    case 'turn/end':
+      if (state.openTurn === null || data.turn === undefined || data.turn === state.openTurn) {
+        state.openTurn = null;
+        state.openStep = null;
+        state.assistantSettled = false;
+        state.hadChunkInStep = false;
+        state.lastChunkTime = null;
+        state.activeToolCalls.clear();
+        state.activeCompactions.clear();
+      }
+      if (data.reason?.kind === 'interrupted' || data.reason?.kind === 'forked') {
+        state.activeWorkflows.clear();
+      }
+      return state;
+    case 'step/start':
+      if (typeof data.turn === 'number' && typeof data.step === 'number') {
+        state.openTurn = data.turn;
+        state.openStep = { turn: data.turn, step: data.step, startTime: time, waitAnchorTime: time };
+        state.assistantSettled = false;
+        state.hadChunkInStep = false;
+        state.lastChunkTime = null;
+        state.activeToolCalls.clear();
+      }
+      return state;
+    case 'step/end':
+      if (state.openStep !== null
+        && (data.turn === undefined || data.turn === state.openStep.turn)
+        && (data.step === undefined || data.step === state.openStep.step)) {
+        state.openStep = null;
+        state.assistantSettled = false;
+        state.hadChunkInStep = false;
+        state.lastChunkTime = null;
+        state.activeToolCalls.clear();
+      }
+      return state;
+    case 'assistant/live-chunk':
+      if (state.openStep !== null
+        && !state.assistantSettled
+        && data.turn === state.openStep.turn
+        && data.step === state.openStep.step
+        && isRunningStatusLiveModelChunk(data.chunk)) {
+        state.hadChunkInStep = true;
+        state.lastChunkTime = state.lastChunkTime === null ? time : Math.max(state.lastChunkTime, time);
+      }
+      return state;
+    case 'assistant/message':
+      if ((event.surfaceOp === undefined || event.surfaceOp === 'append')
+        && state.openStep !== null
+        && data.turn === state.openStep.turn
+        && data.step === state.openStep.step) {
+        state.assistantSettled = true;
+        state.lastChunkTime = null;
+      }
+      return state;
+    case 'assistant/attempt':
+    case 'llm/retry':
+      if (state.openStep !== null
+        && !state.assistantSettled
+        && (data.turn === undefined || data.turn === state.openStep.turn)
+        && (data.step === undefined || data.step === state.openStep.step)) {
+        // Keep step/start wait anchor on pre-first-token retry; only shift anchor when prior streaming broke mid-flight.
+        if (state.hadChunkInStep) {
+          state.openStep = { ...state.openStep, waitAnchorTime: state.lastChunkTime ?? time };
+          state.hadChunkInStep = false;
+        }
+        state.lastChunkTime = null;
+      }
+      return state;
+    case 'llm/retry-started':
+      return state;
+    case 'tool/call':
+      if (data.callId !== undefined && data.callId !== null && String(data.callId) !== '') {
+        state.activeToolCalls.add(String(data.callId));
+      }
+      return state;
+    case 'tool/result': {
+      const callId = data.message?.source?.callId ?? data.callId;
+      if (callId !== undefined && callId !== null && String(callId) !== '') {
+        state.activeToolCalls.delete(String(callId));
+      }
+      return state;
+    }
+    case 'tool-workflow/run-start':
+      state.activeWorkflows.add(data.runId !== undefined && data.runId !== null ? String(data.runId) : 'default');
+      return state;
+    case 'tool-workflow/run-end':
+      if (data.runId !== undefined && data.runId !== null) state.activeWorkflows.delete(String(data.runId));
+      else state.activeWorkflows.clear();
+      return state;
+    case 'compaction/start':
+      state.activeCompactions.add(data.compactionId !== undefined && data.compactionId !== null ? String(data.compactionId) : 'default');
+      return state;
+    case 'compaction/end':
+      if (data.compactionId !== undefined && data.compactionId !== null) state.activeCompactions.delete(String(data.compactionId));
+      else state.activeCompactions.clear();
+      return state;
+    default:
+      return state;
+  }
+}
+
+/**
+ * Return the active model-wait anchor timestamp when the session is genuinely waiting
+ * on a silent model response (first token, retry, or mid-stream stall), or null otherwise.
+ */
+export function getModelWaitAnchor(state, hasPendingInteraction = false) {
+  if (!state || hasPendingInteraction) return null;
+  if (state.activeWorkflows.size > 0) return null;
+  if (state.activeCompactions.size > 0) return null;
+  if (state.activeToolCalls.size > 0) return null;
+  if (state.openStep === null || state.assistantSettled) return null;
+  return state.lastChunkTime ?? state.openStep.waitAnchorTime;
+}
+
+/**
+ * Create an incremental reader over a DSH SessionEventSource.
+ * Uses O(1) folding on contiguous `append`/`settle-assistant` revisions and replays
+ * `snapshot.entries` on `replace`, `prepend`, or skipped revisions.
+ */
+export function createModelWaitTracker(eventSource) {
+  let state = createModelWaitState();
+  let lastRevision = null;
+
+  const replay = (entries) => {
+    state = createModelWaitState();
+    const fallbackNow = Date.now();
+    if (Array.isArray(entries)) {
+      for (const entry of entries) foldModelWaitEvent(state, entry, fallbackNow);
+    }
+  };
+
+  const sync = () => {
+    if (!eventSource || typeof eventSource.getSnapshot !== 'function') return null;
+    const snapshot = eventSource.getSnapshot();
+    if (!snapshot || typeof snapshot !== 'object') return null;
+    const revision = snapshot.revision;
+    if (lastRevision !== null && revision === lastRevision) {
+      return getModelWaitAnchor(state, false);
+    }
+    const change = snapshot.change;
+    const contiguous = lastRevision !== null && typeof revision === 'number' && revision === lastRevision + 1;
+    if (contiguous && change?.kind === 'append' && Array.isArray(change.entries)) {
+      const fallbackNow = Date.now();
+      for (const entry of change.entries) foldModelWaitEvent(state, entry, fallbackNow);
+    } else if (contiguous && change?.kind === 'settle-assistant') {
+      if (change.entry) {
+        foldModelWaitEvent(state, change.entry, Date.now());
+      } else if (state.openStep !== null && !state.assistantSettled) {
+        state.lastChunkTime = null;
+      }
+    } else {
+      replay(snapshot.entries);
+    }
+    lastRevision = typeof revision === 'number' ? revision : null;
+    return getModelWaitAnchor(state, false);
+  };
+
+  sync();
+  return {
+    sync,
+    getState: () => state,
+  };
+}
+
+/**
  * Fisher-Yates shuffle bag that retains state across refills and prevents the first
  * item of a new bag from repeating the last item of the previous bag.
  */
@@ -276,7 +529,8 @@ function renderRunningBotIcon(h) {
 
 /**
  * Create the React component registered into `conversation.chat.running-status`.
- * Renders the animated TP Cowork bot icon alongside the opening copy, rotating phrases, and elapsed clock.
+ * Renders the animated TP Cowork bot icon alongside the opening copy, rotating phrases,
+ * elapsed clock, and transparent intranet model-busy notice when waiting >= 10s on model output.
  */
 export function createRunningStatus(React, primitives, localeSource, options = {}) {
   const h = React.createElement;
@@ -284,6 +538,7 @@ export function createRunningStatus(React, primitives, localeSource, options = {
   const initialHoldMs = options.initialHoldMs ?? RUNNING_INITIAL_HOLD_MS;
   const rotateIntervalMs = options.rotateIntervalMs ?? RUNNING_PHRASE_INTERVAL_MS;
   const clockIntervalMs = options.clockIntervalMs ?? RUNNING_CLOCK_INTERVAL_MS;
+  const busyThresholdMs = options.busyThresholdMs ?? RUNNING_BUSY_THRESHOLD_MS;
   const readActiveLocale = () => {
     const active = localeSource?.getSnapshot?.()?.active ?? localeSource?.getLocale?.()?.active;
     if (typeof active === 'string' && active) return active;
@@ -292,9 +547,35 @@ export function createRunningStatus(React, primitives, localeSource, options = {
   };
   const subscribeLocale = listener => (typeof localeSource?.subscribe === 'function' ? localeSource.subscribe(listener) : () => {});
 
-  return React.memo(function TPCoworkRunningStatus({ startTime, locale: localeProp, t }) {
+  return React.memo(function TPCoworkRunningStatus({
+    startTime,
+    locale: localeProp,
+    t,
+    sessionId,
+    useSessionStatus,
+    eventSource: eventSourceProp,
+    getEventSource,
+  }) {
     const subscribedLocale = React.useSyncExternalStore(subscribeLocale, readActiveLocale, readActiveLocale);
     const lang = resolveRunningStatusLocale(localeProp ?? subscribedLocale);
+    const fallbackUseSessionStatus = React.useCallback(() => undefined, []);
+    const readSessionStatus = typeof useSessionStatus === 'function' ? useSessionStatus : fallbackUseSessionStatus;
+    const pendingInteraction = readSessionStatus(snapshot => (
+      sessionId === undefined || !snapshot || typeof snapshot.get !== 'function'
+        ? undefined
+        : snapshot.get(sessionId)?.pendingInteraction
+    ));
+    const hasPendingInteraction = pendingInteraction !== undefined && pendingInteraction !== null;
+    const resolvedEventSource = eventSourceProp ?? (typeof getEventSource === 'function' ? getEventSource() : undefined);
+
+    const trackerRef = React.useRef(null);
+    if (trackerRef.current === null || trackerRef.current.source !== resolvedEventSource) {
+      trackerRef.current = {
+        source: resolvedEventSource,
+        tracker: resolvedEventSource ? createModelWaitTracker(resolvedEventSource) : null,
+      };
+    }
+
     const mountTimeRef = React.useRef(Date.now());
     const lastDefinedStartTimeRef = React.useRef(startTime);
     const [turnEpoch, setTurnEpoch] = React.useState(0);
@@ -305,6 +586,90 @@ export function createRunningStatus(React, primitives, localeSource, options = {
       }
       return { phase: 'initial', round: null, entering: false };
     });
+    const [waitView, setWaitView] = React.useState(() => {
+      const tracker = trackerRef.current?.tracker;
+      if (!tracker || hasPendingInteraction) return { waitAnchor: null, isBusy: false };
+      const anchor = tracker.sync();
+      if (anchor === null) return { waitAnchor: null, isBusy: false };
+      return { waitAnchor: anchor, isBusy: Math.max(0, Date.now() - anchor) >= busyThresholdMs };
+    });
+    const waitViewRef = React.useRef(waitView);
+    waitViewRef.current = waitView;
+    const [busyEntering, setBusyEntering] = React.useState(false);
+
+    React.useEffect(() => {
+      const tracker = trackerRef.current?.tracker;
+      let thresholdTimer = null;
+      const clearThresholdTimer = () => {
+        if (thresholdTimer !== null) {
+          clearTimeout(thresholdTimer);
+          thresholdTimer = null;
+        }
+      };
+      const reconcile = (allowEnterAnimation) => {
+        clearThresholdTimer();
+        if (!tracker || hasPendingInteraction) {
+          if (waitViewRef.current.isBusy || waitViewRef.current.waitAnchor !== null) {
+            const next = { waitAnchor: null, isBusy: false };
+            waitViewRef.current = next;
+            setBusyEntering(false);
+            setWaitView(next);
+          }
+          return;
+        }
+        const nowMs = Date.now();
+        const anchor = tracker.sync();
+        if (anchor === null) {
+          if (waitViewRef.current.isBusy || waitViewRef.current.waitAnchor !== null) {
+            const next = { waitAnchor: null, isBusy: false };
+            waitViewRef.current = next;
+            setBusyEntering(false);
+            setWaitView(next);
+          }
+          return;
+        }
+        const elapsed = Math.max(0, nowMs - anchor);
+        if (elapsed >= busyThresholdMs) {
+          const wasBusy = waitViewRef.current.isBusy;
+          if (!wasBusy || waitViewRef.current.waitAnchor !== anchor) {
+            const next = { waitAnchor: anchor, isBusy: true };
+            waitViewRef.current = next;
+            if (!wasBusy) {
+              setNow(nowMs);
+              setBusyEntering(allowEnterAnimation);
+            }
+            setWaitView(next);
+          }
+          return;
+        }
+        if (waitViewRef.current.isBusy) {
+          const next = { waitAnchor: anchor, isBusy: false };
+          waitViewRef.current = next;
+          setNow(nowMs);
+          setBusyEntering(false);
+          setWaitView(next);
+        } else {
+          waitViewRef.current = { waitAnchor: anchor, isBusy: false };
+        }
+        const remaining = Math.max(0, busyThresholdMs - elapsed);
+        thresholdTimer = setTimeout(() => {
+          thresholdTimer = null;
+          reconcile(true);
+        }, remaining);
+      };
+
+      reconcile(false);
+      if (!tracker || typeof resolvedEventSource?.subscribe !== 'function') {
+        return clearThresholdTimer;
+      }
+      const unsubscribe = resolvedEventSource.subscribe(() => {
+        reconcile(true);
+      });
+      return () => {
+        unsubscribe();
+        clearThresholdTimer();
+      };
+    }, [resolvedEventSource, hasPendingInteraction, busyThresholdMs]);
 
     React.useEffect(() => {
       if (startTime === undefined) return;
@@ -354,40 +719,56 @@ export function createRunningStatus(React, primitives, localeSource, options = {
       return () => { clearInterval(timer); };
     }, [display.phase, turnEpoch]);
 
+    const isBusy = !hasPendingInteraction && waitView.isBusy && waitView.waitAnchor !== null;
+
     React.useEffect(() => {
-      if (startTime === undefined) return undefined;
+      if (startTime === undefined && !isBusy) return undefined;
       setNow(Date.now());
       const timer = setInterval(() => { setNow(Date.now()); }, clockIntervalMs);
       return () => { clearInterval(timer); };
-    }, [startTime]);
+    }, [startTime, isBusy, waitView.waitAnchor, clockIntervalMs]);
 
     const isInitial = display.phase === 'initial' || display.round === null;
     const translatedInitial = typeof t === 'function' ? t('runningStatusInitial') : '';
     const initialText = translatedInitial && translatedInitial !== 'runningStatusInitial'
       ? translatedInitial
       : RUNNING_INITIAL_COPY[lang];
-    const phrase = isInitial ? initialText : display.round.phrases[lang];
-    const phraseKey = isInitial ? 'initial' : display.round.phraseSeq;
-    const phraseClassName = !isInitial && display.entering
-      ? 'tpcowork-running-phrase tpcowork-running-phrase--entering'
-      : 'tpcowork-running-phrase';
-    const durationSuffix = formatRunningDurationSuffix(
-      startTime,
-      now,
-      lang,
-      isInitial ? 'initial' : 'phrase',
-    );
-    const translatedStatus = typeof t === 'function' ? t('runningStatusAriaLabel') : '';
-    const fallbackStatus = lang === 'zh' ? 'TP Cowork 正在处理中' : 'TP Cowork is working';
-    const ariaStatus = translatedStatus && translatedStatus !== 'runningStatusAriaLabel'
+    const phrase = isBusy
+      ? formatRunningBusyMessage(waitView.waitAnchor, now, lang, t)
+      : (isInitial ? initialText : display.round.phrases[lang]);
+    const phraseKey = isBusy ? 'busy' : (isInitial ? 'initial' : display.round.phraseSeq);
+    const phraseClassName = isBusy
+      ? (busyEntering
+          ? 'tpcowork-running-phrase tpcowork-running-phrase--busy tpcowork-running-phrase--entering'
+          : 'tpcowork-running-phrase tpcowork-running-phrase--busy')
+      : (!isInitial && display.entering
+          ? 'tpcowork-running-phrase tpcowork-running-phrase--entering'
+          : 'tpcowork-running-phrase');
+    const durationSuffix = isBusy
+      ? null
+      : formatRunningDurationSuffix(
+          startTime,
+          now,
+          lang,
+          isInitial ? 'initial' : 'phrase',
+        );
+    const statusKey = isBusy ? 'runningStatusBusyAriaLabel' : 'runningStatusAriaLabel';
+    const translatedStatus = typeof t === 'function' ? t(statusKey) : '';
+    const fallbackStatus = isBusy
+      ? (lang === 'zh' ? '当前内网模型算力繁忙，请求排队中，请稍候' : 'Intranet model capacity is busy, request queued, please wait')
+      : (lang === 'zh' ? 'TP Cowork 正在处理中' : 'TP Cowork is working');
+    const ariaStatus = translatedStatus && translatedStatus !== statusKey
       ? translatedStatus
       : fallbackStatus;
+    const statusClassName = isBusy
+      ? 'tpcowork-running-status tpcowork-running-status--busy'
+      : 'tpcowork-running-status';
 
     return h(React.Fragment, null,
       renderRunningBotIcon(h),
       h(primitives.TextShimmer, {
         active: true,
-        className: 'tpcowork-running-status',
+        className: statusClassName,
         contentClassName: 'tpcowork-running-content',
       },
       h(primitives.TextShimmer, {

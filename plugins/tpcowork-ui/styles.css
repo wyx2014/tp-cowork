@@ -3256,6 +3256,7 @@ body[data-tpcowork-ui] .tpcowork-running-content {
 
 body[data-tpcowork-ui] .tpcowork-running-phrase {
   min-width: 0;
+  overflow-wrap: break-word;
 }
 
 body[data-tpcowork-ui] .tpcowork-running-phrase--entering {
