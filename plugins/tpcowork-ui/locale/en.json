@@ -362,6 +362,8 @@
     "forceUpdateViewNotes": "What's new",
     "forceUpdateHideNotes": "Hide details",
     "runningStatusInitial": "Deep diving",
-    "runningStatusAriaLabel": "TP Cowork is working"
+    "runningStatusAriaLabel": "TP Cowork is working",
+    "runningStatusBusy": "Intranet model capacity is busy, request queued (waited {seconds}s), please wait···",
+    "runningStatusBusyAriaLabel": "Intranet model capacity is busy, request queued, please wait"
   }
 }

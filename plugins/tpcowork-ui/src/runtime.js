@@ -526,7 +526,12 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
       }, 'tpcowork: presentation styles');
       const RunningStatus = createRunningStatus(React, primitives, ctx.locale);
       ctx.slots.inject('conversation.chat.running-status', () => ctx.slots.register({
-        name: 'conversation.chat.running-status', priority: 50, locale: 'tpcowork',
+        name: 'conversation.chat.running-status',
+        priority: 50,
+        locale: 'tpcowork',
+        inject: sessionId => ({
+          getEventSource: () => ctx.get('sessions')?.binding(sessionId)?.eventSource,
+        }),
       }, RunningStatus));
       for (const [name, Component] of [
         ['sidebar.brand.name', Brand],

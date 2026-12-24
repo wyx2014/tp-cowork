@@ -362,6 +362,8 @@
     "forceUpdateViewNotes": "查看本次更新内容",
     "forceUpdateHideNotes": "收起更新内容",
     "runningStatusInitial": "深度求索中",
-    "runningStatusAriaLabel": "TP Cowork 正在处理中"
+    "runningStatusAriaLabel": "TP Cowork 正在处理中",
+    "runningStatusBusy": "当前内网模型算力繁忙，请求排队中（已等待 {seconds} 秒），请稍候···",
+    "runningStatusBusyAriaLabel": "当前内网模型算力繁忙，请求排队中，请稍候"
   }
 }
