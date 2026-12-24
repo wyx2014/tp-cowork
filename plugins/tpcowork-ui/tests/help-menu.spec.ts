@@ -332,3 +332,124 @@ it('renders distinct UI error copy for 404/unsupported, 413/payload-too-large, 5
     })
   }
 })
+
+it('portals workspace help menu into all 5 header/breadcrumb targets in priority order, ignores task card actions, and falls back to floating', async () => {
+  const HelpMenu = createHelpMenu(React, createPortal, primitives, 'data:image/png;base64,AA==', 'frame', {
+    FloatingToastStack: () => null,
+    successDuration: 3500,
+  }, productVersion)
+  const snapshot = { status: 'signed_in', phase: 'idle', user: { id: 'u-flow' } }
+  const account = { subscribe: () => () => {}, getSnapshot: () => snapshot }
+
+  const style = document.createElement('style')
+  style.id = 'tpcowork-ui-test-styles'
+  // Load competing toolbox & automation button rules before plugin styles to verify trigger specificity protection.
+  style.textContent = `
+    .tp-toolbox button { min-height: 36px; padding: 0 14px; border-radius: 8px; }
+    .tp-toolbox-heading-actions button { height: 32px; min-height: 32px; padding: 0 12px; }
+    .tp-toolbox .tp-toolbox-breadcrumb button { min-height: 24px; padding: 0; border-radius: 0; }
+    .tp-automation button { min-height: 36px; padding: 0 14px; border-radius: 8px; }
+    .tp-automation .tp-auto-breadcrumb button { min-height: 24px; padding: 0; border-radius: 0; }
+    ${pluginStyles}
+  `
+  document.head.append(style)
+
+  const frame = document.createElement('div')
+  frame.className = 'frame'
+  const center = document.createElement('div')
+  center.className = 'center'
+  const overlay = document.createElement('div')
+  overlay.setAttribute('data-shell-overlay', '')
+  frame.append(center, overlay)
+  document.body.append(frame)
+
+  try {
+    render(React.createElement(HelpMenu, {
+      t: translator(zh.ui),
+      submitFeedback: vi.fn(),
+      attachFeedbackIssue: vi.fn(),
+      listFeedbackIssues: vi.fn(),
+      account,
+      desktop: {},
+      workspace: true,
+    }), { container: overlay })
+
+    const helpWrap = () => frame.querySelector<HTMLElement>('.tpcowork-help-workspace')!
+    const helpBtn = () => frame.querySelector<HTMLButtonElement>('button.tpcowork-help-trigger')!
+
+    // 1) No mount container -> renders in-place inside overlay with .tpcowork-help-floating.
+    expect(overlay.contains(helpWrap())).toBe(true)
+    expect(helpWrap().classList.contains('tpcowork-help-floating')).toBe(true)
+    expect(pluginStyles).toContain('html[data-windows-titlebar] .tpcowork-help-floating {\n  top: calc(var(--dsh-windows-titlebar-height, 40px) + 9px);\n}')
+
+    // 2) Only a task card's .tp-auto-task-controls > .tp-auto-actions exists -> MUST NOT hijack it; stays floating.
+    center.innerHTML = '<main class="tp-automation"><div class="tp-auto-task-controls"><div class="tp-auto-actions"><button>编辑</button></div></div></main>'
+    await waitFor(() => expect(overlay.contains(helpWrap())).toBe(true))
+    expect(helpWrap().classList.contains('tpcowork-help-floating')).toBe(true)
+    expect(center.querySelector('.tp-auto-task-controls .tpcowork-help-workspace')).toBeNull()
+
+    // 3) All 5 valid targets: portal in-flow without .tpcowork-help-floating and preserve trigger geometry & flex placement.
+    const targets = [
+      {
+        name: 'conversation header corner',
+        html: '<header><div data-conversation-header-corner=""></div></header>',
+        selector: '[data-conversation-header-corner]',
+        expectedOrder: '1',
+      },
+      {
+        name: 'toolbox heading actions',
+        html: '<section class="tp-toolbox"><header class="tp-toolbox-heading"><div class="tp-toolbox-heading-actions"><button>新增 MCP</button></div></header></section>',
+        selector: '.tp-toolbox-heading-actions',
+        expectedOrder: '1',
+      },
+      {
+        name: 'automation heading actions (ignoring earlier task card actions)',
+        html: '<main class="tp-automation"><div class="tp-auto-task-controls"><div class="tp-auto-actions"><button>卡片操作</button></div></div><header class="tp-auto-page-heading"><div class="tp-auto-actions"><button>新建定时任务</button></div></header></main>',
+        selector: '.tp-auto-page-heading > .tp-auto-actions',
+        expectedOrder: '-1',
+      },
+      {
+        name: 'toolbox breadcrumb',
+        html: '<section class="tp-toolbox"><nav class="tp-toolbox-breadcrumb"><button>返回</button></nav></section>',
+        selector: '.tp-toolbox-breadcrumb',
+        expectedMarginInlineStart: 'auto',
+      },
+      {
+        name: 'automation breadcrumb',
+        html: '<main class="tp-automation"><div class="tp-auto-breadcrumb"><button>返回</button></div></main>',
+        selector: '.tp-auto-breadcrumb',
+        expectedMarginInlineStart: 'auto',
+      },
+    ] as const
+
+    for (const item of targets) {
+      center.innerHTML = item.html
+      const target = center.querySelector<HTMLElement>(item.selector)!
+      await waitFor(() => expect(target.contains(helpWrap())).toBe(true))
+      expect(helpWrap().classList.contains('tpcowork-help-floating'), item.name).toBe(false)
+      const wrapStyle = getComputedStyle(helpWrap())
+      if ('expectedOrder' in item) expect(wrapStyle.order, item.name).toBe(item.expectedOrder)
+      if ('expectedMarginInlineStart' in item) expect(wrapStyle.marginInlineStart, item.name).toBe(item.expectedMarginInlineStart)
+      const btnStyle = getComputedStyle(helpBtn())
+      expect(btnStyle.width, item.name).toBe('32px')
+      expect(btnStyle.height, item.name).toBe('32px')
+      expect(btnStyle.minHeight, item.name).toBe('32px')
+      expect(btnStyle.paddingTop, item.name).toBe('0px')
+      expect(btnStyle.paddingRight, item.name).toBe('0px')
+      expect(btnStyle.borderRadius, item.name).toBe('7px')
+    }
+
+    // 4) Priority order: conversation header corner wins even if a lower-priority container appears earlier in DOM.
+    center.innerHTML = '<section class="tp-toolbox"><div class="tp-toolbox-heading-actions"></div></section><header><div data-conversation-header-corner=""></div></header>'
+    const convCorner = center.querySelector<HTMLElement>('[data-conversation-header-corner]')!
+    await waitFor(() => expect(convCorner.contains(helpWrap())).toBe(true))
+    expect(center.querySelector('.tp-toolbox-heading-actions .tpcowork-help-workspace')).toBeNull()
+
+    // 5) Removing all targets cleanly restores floating fallback inside overlay.
+    center.innerHTML = '<div class="unknown-panel"></div>'
+    await waitFor(() => expect(overlay.contains(helpWrap())).toBe(true))
+    expect(helpWrap().classList.contains('tpcowork-help-floating')).toBe(true)
+  } finally {
+    frame.remove()
+  }
+})
