@@ -724,6 +724,7 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
   return function FirstRunGuide({ t, useGuide, finish, theme, preferences, locale }) {
     const open = useGuide(value => value);
     const [reverse, setReverse] = useState(false);
+    const [hasVisitedBack, setHasVisitedBack] = useState(false);
     const [statusAnnouncement, setStatusAnnouncement] = useState('');
     const rootRef = useRef(null);
     const stageRef = useRef(null);
@@ -791,12 +792,12 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
       immersiveHandleRef.current?.update({ dark: isDark });
     }, [open, isDark]);
 
-    // Reset side state whenever the guide opens (first run or reopened from General settings).
+    // Reset side and two-step CTA state whenever the guide opens or closes
+    // (first run or reopened from General settings).
     useEffect(() => {
-      if (open) {
-        setReverse(false);
-        setStatusAnnouncement('');
-      }
+      setReverse(false);
+      setHasVisitedBack(false);
+      setStatusAnnouncement('');
     }, [open]);
 
     // Sync inert property and attribute for Chromium and JSDOM compatibility.
@@ -1351,6 +1352,7 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
       const setSide = (next, keyboard = false) => {
         sideReverse = next;
         setReverse(next);
+        if (next) setHasVisitedBack(true);
         const tr = latestRef.current.t;
         setStatusAnnouncement(tr(next ? 'guidePrefsTitle' : 'guideFrontLabel'));
         if (keyboard) {
@@ -1675,6 +1677,8 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
     ];
     const languageColumns = languageOptions.length <= 3 ? languageOptions.length : 2;
 
+    const showCustomizeCta = !hasVisitedBack && !reverse;
+
     const handlePreferenceChange = action => {
       action();
       controllerRef.current?.settle();
@@ -1960,9 +1964,16 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
           type: 'button',
           className: 'tpcowork-pass-start',
           'data-testid': 'guide-start',
-          onClick: () => finish('done'),
+          'data-guide-cta': showCustomizeCta ? 'customize' : 'start',
+          onClick: event => {
+            if (showCustomizeCta) {
+              controllerRef.current?.turn(1, event.detail === 0);
+              return;
+            }
+            finish('done');
+          },
         },
-        h('span', null, t('guideStartWithTp')),
+        h('span', null, t(showCustomizeCta ? 'guideCustomizeTp' : 'guideStartWithTp')),
         h('svg', { width: 18, height: 18, 'aria-hidden': true },
           h('use', { href: '#tpcowork-pass-right' }))),
         h('button', {
