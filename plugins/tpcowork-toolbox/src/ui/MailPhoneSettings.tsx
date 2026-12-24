@@ -19,6 +19,7 @@ const HIGHLIGHT_DURATION_MS = 1_200
 
 export interface MailPhoneSettingsProps {
   t: T
+  close?: () => void
   emailApi?: EmailSettingsApi
   phoneApi?: PhoneSettingsApi
   focusStore?: MailPhoneFocusStore
@@ -32,6 +33,7 @@ const emptySubscribe = () => () => {}
 
 export function MailPhoneSettings({
   t,
+  close,
   emailApi,
   phoneApi,
   focusStore,
@@ -43,6 +45,7 @@ export function MailPhoneSettings({
   const emailCardRef = React.useRef<HTMLElement | null>(null)
   const phoneCardRef = React.useRef<HTMLElement | null>(null)
   const [highlighted, setHighlighted] = React.useState<MailPhoneFocusTarget | null>(null)
+  const [returnToDraft, setReturnToDraft] = React.useState(false)
   const [focusSeqByTarget, setFocusSeqByTarget] = React.useState<{ email: number; phone: number }>({ email: 0, phone: 0 })
   const [enablingSkillName, setEnablingSkillName] = React.useState<'email' | 'call' | null>(null)
   const highlightTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -75,9 +78,10 @@ export function MailPhoneSettings({
 
   React.useEffect(() => {
     if (!focusIntent || !focusStore) return
-    const { target, seq } = focusIntent
+    const { target, seq, returnToDraft: wantsReturn } = focusIntent
     const available = target === 'email' ? Boolean(emailApi) : Boolean(phoneApi)
     focusStore.consume(seq)
+    setReturnToDraft(target === 'email' && available && wantsReturn)
     if (!available) return
 
     setHighlighted(target)
@@ -131,6 +135,7 @@ export function MailPhoneSettings({
           enablingSkill={enablingSkillName === 'email'}
           {...(emailSkill && onEnableSkill ? { onEnableSkill: () => enableSkill('email', emailSkill) } : {})}
           {...(onChanged ? { onChanged } : {})}
+          {...(returnToDraft && close ? { onReturnToDraft: close } : {})}
         />
       ) : null}
 

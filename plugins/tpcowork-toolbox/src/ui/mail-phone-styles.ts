@@ -393,6 +393,16 @@ export const mailPhoneStyles = `
 .tp-mp-btn-danger:hover:not(:disabled) {
   background: color-mix(in oklab, var(--dsw-alias-state-error-primary, #dc2626) 8%, transparent);
 }
+.tp-mp-btn-return {
+  flex: none;
+  border-color: color-mix(in oklab, var(--tpcowork-success, #1e8a3e) 36%, var(--dsw-alias-border-l3));
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--tpcowork-success, #1e8a3e);
+}
+.tp-mp-btn-return:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--tpcowork-success, #1e8a3e) 12%, var(--dsw-alias-bg-layer-1));
+  border-color: color-mix(in oklab, var(--tpcowork-success, #1e8a3e) 50%, var(--dsw-alias-border-l3));
+}
 .tp-mp-btn-sm {
   height: 28px;
   min-height: 28px;

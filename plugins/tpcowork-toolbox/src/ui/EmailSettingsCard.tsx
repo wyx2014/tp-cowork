@@ -30,6 +30,7 @@ export interface EmailSettingsCardProps {
   enablingSkill?: boolean
   onEnableSkill?: () => void
   onChanged?: () => void
+  onReturnToDraft?: () => void
 }
 
 function errorMessageOf(error: unknown, fallback: string): string {
@@ -49,6 +50,7 @@ export function EmailSettingsCard({
   enablingSkill = false,
   onEnableSkill,
   onChanged,
+  onReturnToDraft,
 }: EmailSettingsCardProps) {
   const idPrefix = React.useId()
   const addressInputRef = React.useRef<HTMLInputElement | null>(null)
@@ -62,7 +64,7 @@ export function EmailSettingsCard({
   const [testing, setTesting] = React.useState(false)
   const [clearing, setClearing] = React.useState(false)
   const [clearModalOpen, setClearModalOpen] = React.useState(false)
-  const [banner, setBanner] = React.useState<{ tone: 'success' | 'error'; text: string } | null>(null)
+  const [banner, setBanner] = React.useState<{ tone: 'success' | 'error'; text: string; action?: 'return-to-draft' } | null>(null)
   const [testResult, setTestResult] = React.useState<EmailConnectionTestResult | null>(null)
   const testControllerRef = React.useRef<AbortController | null>(null)
   const mountedRef = React.useRef(true)
@@ -158,7 +160,7 @@ export function EmailSettingsCard({
       setSnapshot(next)
       setEmail(next.email)
       setPassword('')
-      setBanner({ tone: 'success', text: t('emailSavedToast') })
+      setBanner({ tone: 'success', text: t('emailSavedToast'), ...(onReturnToDraft ? { action: 'return-to-draft' as const } : {}) })
       onChanged?.()
     } catch (error) {
       if (!mountedRef.current) return
@@ -353,7 +355,17 @@ export function EmailSettingsCard({
                     data-testid="email-settings-banner"
                     role={banner.tone === 'error' ? 'alert' : 'status'}
                   >
-                    {banner.text}
+                    <span>{banner.text}</span>
+                    {banner.action === 'return-to-draft' && onReturnToDraft ? (
+                      <button
+                        type="button"
+                        className="tp-mp-btn tp-mp-btn-return tp-mp-btn-sm"
+                        data-testid="email-return-continue-btn"
+                        onClick={onReturnToDraft}
+                      >
+                        {t('emailReturnAndContinue')}
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
               </div>

@@ -153,6 +153,45 @@ describe('Email & Mail-Phone Settings UI components', () => {
     await waitFor(() => expect(emailApi.clearConfig).toHaveBeenCalledOnce())
     expect(screen.getByTestId('email-status-pill').textContent).toContain('未配置')
     expect((screen.getByTestId('email-clear-btn') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByTestId('email-return-continue-btn')).toBeNull()
+  })
+
+  it('shows the Return & continue shortcut button after save only when entered with returnToDraft and closes Settings on click', async () => {
+    let current = makeSnapshot()
+    const close = vi.fn()
+    const emailApi: EmailSettingsApi = {
+      getConfig: vi.fn(async () => current),
+      saveConfig: vi.fn(async req => {
+        current = makeSnapshot({ configured: true, passwordConfigured: true, email: req.email, username: req.email })
+        return current
+      }),
+      clearConfig: vi.fn(async () => makeSnapshot()),
+      testConnection: vi.fn(async () => ({
+        ok: true,
+        incoming: { protocol: 'imap' as const, ok: true, message: 'ok', messageCount: 0 },
+        smtp: { ok: true, message: 'ok' },
+      })),
+    }
+    const focusStore = createMailPhoneFocusStore()
+    focusStore.request('email', { returnToDraft: true })
+
+    render(React.createElement(MailPhoneSettings, {
+      emailApi,
+      focusStore,
+      close,
+      t: tZh,
+    }))
+
+    await screen.findByTestId('email-address')
+    expect(screen.queryByTestId('email-return-continue-btn')).toBeNull()
+    fireEvent.change(screen.getByTestId('email-address'), { target: { value: 'zhangsan@cntaiping.com' } })
+    fireEvent.change(screen.getByTestId('email-password'), { target: { value: 'Secret#123' } })
+    fireEvent.click(screen.getByTestId('email-save-btn'))
+
+    const returnBtn = await screen.findByTestId('email-return-continue-btn')
+    expect(returnBtn.textContent).toBe('返回并继续')
+    fireEvent.click(returnBtn)
+    expect(close).toHaveBeenCalledOnce()
   })
 
   it('shows disabled skill re-enable notice on the email card and omits absent service cards cleanly', async () => {

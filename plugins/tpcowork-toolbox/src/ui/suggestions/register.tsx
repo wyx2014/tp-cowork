@@ -36,7 +36,10 @@ export function SuggestionsDock({ session, input, ...options }: InputZone & Omit
   </>
 }
 
-export function registerSuggestions(ctx: Context, options: Pick<SuggestionsProps, 'prepare' | 't'>): void {
+export function registerSuggestions(
+  ctx: Context,
+  options: Pick<SuggestionsProps, 'prepare' | 'upgradeSuggestion' | 'enableSkill' | 'openEmailSettings' | 'subscribeSettingsOpen' | 't'>,
+): void {
   const preferences = createSuggestionPreferences()
   ctx.effect(() => () => preferences.dispose())
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({
