@@ -67,6 +67,7 @@ export interface ScheduleTaskDraft {
 /** Original creation Session is immutable and distinct from each independently executed run. */
 export interface AutomationCreateRequest extends ScheduleTaskDraft {
   originSessionId?: SessionId | undefined
+  originTurn?: number | undefined
   /** Source API override; normalized into schedule.timezone before persistence. */
   timezone?: string | undefined
 }
@@ -89,6 +90,7 @@ export interface ScheduledTask extends ScheduleTaskDraft {
   status: ScheduledTaskStatus
   executionMode: AutomationExecutionMode
   originSessionId?: SessionId | undefined
+  originTurn?: number | undefined
   createdAt: number
   updatedAt: number
   lastRunAt?: number | undefined

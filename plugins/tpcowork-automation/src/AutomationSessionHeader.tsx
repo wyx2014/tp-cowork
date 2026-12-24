@@ -69,10 +69,7 @@ export function findTaskRunBySession(
     const run = task.runs.find(item => item.conversationId === sessionId || item.sessionId === sessionId)
     if (run) return { task, run }
   }
-  const origins = tasks.filter(task => task.originSessionId === sessionId)
-  if (origins.length === 0) return undefined
-  const latest = origins.sort((a, b) => b.updatedAt - a.updatedAt)[0]!
-  return { task: latest, run: latest.runs[0] }
+  return undefined
 }
 
 interface HeaderProps {

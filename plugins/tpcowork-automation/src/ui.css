@@ -304,3 +304,17 @@
 .tp-auto-drawer-card-body { margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
 .tp-auto-drawer-footer { padding: 14px 20px 18px; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .tp-auto-session-toggle, .tp-auto-session-toggle > span, .tp-auto-session-btn, .tp-auto-drawer-card { transition: none; } }
+
+/* WorkBuddy-style inline scheduled-task card beneath the assistant reply that created it. */
+.tp-auto-turn-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.tp-auto-turn-card { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
+.tp-auto-turn-card-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; background: #10b981; color: #ffffff; }
+.tp-auto-turn-card-body { flex: 1; min-width: 0; }
+.tp-auto-turn-card-title { font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-auto-turn-card-sub { margin-top: 2px; font-size: 12px; color: var(--dsw-alias-label-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-auto-turn-card-actions { flex: none; display: inline-flex; align-items: center; gap: 8px; }
+.tp-auto-turn-card-open { padding: 4px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; }
+.tp-auto-turn-card-open:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.tp-auto-turn-card-run { padding: 5px 12px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 8px; background: var(--dsw-alias-bg-base, #ffffff); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.tp-auto-turn-card-run:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+.tp-auto-turn-card-run:disabled { opacity: .45; cursor: not-allowed; }
