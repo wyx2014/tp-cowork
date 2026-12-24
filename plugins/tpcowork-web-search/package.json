@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "TP Cowork Host-only web search provider backed by SkillHub proxy",
+  "description": "TP Cowork Host-only client-direct web search provider configured by SkillHub",
   "exports": {
     ".": {
       "types": "./lib/types/tpcowork-web-search/src/host.d.ts",

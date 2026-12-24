@@ -1,7 +1,8 @@
 /**
- * SkillHub-proxied web search provider (`id: 'tpcowork-hub'`).
- * Calls `POST /tpcoworkapi/web-search` directly with the signed-in Hub Bearer token so
- * vendor search endpoints and API keys never enter the desktop client.
+ * SkillHub-configured, client-direct web search provider (`id: 'tpcowork-hub'`).
+ * Fetches `{ enabled, primary, providers }` from `GET /tpcoworkapi/web-search/config` into process
+ * memory only (never disk, credentials store, or logs), then calls Bocha / Baidu Qianfan directly
+ * from the desktop client with automatic primary-to-backup failover.
  */
 import { credentialKey, type CredentialRecord } from '@deepseek-ai/dsh-credentials'
 import {
@@ -9,16 +10,52 @@ import {
   type WebSearchProvider,
   type WebSearchRequest,
   type WebSearchResult,
-  type WebSearchSource,
 } from '@deepseek-ai/dsh-web'
 import { allowedHubUrl, hubApiUrl } from '../../tpcowork-toolbox/src/host/tpcoworkhub/hub-url.ts'
+import {
+  DEFAULT_HUB_SEARCH_MAX_RESULTS,
+  DEFAULT_PROVIDER_SEARCH_TIMEOUT_MS,
+  DirectProviderError,
+  asNonEmptyTrimmedString,
+  executeDirectProviderSearch,
+  formatTransportFailureReason,
+  parseHubWebSearchConfig,
+  type DirectSearchProviderConfig,
+  type DirectSearchProviderId,
+  type HubWebSearchConfig,
+} from './direct-providers.ts'
+
+export {
+  BOCHA_PROVIDER_ID,
+  DEFAULT_HUB_SEARCH_MAX_RESULTS,
+  DEFAULT_PROVIDER_SEARCH_TIMEOUT_MS,
+  DirectProviderError,
+  QIANFAN_MAX_QUERY_CODE_POINTS,
+  QIANFAN_PROVIDER_ID,
+  executeDirectProviderSearch,
+  formatTransportFailureReason,
+  isAllowedHttpUrl,
+  mapBochaResponse,
+  mapQianfanResponse,
+  normalizeBochaUrl,
+  normalizeDirectProviderUrl,
+  normalizeQianfanUrl,
+  parseHubWebSearchConfig,
+  truncateByCodePoints,
+} from './direct-providers.ts'
+export type {
+  DirectSearchExecutionOptions,
+  DirectSearchProviderConfig,
+  DirectSearchProviderId,
+  HubWebSearchConfig,
+} from './direct-providers.ts'
 
 export const HUB_SEARCH_PROVIDER_ID = 'tpcowork-hub'
-export const HUB_WEB_SEARCH_PATH = '/tpcoworkapi/web-search'
+export const HUB_WEB_SEARCH_CONFIG_PATH = '/tpcoworkapi/web-search/config'
 export const HUB_SESSION_CREDENTIAL_KEY = credentialKey('toolbox-tpcoworkhub', 'session')
-export const DEFAULT_HUB_SEARCH_MAX_RESULTS = 8
-export const DEFAULT_HUB_SEARCH_TIMEOUT_MS = 30_000
-export const MAX_ERROR_BODY_BYTES = 64 * 1024
+export const DEFAULT_HUB_CONFIG_TIMEOUT_MS = 10_000
+export const DEFAULT_HUB_CONFIG_CACHE_TTL_MS = 5 * 60_000
+export const DEFAULT_AUTH_REFRESH_MIN_AGE_MS = 10_000
 
 export const LEGACY_SEARCH_PROVIDERS = new Set([
   'deepseek-official',
@@ -37,39 +74,43 @@ export const HUB_SEARCH_ERROR_MESSAGES = {
 } as const
 
 const USER_AGENT = 'tpcowork-web-search/0.1.0'
-const MAX_SERVER_MESSAGE_CHARS = 200
-const UNSAFE_MESSAGE_PATTERN = new RegExp(
-  [
-    String.raw`[a-z][a-z0-9+.-]*://`,
-    String.raw`<!doctype`,
-    String.raw`<[^>]+>`,
-    String.raw`\b(?:bearer|basic|digest)\s+`,
-    String.raw`\bsk-[a-z0-9_-]{6,}`,
-    String.raw`\bbce-[a-z0-9_-]{6,}`,
-    String.raw`\beyJ[a-z0-9_-]{4,}\.[a-z0-9_-]{8,}`,
-    String.raw`\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|secret|password|credential|token)\b`,
-    String.raw`\b(?:localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b`,
-    String.raw`tpasset\.com`,
-    String.raw`[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]`,
-  ].join('|'),
-  'iu',
-)
 
 export interface HubSearchSession {
   readonly endpoint: string
   readonly token: string
 }
 
-export interface HubWebSearchProviderOptions {
-  readonly resolveSession: () => Promise<HubSearchSession | undefined>
-  readonly timeoutMs?: number
-  readonly userAgent?: string
+export interface HubSearchDiagnosticEvent {
+  readonly stage: 'config_fetch' | 'provider_search'
+  readonly provider?: DirectSearchProviderId
+  readonly reason: string
+  readonly durationMs: number
+  readonly failingOver: boolean
 }
 
-function asNonEmptyTrimmedString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : undefined
+export interface HubWebSearchProviderOptions {
+  readonly resolveSession: () => Promise<HubSearchSession | undefined>
+  readonly configTimeoutMs?: number
+  readonly providerTimeoutMs?: number
+  readonly configCacheTtlMs?: number
+  readonly authRefreshMinAgeMs?: number
+  readonly userAgent?: string
+  readonly now?: () => number
+  readonly logWarn?: (message: string, event: HubSearchDiagnosticEvent) => void
+}
+
+interface CachedHubConfig {
+  readonly key: string
+  readonly config: HubWebSearchConfig
+  readonly fetchedAt: number
+}
+
+interface InFlightConfigRequest {
+  readonly key: string
+  readonly force: boolean
+  readonly controller: AbortController
+  waiters: number
+  promise: Promise<CachedHubConfig>
 }
 
 /**
@@ -92,8 +133,8 @@ export function readHubSession(
   return { endpoint, token }
 }
 
-/** Build the SkillHub proxy URL using the shared gateway prefix helper without duplicating `/tpcoworkapi`. */
-export function resolveHubSearchUrl(endpoint: string): string {
+/** Build the SkillHub config URL using the shared gateway prefix helper without duplicating `/tpcoworkapi`. */
+export function resolveHubConfigUrl(endpoint: string): string {
   const normalized = endpoint.trim().replace(/\/+$/u, '')
   let parsed: URL
   try {
@@ -104,118 +145,268 @@ export function resolveHubSearchUrl(endpoint: string): string {
   if (parsed.search || parsed.hash || !allowedHubUrl(parsed)) {
     throw new WebError(HUB_SEARCH_ERROR_MESSAGES.generic, 'WEB_PROVIDER_ERROR')
   }
-  return hubApiUrl(`${normalized}${HUB_WEB_SEARCH_PATH}`)
+  return hubApiUrl(`${normalized}${HUB_WEB_SEARCH_CONFIG_PATH}`)
 }
 
-/** Allow a concise server message only when it contains no URLs, credentials, HTML, or internal host details. */
-export function isSafeServerMessage(message: unknown, secrets: readonly string[] = []): message is string {
-  if (typeof message !== 'string') return false
-  const trimmed = message.trim()
-  if (trimmed.length === 0 || trimmed.length > MAX_SERVER_MESSAGE_CHARS) return false
-  if (UNSAFE_MESSAGE_PATTERN.test(trimmed)) return false
-  for (const secret of secrets) {
-    if (secret.length >= 4 && trimmed.includes(secret)) return false
-  }
-  return true
+/** Render a strictly credential-free single-line diagnostic warning for Host logs. */
+export function formatDiagnosticLogMessage(event: HubSearchDiagnosticEvent): string {
+  const parts = [
+    'tpcowork-web-search:',
+    `stage=${event.stage}`,
+    ...(event.provider !== undefined ? [`provider=${event.provider}`] : []),
+    `reason=${event.reason}`,
+    `durationMs=${String(Math.max(0, Math.round(event.durationMs)))}`,
+    `failingOver=${String(event.failingOver)}`,
+  ]
+  return parts.join(' ')
 }
 
-function isAllowedResultUrl(value: string): boolean {
-  let parsed: URL
-  try {
-    parsed = new URL(value)
-  } catch {
-    return false
-  }
-  return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+function providerFingerprint(provider: DirectSearchProviderConfig): string {
+  return `${provider.id}\0${provider.baseUrl}\0${provider.apiKey}`
 }
 
-/** Validate and normalize a `200 OK` `{ sources, truncated }` response from SkillHub. */
-export function mapHubSearchResponse(payload: unknown): WebSearchResult {
-  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
-    throw new WebError(HUB_SEARCH_ERROR_MESSAGES.generic, 'WEB_PROVIDER_ERROR')
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return promise
+  if (signal.aborted) {
+    return Promise.reject(new WebError(HUB_SEARCH_ERROR_MESSAGES.aborted, 'WEB_ABORTED', { cause: signal.reason }))
   }
-  const body = payload as Record<string, unknown>
-  if (!Array.isArray(body.sources)) {
-    throw new WebError(HUB_SEARCH_ERROR_MESSAGES.generic, 'WEB_PROVIDER_ERROR')
-  }
-  const sources: WebSearchSource[] = []
-  for (const raw of body.sources) {
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
-    const item = raw as Record<string, unknown>
-    const url = asNonEmptyTrimmedString(item.url)
-    if (url === undefined || !isAllowedResultUrl(url)) continue
-    const title = asNonEmptyTrimmedString(item.title)
-    const snippet = asNonEmptyTrimmedString(item.snippet)
-    const publishedAt = asNonEmptyTrimmedString(item.publishedAt)
-    sources.push({
-      url,
-      ...(title !== undefined ? { title } : {}),
-      ...(snippet !== undefined ? { snippet } : {}),
-      ...(publishedAt !== undefined ? { publishedAt } : {}),
-    })
-  }
-  return { sources, truncated: Boolean(body.truncated) }
-}
-
-async function readSafeErrorMessage(response: Response, secrets: readonly string[]): Promise<string | undefined> {
-  const reader = response.body?.getReader()
-  if (!reader) return undefined
-  const chunks: Uint8Array[] = []
-  let total = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (value.byteLength === 0) continue
-      total += value.byteLength
-      if (total > MAX_ERROR_BODY_BYTES) return undefined
-      chunks.push(value)
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new WebError(HUB_SEARCH_ERROR_MESSAGES.aborted, 'WEB_ABORTED', { cause: signal.reason }))
     }
-  } catch {
-    return undefined
-  } finally {
-    await reader.cancel().catch(() => undefined)
-    reader.releaseLock()
-  }
-  const text = Buffer.concat(chunks).toString('utf8').trim()
-  if (!text.startsWith('{')) return undefined
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    return undefined
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
-  const message = (parsed as Record<string, unknown>).message
-  return isSafeServerMessage(message, secrets) ? message.trim() : undefined
-}
-
-function errorForStatus(status: number, safeMessage: string | undefined): WebError {
-  if (status === 401) {
-    return new WebError(safeMessage ?? HUB_SEARCH_ERROR_MESSAGES.auth, 'WEB_MISSING_CREDENTIAL')
-  }
-  if (status === 429) {
-    return new WebError(safeMessage ?? HUB_SEARCH_ERROR_MESSAGES.rateLimited, 'WEB_PROVIDER_ERROR')
-  }
-  if (status === 503) {
-    return new WebError(safeMessage ?? HUB_SEARCH_ERROR_MESSAGES.unavailable, 'WEB_PROVIDER_ERROR')
-  }
-  return new WebError(safeMessage ?? HUB_SEARCH_ERROR_MESSAGES.generic, 'WEB_PROVIDER_ERROR')
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
 }
 
 export class HubWebSearchProvider implements WebSearchProvider {
   readonly id = HUB_SEARCH_PROVIDER_ID
-  private readonly timeoutMs: number
+  private readonly configTimeoutMs: number
+  private readonly providerTimeoutMs: number
+  private readonly configCacheTtlMs: number
+  private readonly authRefreshMinAgeMs: number
   private readonly userAgent: string
+  private readonly now: () => number
+  private readonly logWarn: ((message: string, event: HubSearchDiagnosticEvent) => void) | undefined
+
+  private activeSessionKey: string | undefined
+  private cache: CachedHubConfig | undefined
+  private inFlight: InFlightConfigRequest | undefined
 
   constructor(private readonly options: HubWebSearchProviderOptions) {
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_HUB_SEARCH_TIMEOUT_MS
+    this.configTimeoutMs = options.configTimeoutMs ?? DEFAULT_HUB_CONFIG_TIMEOUT_MS
+    this.providerTimeoutMs = options.providerTimeoutMs ?? DEFAULT_PROVIDER_SEARCH_TIMEOUT_MS
+    this.configCacheTtlMs = options.configCacheTtlMs ?? DEFAULT_HUB_CONFIG_CACHE_TTL_MS
+    this.authRefreshMinAgeMs = options.authRefreshMinAgeMs ?? DEFAULT_AUTH_REFRESH_MIN_AGE_MS
     this.userAgent = options.userAgent ?? USER_AGENT
+    this.now = options.now ?? (() => Date.now())
+    this.logWarn = options.logWarn
   }
 
   /** Always report usable so `ctx.web` routes searches here and returns a clear Chinese sign-in prompt when logged out. */
   available(): boolean {
     return true
+  }
+
+  /** Purge all cached search provider keys from memory immediately (e.g. on logout, 401, account switch, or dispose). */
+  clearCache(): void {
+    this.activeSessionKey = undefined
+    this.cache = undefined
+    if (this.inFlight !== undefined) {
+      const stale = this.inFlight
+      this.inFlight = undefined
+      stale.controller.abort()
+    }
+  }
+
+  private emitWarn(event: HubSearchDiagnosticEvent): void {
+    if (!this.logWarn) return
+    try {
+      this.logWarn(formatDiagnosticLogMessage(event), event)
+    } catch {
+      // Diagnostic logging must never interrupt search execution.
+    }
+  }
+
+  private async fetchConfigFromHub(
+    session: HubSearchSession,
+    cacheKey: string,
+    abortSignal: AbortSignal,
+  ): Promise<CachedHubConfig> {
+    const url = resolveHubConfigUrl(session.endpoint)
+    const startedAt = this.now()
+    const timeoutController = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      timeoutController.abort()
+    }, this.configTimeoutMs)
+    const combinedSignal = AbortSignal.any([abortSignal, timeoutController.signal])
+
+    let response: Response
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${session.token}`,
+          accept: 'application/json',
+          'user-agent': this.userAgent,
+        },
+        redirect: 'error',
+        signal: combinedSignal,
+      })
+    } catch (error) {
+      clearTimeout(timer)
+      if (abortSignal.aborted) {
+        throw new WebError(HUB_SEARCH_ERROR_MESSAGES.aborted, 'WEB_ABORTED', { cause: abortSignal.reason })
+      }
+      this.emitWarn({
+        stage: 'config_fetch',
+        reason: formatTransportFailureReason(error, timedOut),
+        durationMs: Math.max(0, this.now() - startedAt),
+        failingOver: false,
+      })
+      throw new WebError(HUB_SEARCH_ERROR_MESSAGES.generic, 'WEB_PROVIDER_ERROR')
+    }
+
+    try {
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined)
+        const status = response.status
+        this.emitWarn({
+          stage: 'config_fetch',
+          reason: `http_${String(status)}`,
+          durationMs: Math.max(0, this.now() - startedAt),
+          failingOver: false,
+        })
+        if (status === 401) {
+          this.clearCache()
+          throw new WebError(HUB_SEARCH_ERROR_MESSAGES.auth, 'WEB_MISSING_CREDENTIAL')
+        }
+        if (status === 429) {
+          throw new WebError(HUB_SEARCH_ERROR_MESSAGES.rateLimited, 'WEB_PROVIDER_ERROR')
+        }
+        if (status === 503) {
+          throw new WebError(HUB_SEARCH_ERROR_MESSAGES.unavailable, 'WEB_PROVIDER_ERROR')
+        }
+        throw new WebError(HUB_SEARCH_ERROR_MESSAGES.generic, 'WEB_PROVIDER_ERROR')
+      }
+
+      let payload: unknown
+      try {
+        payload = await response.json()
+      } catch {
+        if (abortSignal.aborted) {
+          throw new WebError(HUB_SEARCH_ERROR_MESSAGES.aborted, 'WEB_ABORTED', { cause: abortSignal.reason })
+        }
+        this.emitWarn({
+          stage: 'config_fetch',
+          reason: timedOut ? 'timeout' : 'invalid_json',
+          durationMs: Math.max(0, this.now() - startedAt),
+          failingOver: false,
+        })
+        throw new WebError(HUB_SEARCH_ERROR_MESSAGES.generic, 'WEB_PROVIDER_ERROR')
+      }
+
+      let config: HubWebSearchConfig
+      try {
+        config = parseHubWebSearchConfig(payload)
+      } catch (error) {
+        const reason = error instanceof DirectProviderError ? error.reason : 'invalid_payload'
+        this.emitWarn({
+          stage: 'config_fetch',
+          reason,
+          durationMs: Math.max(0, this.now() - startedAt),
+          failingOver: false,
+        })
+        throw new WebError(HUB_SEARCH_ERROR_MESSAGES.generic, 'WEB_PROVIDER_ERROR')
+      }
+
+      const cached: CachedHubConfig = {
+        key: cacheKey,
+        config,
+        fetchedAt: this.now(),
+      }
+      if (this.activeSessionKey === cacheKey) {
+        this.cache = cached
+      }
+      return cached
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async acquireConfig(
+    session: HubSearchSession,
+    signal: AbortSignal | undefined,
+    options: { readonly force: boolean; readonly staleFetchedAt?: number },
+  ): Promise<{ readonly cached: CachedHubConfig; readonly fromCache: boolean }> {
+    const cacheKey = `${session.endpoint}\0${session.token}`
+    const currentNow = this.now()
+
+    if (this.cache !== undefined && this.cache.key !== cacheKey) {
+      this.cache = undefined
+    }
+    if (!options.force && this.cache !== undefined && this.cache.key === cacheKey) {
+      if (currentNow - this.cache.fetchedAt < this.configCacheTtlMs) {
+        return { cached: this.cache, fromCache: true }
+      }
+      this.cache = undefined
+    }
+    if (
+      options.force
+      && options.staleFetchedAt !== undefined
+      && this.cache !== undefined
+      && this.cache.key === cacheKey
+      && this.cache.fetchedAt > options.staleFetchedAt
+      && currentNow - this.cache.fetchedAt < this.configCacheTtlMs
+    ) {
+      return { cached: this.cache, fromCache: false }
+    }
+
+    let entry = this.inFlight
+    const canReuseInFlight =
+      entry !== undefined
+      && entry.key === cacheKey
+      && (!options.force || entry.force)
+
+    if (!canReuseInFlight) {
+      const controller = new AbortController()
+      const created: InFlightConfigRequest = {
+        key: cacheKey,
+        force: options.force,
+        controller,
+        waiters: 0,
+        promise: Promise.resolve() as unknown as Promise<CachedHubConfig>,
+      }
+      created.promise = this.fetchConfigFromHub(session, cacheKey, controller.signal).finally(() => {
+        if (this.inFlight === created) this.inFlight = undefined
+      })
+      void created.promise.catch(() => undefined)
+      this.inFlight = created
+      entry = created
+    }
+
+    entry!.waiters += 1
+    try {
+      const cached = await raceWithSignal(entry!.promise, signal)
+      return { cached, fromCache: false }
+    } finally {
+      entry!.waiters -= 1
+      if (entry!.waiters === 0 && this.inFlight === entry) {
+        this.inFlight = undefined
+        entry!.controller.abort()
+      }
+    }
   }
 
   async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
@@ -227,55 +418,116 @@ export class HubWebSearchProvider implements WebSearchProvider {
       throw new WebError(HUB_SEARCH_ERROR_MESSAGES.aborted, 'WEB_ABORTED', { cause: signal.reason })
     }
     if (!session) {
+      this.clearCache()
       throw new WebError(HUB_SEARCH_ERROR_MESSAGES.auth, 'WEB_MISSING_CREDENTIAL')
     }
 
-    const url = resolveHubSearchUrl(session.endpoint)
-    const timeoutController = new AbortController()
-    const timer = setTimeout(() => { timeoutController.abort() }, this.timeoutMs)
-    const combinedSignal = signal ? AbortSignal.any([signal, timeoutController.signal]) : timeoutController.signal
+    const cacheKey = `${session.endpoint}\0${session.token}`
+    if (this.activeSessionKey !== undefined && this.activeSessionKey !== cacheKey) {
+      this.cache = undefined
+    }
+    this.activeSessionKey = cacheKey
 
-    let response: Response
-    try {
-      response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${session.token}`,
-          'content-type': 'application/json',
-          'user-agent': this.userAgent,
-        },
-        body: JSON.stringify({
-          query: request.query,
-          maxResults: request.maxResults ?? DEFAULT_HUB_SEARCH_MAX_RESULTS,
-        }),
-        redirect: 'error',
-        signal: combinedSignal,
-      })
-    } catch {
-      clearTimeout(timer)
+    const initial = await this.acquireConfig(session, signal, { force: false })
+    let activeCached = initial.cached
+    let usedCachedConfig = initial.fromCache
+    let hasForcedRefresh = false
+
+    if (!activeCached.config.enabled || activeCached.config.providers.length === 0) {
+      throw new WebError(HUB_SEARCH_ERROR_MESSAGES.unavailable, 'WEB_PROVIDER_ERROR')
+    }
+
+    const attemptedFingerprints = new Set<string>()
+    let failedAttempts = 0
+    let rateLimitedAttempts = 0
+    let queue: DirectSearchProviderConfig[] = [...activeCached.config.providers]
+
+    while (queue.length > 0) {
       if (signal?.aborted) {
         throw new WebError(HUB_SEARCH_ERROR_MESSAGES.aborted, 'WEB_ABORTED', { cause: signal.reason })
       }
-      throw new WebError(HUB_SEARCH_ERROR_MESSAGES.generic, 'WEB_PROVIDER_ERROR')
-    }
+      const provider = queue.shift()!
+      const fingerprint = providerFingerprint(provider)
+      if (attemptedFingerprints.has(fingerprint)) continue
+      attemptedFingerprints.add(fingerprint)
 
-    try {
-      if (!response.ok) {
-        const safeMessage = await readSafeErrorMessage(response, [session.token])
-        throw errorForStatus(response.status, safeMessage)
-      }
-      let payload: unknown
+      const providerStart = this.now()
       try {
-        payload = await response.json()
-      } catch {
+        return await executeDirectProviderSearch(
+          provider,
+          {
+            query: request.query,
+            maxResults: request.maxResults ?? DEFAULT_HUB_SEARCH_MAX_RESULTS,
+          },
+          { timeoutMs: this.providerTimeoutMs, userAgent: this.userAgent },
+          signal,
+        )
+      } catch (error) {
         if (signal?.aborted) {
           throw new WebError(HUB_SEARCH_ERROR_MESSAGES.aborted, 'WEB_ABORTED', { cause: signal.reason })
         }
-        throw new WebError(HUB_SEARCH_ERROR_MESSAGES.generic, 'WEB_PROVIDER_ERROR')
+        const durationMs = Math.max(0, this.now() - providerStart)
+        const failure = error instanceof DirectProviderError
+          ? error
+          : new DirectProviderError({ reason: formatTransportFailureReason(error, false) })
+        failedAttempts += 1
+        if (failure.isRateLimited) rateLimitedAttempts += 1
+
+        const canRefreshForAuth =
+          failure.isAuthError
+          && usedCachedConfig
+          && !hasForcedRefresh
+          && this.now() - activeCached.fetchedAt >= this.authRefreshMinAgeMs
+
+        if (canRefreshForAuth) {
+          hasForcedRefresh = true
+          try {
+            const refreshed = await this.acquireConfig(session, signal, {
+              force: true,
+              staleFetchedAt: activeCached.fetchedAt,
+            })
+            activeCached = refreshed.cached
+            usedCachedConfig = false
+            if (!activeCached.config.enabled || activeCached.config.providers.length === 0) {
+              this.emitWarn({
+                stage: 'provider_search',
+                provider: provider.id,
+                reason: failure.reason,
+                durationMs,
+                failingOver: false,
+              })
+              throw new WebError(HUB_SEARCH_ERROR_MESSAGES.unavailable, 'WEB_PROVIDER_ERROR')
+            }
+            queue = activeCached.config.providers.filter(
+              candidate => !attemptedFingerprints.has(providerFingerprint(candidate)),
+            )
+          } catch (refreshError) {
+            if (
+              refreshError instanceof WebError
+              && (refreshError.code === 'WEB_ABORTED'
+                || refreshError.code === 'WEB_MISSING_CREDENTIAL'
+                || refreshError.message === HUB_SEARCH_ERROR_MESSAGES.unavailable)
+            ) {
+              throw refreshError
+            }
+            // Transient SkillHub config refresh errors were already logged; continue failing over to remaining providers.
+          }
+        }
+
+        const hasNext = queue.some(candidate => !attemptedFingerprints.has(providerFingerprint(candidate)))
+        this.emitWarn({
+          stage: 'provider_search',
+          provider: provider.id,
+          reason: failure.reason,
+          durationMs,
+          failingOver: hasNext,
+        })
       }
-      return mapHubSearchResponse(payload)
-    } finally {
-      clearTimeout(timer)
     }
+
+    if (failedAttempts > 0 && rateLimitedAttempts === failedAttempts) {
+      throw new WebError(HUB_SEARCH_ERROR_MESSAGES.rateLimited, 'WEB_PROVIDER_ERROR')
+    }
+    throw new WebError(HUB_SEARCH_ERROR_MESSAGES.generic, 'WEB_PROVIDER_ERROR')
   }
 }
