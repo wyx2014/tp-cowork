@@ -28,7 +28,7 @@ export async function openInstalledSettings(page, startup) {
 
 /** Dismiss first-run partner pass onboarding; saved profiles go straight to the workspace. */
 export async function finishFirstRunGuide(page) {
-  await page.waitForFunction(() => localStorage.getItem('tpcowork.first-run-guide.v1') !== null
+  await page.waitForFunction(() => localStorage.getItem('tpcowork.first-run-guide.v2') !== null
     || document.querySelector('.tpcowork-guide[role="dialog"]') !== null
     || document.querySelector('.tpcowork-login-modal') !== null)
   if (await page.locator('.tpcowork-login-modal').isVisible()) return
@@ -40,7 +40,7 @@ export async function finishFirstRunGuide(page) {
     await confirmation.getByRole('button', { name: /^(跳过设置|Skip setup)$/u }).click()
   }
   await guide.waitFor({ state: 'detached' })
-  assert.equal(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1')), 'skipped', 'Setup dismissal must persist for the next launch')
+  assert.equal(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v2')), 'skipped', 'Setup dismissal must persist for the next launch')
 }
 
 const defaultClientModules = ['ui', 'browser', 'toolbox', 'automation', 'experts', 'memory', 'archives', 'usage']

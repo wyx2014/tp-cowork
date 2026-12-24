@@ -60,7 +60,7 @@ it('replaces Daily News with Email Digest Assistant, guides unconfigured/disable
 
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
   await page.addInitScript(() => {
-    localStorage.setItem('tpcowork.first-run-guide.v1', 'done')
+    localStorage.setItem('tpcowork.first-run-guide.v2', 'done')
     window.dshDesktop = {
       tpcoworkHub: {
         state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'emp-1001', username: 'zhangsan', name: '张三' } }),

@@ -35,7 +35,7 @@ it('keeps masked Host log files in a real DSH Host and exports from General sett
   const browser = await chromium.launch({ executablePath: process.env.TPCOWORK_TEST_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' })
   onTestFinished(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: 'zh-CN' })
-  await page.addInitScript(() => localStorage.setItem('tpcowork.first-run-guide.v1', 'done'))
+  await page.addInitScript(() => localStorage.setItem('tpcowork.first-run-guide.v2', 'done'))
   // The browser plugin's desktop payload, as the main process answers (desktop.spec.ts covers the main-process half).
   await page.addInitScript(() => {
     window.__diagnostics = []

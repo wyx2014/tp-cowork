@@ -12,13 +12,16 @@ const artifacts = process.env.TPCOWORK_GUIDE_SCREENSHOT_DIR || join(root, 'artif
 
 async function waitForPassSettled(page) {
   await page.waitForFunction(() => {
+    if (document.getElementById('dsh-startup') && !document.body.classList.contains('dsh-startup-ready')) {
+      return false
+    }
     const card = document.querySelector('[data-testid="guide-card"]')
     if (!card) return false
     const current = card.style.transform
     const prev = card.dataset.lastObservedTransform
     card.dataset.lastObservedTransform = current
     return Boolean(current) && current === prev
-  }, undefined, { polling: 180, timeout: 10000 })
+  }, undefined, { polling: 180, timeout: 12000 })
 }
 
 it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/persistence/reopen/legacy states, and captures screenshots', async () => {
@@ -426,7 +429,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   expect(flipSample.sawMid).toBe(true)
   expect(flipSample.minWidthAtMid).toBeLessThan(restStrapWidth * 0.65)
   expect(await guide.isVisible()).toBe(true)
-  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBeNull()
+  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v2'))).toBeNull()
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
   await waitForPassSettled(page)
   expect(Math.abs(Number(await stage.getAttribute('data-pass-twist-deg')))).toBeGreaterThan(175)
@@ -589,7 +592,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   expect(saved('ui-settings').enabled).toBe(false)
   await guide.getByTestId('guide-start').click()
   await guide.waitFor({ state: 'detached' })
-  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBe('done')
+  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v2'))).toBe('done')
 
   // Reload goes straight into the real workspace with persisted dark theme and 16px font size.
   await page.reload()
@@ -626,7 +629,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await guide.getByTestId('guide-skip').click()
   await guide.waitFor({ state: 'detached' })
   expect(await page.evaluate(() => [
-    localStorage.getItem('tpcowork.first-run-guide.v1'),
+    localStorage.getItem('tpcowork.first-run-guide.v2'),
     localStorage.getItem('tpcowork-locale-system'),
   ])).toEqual(['skipped', 'true'])
 
@@ -635,7 +638,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   // (c) clicking primary "配置 TP Cowork 偏好" CTA twists through 65°-115° to back (~180°), switches CTA, and stops rAF,
   // (d) flipping back unwinds to front (< 5°), stops rAF, and keeps "和 TP Cowork 开工".
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await page.evaluate(() => localStorage.setItem('tpcowork.first-run-guide.v1', 'purpose'))
+  await page.evaluate(() => localStorage.setItem('tpcowork.first-run-guide.v2', 'purpose'))
   await page.reload()
   await guide.waitFor()
   const countIdleFrames = async (ms = 300) => page.evaluate(async duration => {
@@ -717,7 +720,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
 
   await guide.getByTestId('guide-start').click()
   await guide.waitFor({ state: 'detached' })
-  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBe('done')
+  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v2'))).toBe('done')
 
   expect(externalRequests).toEqual([])
   expect(errors).toEqual([])
@@ -795,7 +798,7 @@ it('verifies English two-step primary CTA flow and one-step Skip dismissal from 
   await page.mouse.move(10, 10)
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
   await waitForPassSettled(page)
-  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBeNull()
+  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v2'))).toBeNull()
   await assertCta('Start with TP Cowork', 'start')
   await page.screenshot({ path: join(artifacts, '12-back-light-en-flipped.png') })
 
@@ -806,14 +809,14 @@ it('verifies English two-step primary CTA flow and one-step Skip dismissal from 
   await assertCta('Start with TP Cowork', 'start')
 
   // Fresh reload -> top-right Skip closes in one step directly from initial front.
-  await page.evaluate(() => localStorage.removeItem('tpcowork.first-run-guide.v1'))
+  await page.evaluate(() => localStorage.removeItem('tpcowork.first-run-guide.v2'))
   await page.reload()
   await guide.waitFor()
   await waitForPassSettled(page)
   await assertCta('Customize TP Cowork', 'customize')
   await guide.getByTestId('guide-skip').click()
   await guide.waitFor({ state: 'detached' })
-  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBe('skipped')
+  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v2'))).toBe('skipped')
   expect(errors).toEqual([])
 })
 
@@ -1011,7 +1014,7 @@ it('coexists with LoginGate, stops idle animation frames once settled, and dismi
     // Dismiss via the shared installer helper and verify full workbench titlebar restoration.
     await finishFirstRunGuide(page)
     expect(await guide.count()).toBe(0)
-    expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBe('skipped')
+    expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v2'))).toBe('skipped')
     expect(await page.evaluate(() => {
       const menu = document.querySelector('[data-windows-menu]')
       const nav = document.querySelector('.tpcowork-navigation')
@@ -1042,4 +1045,150 @@ it('coexists with LoginGate, stops idle animation frames once settled, and dismi
     expect(errors).toEqual([])
     await context.close()
   }
+})
+
+it('shows the 3D partner pass once to upgraded signed-in v1 users, preserves existing dark/custom-font preferences, and restores workspace cleanly', async () => {
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    return next(specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier, context)
+  } })
+  onTestFinished(() => hooks.deregister())
+  const scaffold = await launchWebScaffold({
+    profile: { hmr: false, packages: [{ dir: join(root, 'plugins/tpcowork-ui'), enabled: true }] },
+  })
+  onTestFinished(() => scaffold.close())
+  const browser = await chromium.launch({ executablePath: process.env.TPCOWORK_TEST_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' })
+  onTestFinished(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, locale: 'zh-CN' })
+  onTestFinished(() => context.close())
+  await context.addInitScript(() => {
+    window.dshDesktop = { tpcoworkHub: {
+      state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'legacy-upgrade-fixture', username: 'fixture' } }),
+      subscribe: () => () => {},
+    } }
+  })
+  const page = await context.newPage()
+  page.setDefaultTimeout(20000)
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await mkdir(artifacts, { recursive: true })
+
+  // Step 1: Establish an existing profile with Dark theme and a non-preset 18px UI font size.
+  await page.goto(scaffold.authenticatedUrl)
+  const guide = page.locator('.tpcowork-guide[role="dialog"]')
+  await guide.waitFor()
+  await guide.getByTestId('guide-skip').click()
+  await guide.waitFor({ state: 'detached' })
+
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: '设置', exact: true })
+  await settings.getByRole('button', { name: '外观', exact: true }).click()
+  await settings.getByRole('button', { name: '界面主题', exact: true }).click()
+  await page.getByRole('menuitem', { name: '深色', exact: true }).click()
+  await page.waitForFunction(() => document.body.hasAttribute('data-ds-dark-theme'))
+  const uiSize = settings.getByRole('spinbutton', { name: '界面字号', exact: true })
+  await uiSize.fill('18')
+  await uiSize.press('Enter')
+  await page.waitForFunction(() => document.body.style.getPropertyValue('--dsh-content-font-size') === '18px')
+  await settings.getByRole('button', { name: '返回工作区', exact: true }).click()
+  await settings.waitFor({ state: 'hidden' })
+
+  // Step 2: Simulate upgrading from a legacy v1 release (only v1='done', no v2) on Windows/Linux titlebar.
+  await page.evaluate(() => {
+    localStorage.removeItem('tpcowork.first-run-guide.v2')
+    localStorage.setItem('tpcowork.first-run-guide.v1', 'done')
+  })
+  await page.addInitScript(() => {
+    const applyTitlebar = () => {
+      document.documentElement?.setAttribute('data-windows-titlebar', '')
+      document.documentElement?.style.setProperty('--dsh-windows-titlebar-height', '40px')
+      document.documentElement?.style.setProperty('--dsh-frame-chrome-top', '40px')
+    }
+    if (document.documentElement) applyTitlebar()
+    else document.addEventListener('DOMContentLoaded', applyTitlebar, { once: true })
+  })
+  await page.reload()
+  await guide.waitFor()
+  await waitForPassSettled(page)
+  expect(await guide.getAttribute('data-theme-resolved')).toBe('dark')
+  expect(await guide.getAttribute('data-guide-side')).toBe('front')
+  expect(await guide.getByTestId('guide-start').innerText()).toBe('配置 TP Cowork 偏好')
+  expect(await guide.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('customize')
+  expect(await page.evaluate(() => ({
+    immersive: document.documentElement.getAttribute('data-windows-titlebar-immersive'),
+    overlayBg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-bg'),
+    overlayFg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-fg'),
+  }))).toEqual({
+    immersive: '',
+    overlayBg: 'rgba(0, 0, 0, 0)',
+    overlayFg: '#e6eefc',
+  })
+  await page.screenshot({ path: join(artifacts, 'upgrade-1-front-dark.png') })
+
+  // Step 2b: Click primary "配置 TP Cowork 偏好" CTA to flip to back without closing, verify CTA switches to
+  // "和 TP Cowork 开工", and verify existing dark theme & non-preset 18px font size are reflected untouched.
+  await guide.getByTestId('guide-start').click()
+  await page.mouse.move(10, 10)
+  await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
+  await waitForPassSettled(page)
+  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v2'))).toBeNull()
+  expect(await guide.getByTestId('guide-start').innerText()).toBe('和 TP Cowork 开工')
+  expect(await guide.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('start')
+  expect(await guide.locator('input[name="tpcowork-guide-theme"][value="dark"]').isChecked()).toBe(true)
+  expect(await guide.locator('input[name="tpcowork-guide-font"]').evaluateAll(
+    inputs => inputs.every(input => !input.checked),
+  )).toBe(true)
+  await page.screenshot({ path: join(artifacts, 'upgrade-2-back-dark-18px.png') })
+
+  // Complete without touching any radio; verify v2 persists, immersive titlebar restores, and dark + 18px remain intact.
+  await guide.getByTestId('guide-start').click()
+  await guide.waitFor({ state: 'detached' })
+  expect(await page.evaluate(() => ({
+    v2: localStorage.getItem('tpcowork.first-run-guide.v2'),
+    dark: document.body.hasAttribute('data-ds-dark-theme'),
+    fontSize: document.body.style.getPropertyValue('--dsh-content-font-size'),
+    immersive: document.documentElement.hasAttribute('data-windows-titlebar-immersive'),
+    overlayBg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-bg'),
+    overlayFg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-fg'),
+  }))).toEqual({
+    v2: 'done',
+    dark: true,
+    fontSize: '18px',
+    immersive: false,
+    overlayBg: '',
+    overlayFg: '',
+  })
+  await page.getByRole('button', { name: '设置', exact: true }).waitFor()
+  await page.screenshot({ path: join(artifacts, 'upgrade-3-home-restored-dark-18px.png') })
+
+  // Reloading again must NOT re-open the guide and must retain dark theme + 18px font size.
+  await page.reload()
+  await page.getByRole('button', { name: '设置', exact: true }).waitFor()
+  expect(await guide.count()).toBe(0)
+  expect(await page.evaluate(() => [
+    document.body.hasAttribute('data-ds-dark-theme'),
+    document.body.style.getPropertyValue('--dsh-content-font-size'),
+  ])).toEqual([true, '18px'])
+
+  // Also verify v1='skipped' -> one-step Skip from initial front shows once, preserves preferences, and never auto-opens again.
+  await page.evaluate(() => {
+    localStorage.removeItem('tpcowork.first-run-guide.v2')
+    localStorage.setItem('tpcowork.first-run-guide.v1', 'skipped')
+  })
+  await page.reload()
+  await guide.waitFor()
+  await waitForPassSettled(page)
+  expect(await guide.getByTestId('guide-start').innerText()).toBe('配置 TP Cowork 偏好')
+  expect(await guide.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('customize')
+  await guide.getByTestId('guide-skip').click()
+  await guide.waitFor({ state: 'detached' })
+  expect(await page.evaluate(() => [
+    localStorage.getItem('tpcowork.first-run-guide.v2'),
+    document.body.hasAttribute('data-ds-dark-theme'),
+    document.body.style.getPropertyValue('--dsh-content-font-size'),
+  ])).toEqual(['skipped', true, '18px'])
+  await page.reload()
+  await page.getByRole('button', { name: '设置', exact: true }).waitFor()
+  expect(await guide.count()).toBe(0)
+
+  expect(errors).toEqual([])
 })

@@ -177,7 +177,7 @@ it('supports current-session search button, Ctrl+F/Cmd+F/Esc, highlights, naviga
   const zhContext = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
   onTestFinished(() => zhContext.close())
   await zhContext.addInitScript(() => {
-    localStorage.setItem('tpcowork.first-run-guide.v1', 'done')
+    localStorage.setItem('tpcowork.first-run-guide.v2', 'done')
     window.dshDesktop = { tpcoworkHub: {
       state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'search-fixture', username: 'fixture', name: '测试账号' } }),
       subscribe: () => () => {},
@@ -468,7 +468,7 @@ it('supports current-session search button, Ctrl+F/Cmd+F/Esc, highlights, naviga
   const enContext = await browser.newContext({ viewport: { width: 1280, height: 840 }, locale: 'en-US' })
   onTestFinished(() => enContext.close())
   await enContext.addInitScript(() => {
-    localStorage.setItem('tpcowork.first-run-guide.v1', 'done')
+    localStorage.setItem('tpcowork.first-run-guide.v2', 'done')
     window.dshDesktop = { tpcoworkHub: {
       state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'search-fixture', username: 'fixture', name: 'Test User' } }),
       subscribe: () => () => {},

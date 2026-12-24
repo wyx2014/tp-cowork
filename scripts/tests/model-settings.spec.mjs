@@ -13,7 +13,7 @@ const artifacts = join(root, 'artifacts/model-settings')
 
 function prepareSignedInPage(page) {
   return page.addInitScript(() => {
-    localStorage.setItem('tpcowork.first-run-guide.v1', 'done')
+    localStorage.setItem('tpcowork.first-run-guide.v2', 'done')
     window.dshDesktop = { tpcoworkHub: {
       state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'model-settings-fixture', username: 'fixture' } }),
       subscribe: () => () => {},
