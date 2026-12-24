@@ -30,7 +30,7 @@ it('shows no 未分组, hides a removed workspace\'s sessions with it, as ZCode 
   const browser = await chromium.launch({ executablePath: process.env.TPCOWORK_TEST_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' })
   onTestFinished(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, locale: 'zh-CN' })
-  await page.addInitScript(() => localStorage.setItem('tpcowork.first-run-guide.v1', 'done'))
+  await page.addInitScript(() => localStorage.setItem('tpcowork.first-run-guide.v2', 'done'))
   page.setDefaultTimeout(20000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))

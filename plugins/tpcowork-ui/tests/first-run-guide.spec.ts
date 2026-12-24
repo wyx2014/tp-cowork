@@ -122,7 +122,8 @@ it('keeps guide constants and bilingual locale dictionaries aligned without remo
   expect(en.guideStartWithTp).toBe('Start with TP Cowork')
 })
 
-it('handles fresh, done, skipped, legacy mid-flow states, and storage failures safely', () => {
+it('handles fresh, done, skipped, legacy v1 upgrades, non-completed values, and storage failures safely', () => {
+  expect(FIRST_RUN_GUIDE_KEY).toBe('tpcowork.first-run-guide.v2')
   expect(isFirstRunGuideCompleted('done')).toBe(true)
   expect(isFirstRunGuideCompleted('skipped')).toBe(true)
   expect(isFirstRunGuideCompleted(null)).toBe(false)
@@ -140,17 +141,64 @@ it('handles fresh, done, skipped, legacy mid-flow states, and storage failures s
   mountGuide([[FIRST_RUN_GUIDE_KEY, 'skipped']])
   expect(screen.queryByRole('dialog')).toBeNull()
 
+  // Upgraded installs that only recorded legacy v1 ('done' or 'skipped') see v2 once without
+  // mutating existing preferences, work cleanly with the two-step primary CTA and one-step Skip,
+  // and stop auto-opening once v2 is completed or skipped.
+  for (const [legacyValue, mode, expectedV2] of [
+    ['done', 'two-step-start', 'done'],
+    ['skipped', 'direct-skip', 'skipped'],
+  ] as const) {
+    cleanup()
+    const upgraded = mountGuide([['tpcowork.first-run-guide.v1', legacyValue]], {
+      initialTheme: 'dark',
+      initialFontSize: 18,
+      followSystemLanguage: true,
+    })
+    const dialog = screen.getByTestId('first-run-guide')
+    expect(dialog.getAttribute('data-theme-resolved')).toBe('dark')
+    expect(dialog.getAttribute('data-guide-side')).toBe('front')
+    expect(screen.getByTestId('guide-start').textContent).toBe('配置 TP Cowork 偏好')
+    expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('customize')
+    if (mode === 'two-step-start') {
+      // First click on primary CTA flips to back preferences without closing or writing v2.
+      fireEvent.click(screen.getByTestId('guide-start'))
+      expect(dialog.getAttribute('data-guide-side')).toBe('back')
+      expect(upgraded.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBeUndefined()
+      expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+      expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('start')
+      expect((dialog.querySelector('input[name="tpcowork-guide-theme"][value="dark"]') as HTMLInputElement).checked).toBe(true)
+      expect((dialog.querySelector('input[name="tpcowork-guide-language"][value="system"]') as HTMLInputElement).checked).toBe(true)
+      expect([...dialog.querySelectorAll('input[name="tpcowork-guide-font"]')].every(input => !(input as HTMLInputElement).checked)).toBe(true)
+      fireEvent.click(screen.getByTestId('guide-start'))
+    } else {
+      // Top-right Skip dismisses directly from the front face in one step.
+      fireEvent.click(screen.getByTestId('guide-skip'))
+    }
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(upgraded.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe(expectedV2)
+    expect(upgraded.chooseTheme).not.toHaveBeenCalled()
+    expect(upgraded.chooseFontSize).not.toHaveBeenCalled()
+    expect(upgraded.chooseLocale).not.toHaveBeenCalled()
+    const nextRun = createFirstRunGuideState({
+      getItem: (key: string) => upgraded.storageMap.get(key) ?? null,
+      setItem: (key: string, value: string) => { upgraded.storageMap.set(key, value) },
+    })
+    expect(nextRun.source.getSnapshot()).toBe(false)
+    nextRun.show()
+    expect(nextRun.source.getSnapshot()).toBe(true)
+  }
+
   cleanup()
-  const legacyMidFlow = mountGuide([[FIRST_RUN_GUIDE_KEY, 'process']])
-  const legacyDialog = screen.getByRole('dialog', { name: '设置 TP Cowork' })
-  expect(legacyDialog).toBeTruthy()
+  const partialV2 = mountGuide([[FIRST_RUN_GUIDE_KEY, 'process']])
+  const partialDialog = screen.getByRole('dialog', { name: '设置 TP Cowork' })
+  expect(partialDialog).toBeTruthy()
   expect(screen.getByTestId('guide-start').textContent).toBe('配置 TP Cowork 偏好')
   fireEvent.click(screen.getByTestId('guide-start'))
-  expect(legacyDialog.getAttribute('data-guide-side')).toBe('back')
-  expect(legacyMidFlow.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('process')
+  expect(partialDialog.getAttribute('data-guide-side')).toBe('back')
+  expect(partialV2.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('process')
   expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
   fireEvent.click(screen.getByTestId('guide-start'))
-  expect(legacyMidFlow.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('done')
+  expect(partialV2.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('done')
 
   const broken = createFirstRunGuideState({
     getItem() { throw new Error('denied') },
@@ -633,6 +681,172 @@ it('skips automatic entry motion under prefers-reduced-motion while preserving f
     expect(Math.abs(Number(stage.getAttribute('data-pass-twist-deg')))).toBeLessThan(5)
     expect(pendingFrames.size).toBe(0)
   } finally {
+    window.matchMedia = originalMatchMedia
+    window.requestAnimationFrame = originalRAF
+    window.cancelAnimationFrame = originalCancelRAF
+    if (originalClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', originalClientWidth)
+    else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth
+    if (originalClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight)
+    else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+  }
+})
+
+it('defers the entry drop while #dsh-startup covers the page, plays once ready/removed or timed out, and cleans up on unmount', async () => {
+  const originalMatchMedia = window.matchMedia
+  const originalRAF = window.requestAnimationFrame
+  const originalCancelRAF = window.cancelAnimationFrame
+  const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+  const originalClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+  let reducedMotion = false
+  let nextFrameId = 1
+  const pendingFrames = new Map<number, FrameRequestCallback>()
+  const raf = vi.fn((cb: FrameRequestCallback) => {
+    const id = nextFrameId++
+    pendingFrames.set(id, cb)
+    return id
+  })
+  const cancelRaf = vi.fn((id: number) => { pendingFrames.delete(id) })
+  const flushFrames = (maxCount: number, startNow: number) => {
+    let now = startNow
+    for (let i = 0; i < maxCount && pendingFrames.size > 0; i++) {
+      now += 16
+      const batch = [...pendingFrames.values()]
+      pendingFrames.clear()
+      for (const cb of batch) cb(now)
+    }
+    return now
+  }
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: reducedMotion && query.includes('prefers-reduced-motion'),
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  })) as typeof window.matchMedia
+  window.requestAnimationFrame = raf
+  window.cancelAnimationFrame = cancelRaf
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1280 })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 820 })
+
+  const addStartupCover = () => {
+    const cover = document.createElement('div')
+    cover.id = 'dsh-startup'
+    document.body.classList.remove('dsh-startup-ready')
+    document.body.appendChild(cover)
+    return cover
+  }
+
+  try {
+    // (1) Adding body.dsh-startup-ready triggers the deferred entry drop immediately.
+    const coverA = addStartupCover()
+    mountGuide()
+    const stageA = screen.getByTestId('guide-stage')
+    expect(pendingFrames.size).toBe(0)
+    expect(Number(stageA.getAttribute('data-pass-hang-y'))).toBeLessThan(40)
+
+    document.body.classList.add('dsh-startup-ready')
+    await Promise.resolve()
+    expect(pendingFrames.size).toBeGreaterThan(0)
+    flushFrames(360, performance.now())
+    expect(Number(stageA.getAttribute('data-pass-hang-y'))).toBeCloseTo(116, 0)
+    expect(pendingFrames.size).toBe(0)
+    coverA.remove()
+    document.body.classList.remove('dsh-startup-ready')
+    cleanup()
+
+    // (2) Removing #dsh-startup directly also triggers the deferred entry drop immediately.
+    const coverB = addStartupCover()
+    mountGuide()
+    expect(pendingFrames.size).toBe(0)
+    coverB.remove()
+    await Promise.resolve()
+    expect(pendingFrames.size).toBeGreaterThan(0)
+    flushFrames(360, performance.now())
+    expect(pendingFrames.size).toBe(0)
+    cleanup()
+
+    // (3) Timeout fallback plays the entry drop if #dsh-startup never clears, and unmount cleans up timers/observers.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const coverC = addStartupCover()
+    mountGuide()
+    expect(pendingFrames.size).toBe(0)
+    vi.advanceTimersByTime(2600)
+    expect(pendingFrames.size).toBeGreaterThan(0)
+    pendingFrames.clear()
+    coverC.remove()
+    cleanup()
+
+    const coverD = addStartupCover()
+    const unmounted = mountGuide()
+    expect(pendingFrames.size).toBe(0)
+    unmounted.view.unmount()
+    document.body.classList.add('dsh-startup-ready')
+    coverD.remove()
+    await Promise.resolve()
+    vi.advanceTimersByTime(5000)
+    expect(pendingFrames.size).toBe(0)
+    document.body.classList.remove('dsh-startup-ready')
+    vi.useRealTimers()
+    cleanup()
+
+    // (4) Clicking two-step primary CTA ("配置 TP Cowork 偏好") or Skip while #dsh-startup is still
+    // covering interrupts the startup wait cleanly without leaking timers or observers.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const coverF = addStartupCover()
+    mountGuide()
+    const dialogF = screen.getByTestId('first-run-guide')
+    const stageF = screen.getByTestId('guide-stage')
+    expect(pendingFrames.size).toBe(0)
+    expect(screen.getByTestId('guide-start').textContent).toBe('配置 TP Cowork 偏好')
+    fireEvent.click(screen.getByTestId('guide-start'))
+    expect(dialogF.getAttribute('data-guide-side')).toBe('back')
+    expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+    expect(pendingFrames.size).toBeGreaterThan(0)
+    flushFrames(360, performance.now())
+    expect(Number(stageF.getAttribute('data-pass-hang-y'))).toBeCloseTo(116, 0)
+    expect(Math.abs(Number(stageF.getAttribute('data-pass-twist-deg')))).toBeGreaterThan(175)
+    expect(pendingFrames.size).toBe(0)
+    document.body.classList.add('dsh-startup-ready')
+    coverF.remove()
+    await Promise.resolve()
+    vi.advanceTimersByTime(5000)
+    expect(pendingFrames.size).toBe(0)
+    document.body.classList.remove('dsh-startup-ready')
+    cleanup()
+
+    const coverG = addStartupCover()
+    const skippedWhileCovering = mountGuide()
+    expect(pendingFrames.size).toBe(0)
+    fireEvent.click(screen.getByTestId('guide-skip'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(skippedWhileCovering.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('skipped')
+    document.body.classList.add('dsh-startup-ready')
+    coverG.remove()
+    await Promise.resolve()
+    vi.advanceTimersByTime(5000)
+    expect(pendingFrames.size).toBe(0)
+    document.body.classList.remove('dsh-startup-ready')
+    vi.useRealTimers()
+    cleanup()
+
+    // (5) Under prefers-reduced-motion, #dsh-startup causes zero delay and settles immediately at rest.
+    reducedMotion = true
+    const coverE = addStartupCover()
+    mountGuide()
+    expect(pendingFrames.size).toBe(0)
+    expect(Number(screen.getByTestId('guide-stage').getAttribute('data-pass-hang-y'))).toBeCloseTo(116, 0)
+    document.body.classList.add('dsh-startup-ready')
+    await Promise.resolve()
+    expect(pendingFrames.size).toBe(0)
+    coverE.remove()
+    document.body.classList.remove('dsh-startup-ready')
+  } finally {
+    vi.useRealTimers()
+    document.getElementById('dsh-startup')?.remove()
+    document.body.classList.remove('dsh-startup-ready')
     window.matchMedia = originalMatchMedia
     window.requestAnimationFrame = originalRAF
     window.cancelAnimationFrame = originalCancelRAF

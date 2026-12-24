@@ -1,5 +1,5 @@
-/** Saved once the guide is finished or skipped; per device, like the other General preferences. */
-export const FIRST_RUN_GUIDE_KEY = 'tpcowork.first-run-guide.v1';
+/** Saved once the 3D Partner Pass guide is finished or skipped (`v2` rolls out once to all new and upgraded installs without reading legacy `v1`). */
+export const FIRST_RUN_GUIDE_KEY = 'tpcowork.first-run-guide.v2';
 /** 界面字号 choices within the reference product's 12–20px range; 14px is the default. */
 export const FIRST_RUN_FONT_SIZES = Object.freeze([13, 14, 16]);
 /** Supported interface theme modes presented on the back of the partner pass. */
@@ -9,7 +9,7 @@ const COMPLETED_GUIDE_STATES = new Set(['done', 'skipped']);
 
 /**
  * Whether a persisted storage value represents a finished or skipped first-run guide.
- * Legacy or partial mid-flow values return `false` so upgraded installs cleanly complete setup once.
+ * Unrecognized or partial values return `false` so setup cleanly completes once.
  * @param value - Value read from storage.
  */
 export function isFirstRunGuideCompleted(value) {
@@ -17,8 +17,10 @@ export function isFirstRunGuideCompleted(value) {
 }
 
 /**
- * Whether the guide is due and the calls that show or end it. Existing installs that already
- * recorded `done` or `skipped` never see it again unless reopened from General settings.
+ * Whether the guide is due and the calls that show or end it. Installs without a completed `v2`
+ * record (including upgrades from any prior `v1` release) see the Partner Pass once; recording
+ * `done` or `skipped` under `v2` suppresses automatic display permanently unless reopened from
+ * General settings.
  * @param storage - `localStorage`, or a stand-in for tests.
  */
 export function createFirstRunGuideState(storage = globalThis.localStorage) {
@@ -1307,7 +1309,23 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
         last = 0;
       };
 
+      const STARTUP_WAIT_TIMEOUT_MS = 2500;
+      let startupWaitCleanup = null;
+
+      const clearStartupWait = () => {
+        if (!startupWaitCleanup) return;
+        const cleanup = startupWaitCleanup;
+        startupWaitCleanup = null;
+        cleanup();
+      };
+
+      const isStartupCovering = () => {
+        const cover = doc.getElementById?.('dsh-startup');
+        return Boolean(cover && !doc.body?.classList?.contains('dsh-startup-ready'));
+      };
+
       const settle = () => {
+        clearStartupWait();
         autoMotion = false;
         stop();
         physics.place(sideReverse, false);
@@ -1365,7 +1383,8 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
         }
       };
 
-      const arrive = () => {
+      const startArrive = () => {
+        clearStartupWait();
         arrived = true;
         stop();
         if (!reducedQuery.matches && isVisibleSurface() && typeof win.requestAnimationFrame === 'function') {
@@ -1378,8 +1397,51 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
         }
       };
 
+      const arrive = () => {
+        if (disposed || arrived) return;
+        // Wait for the desktop splash cover (#dsh-startup) to begin fading before playing the
+        // entry drop so signed-in upgrades see the full lanyard drop-in instead of its tail.
+        if (!reducedQuery.matches && isVisibleSurface() && typeof win.requestAnimationFrame === 'function' && isStartupCovering()) {
+          if (startupWaitCleanup) {
+            paint();
+            return;
+          }
+          physics.place(sideReverse, true);
+          paint();
+          const finishWait = () => {
+            clearStartupWait();
+            if (disposed || arrived) return;
+            if (isVisibleSurface() && layout()) startArrive();
+            else paint();
+          };
+          const ObserverCtor = win.MutationObserver ?? globalThis.MutationObserver;
+          let observer = null;
+          if (typeof ObserverCtor === 'function') {
+            observer = new ObserverCtor(() => {
+              if (!isStartupCovering()) finishWait();
+            });
+            const coverParent = doc.getElementById?.('dsh-startup')?.parentNode;
+            if (doc.body) {
+              observer.observe(doc.body, { attributes: true, attributeFilter: ['class'], childList: true });
+            }
+            if (coverParent && coverParent !== doc.body) {
+              observer.observe(coverParent, { childList: true });
+            }
+          }
+          const timer = win.setTimeout(finishWait, STARTUP_WAIT_TIMEOUT_MS);
+          startupWaitCleanup = () => {
+            observer?.disconnect();
+            win.clearTimeout?.(timer);
+          };
+          return;
+        }
+        startArrive();
+      };
+
       const turn = (direction, keyboard = false) => {
         if (hand || disposed) return;
+        clearStartupWait();
+        arrived = true;
         autoMotion = false;
         const next = !sideReverse;
         setSide(next, keyboard);
@@ -1451,6 +1513,8 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
           try { stage.setPointerCapture(event.pointerId); } catch (_error) { /* Synthetic test event */ }
         }
         event.preventDefault();
+        clearStartupWait();
+        arrived = true;
         autoMotion = false;
         play();
       };
@@ -1527,6 +1591,7 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
       const onVisibilityChange = () => {
         if (doc.hidden) {
           onWindowBlur();
+          clearStartupWait();
           stop();
         } else if (!disposed && isVisibleSurface()) {
           if (!arrived) {
@@ -1548,6 +1613,11 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
       };
 
       const onReducedChange = () => {
+        if (reducedQuery.matches && startupWaitCleanup && !hand) {
+          arrived = true;
+          settle();
+          return;
+        }
         // Cancel an in-progress automatic entry drop without interrupting user-initiated drag/flip physics.
         if (reducedQuery.matches && autoMotion && !hand) settle();
       };
@@ -1637,6 +1707,7 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
 
       return () => {
         disposed = true;
+        clearStartupWait();
         stop();
         sim.grab = null;
         hand = null;

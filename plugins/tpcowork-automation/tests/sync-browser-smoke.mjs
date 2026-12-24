@@ -85,7 +85,7 @@ try {
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1000, height: 800 } }); page.setDefaultTimeout(12000);
   // The profile has finished TP Cowork's first-run guide.
-  await page.addInitScript(() => localStorage.setItem('tpcowork.first-run-guide.v1', 'done'));
+  await page.addInitScript(() => localStorage.setItem('tpcowork.first-run-guide.v2', 'done'));
   // The desktop shell's notification bridge: results arrive as system notifications, never as page UI.
   await page.addInitScript(() => {
     window.shownNotifications = [];
@@ -126,7 +126,7 @@ try {
   // A second Client's acknowledgement/deletion must invalidate the first Client's shared catalog.
   const second = await browser.newPage();
   // The profile has finished TP Cowork's first-run guide.
-  await second.addInitScript(() => localStorage.setItem('tpcowork.first-run-guide.v1', 'done'));
+  await second.addInitScript(() => localStorage.setItem('tpcowork.first-run-guide.v2', 'done'));
   await second.goto(origin); await second.waitForFunction(() => window.ready && window.streamFrames.some(frame => frame.type === 'ready'));
   await second.evaluate(async target => { const result = await window.fixture.remote.automation.markRunViewed(target); if (!result.ok) throw result.error; }, { taskId: task.id, runId: run.id });
   assert.equal((await ctx.automation.list()).tasks.find(item => item.id === task.id).runs[0].viewedAt, viewedAt);

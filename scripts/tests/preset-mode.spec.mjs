@@ -16,7 +16,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url))
 
 async function seedSignedInProfile(page) {
   await page.addInitScript(() => {
-    localStorage.setItem('tpcowork.first-run-guide.v1', 'done')
+    localStorage.setItem('tpcowork.first-run-guide.v2', 'done')
     window.dshDesktop = { tpcoworkHub: {
       state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'preset-fixture', username: 'fixture' } }),
       subscribe: () => () => {},

@@ -30,7 +30,7 @@ it('lays out the home as one centered column: greeting, workspace row, composer 
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })
   // Existing profiles have finished the first-run guide and signed in; login/first-run specs cover those gates.
   await page.addInitScript(() => {
-    localStorage.setItem('tpcowork.first-run-guide.v1', 'done')
+    localStorage.setItem('tpcowork.first-run-guide.v2', 'done')
     window.dshDesktop = { tpcoworkHub: {
       state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'home-layout-fixture', username: 'fixture' } }),
       subscribe: () => () => {},
