@@ -28,8 +28,14 @@ it('lays out the home as one centered column: greeting, workspace row, composer 
   const browser = await chromium.launch({ executablePath: process.env.TPCOWORK_TEST_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' })
   onTestFinished(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })
-  // Existing profiles have finished the first-run guide; first-run-guide.spec.mjs covers it.
-  await page.addInitScript(() => localStorage.setItem('tpcowork.first-run-guide.v1', 'done'))
+  // Existing profiles have finished the first-run guide and signed in; login/first-run specs cover those gates.
+  await page.addInitScript(() => {
+    localStorage.setItem('tpcowork.first-run-guide.v1', 'done')
+    window.dshDesktop = { tpcoworkHub: {
+      state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'home-layout-fixture', username: 'fixture' } }),
+      subscribe: () => () => {},
+    } }
+  })
   page.setDefaultTimeout(20000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
@@ -37,6 +43,9 @@ it('lays out the home as one centered column: greeting, workspace row, composer 
   await connectFreshWorkspaceZh(page, scaffold.workspaceCwd)
   const suggestions = page.locator('[data-testid="task-suggestions"]')
   await suggestions.waitFor()
+  expect(await page.locator('[data-suggested-task]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-suggested-task')))).toEqual([
+    'disk', 'email-digest', 'presentation',
+  ])
   // Entrance: the greeting fades in, then the workspace row and composer, then the suggestions.
   const entrance = () => page.evaluate(() => document.getAnimations()
     .filter(animation => animation.animationName === 'tpcowork-home-enter')

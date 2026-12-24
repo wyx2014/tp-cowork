@@ -30,7 +30,7 @@ import { ChoiceDock } from './Choices.tsx'
 import { HotSkills } from './HotSkills.tsx'
 import { EmailSendConfirmOverlay, EmailSendConfirmWatch, type EmailSendConfirmOverlayProps } from './EmailSendConfirmModal.tsx'
 import { MailPhoneSettings, type MailPhoneSettingsProps } from './MailPhoneSettings.tsx'
-import { createMailPhoneFocusStore, type MailPhoneFocusTarget } from './mail-phone-focus.ts'
+import { createMailPhoneFocusStore, type MailPhoneFocusOptions, type MailPhoneFocusTarget } from './mail-phone-focus.ts'
 import type { EmailSettingsApi } from './EmailSettingsCard.tsx'
 import type { PhoneSettingsApi } from './PhoneSettingsCard.tsx'
 import { operationFailure } from './shared.tsx'
@@ -41,7 +41,7 @@ import type { UiActions, UiInjected } from './types.ts'
 import { en, zh, type UiKey } from './locales.ts'
 import { styles } from './styles.ts'
 import { registerSuggestions } from './suggestions/register.tsx'
-import { prepareSuggestion } from './suggestions/prepare.ts'
+import { prepareSuggestion, upgradeSuggestionWithSkill } from './suggestions/prepare.ts'
 import { suggestionSkillLabel } from './suggestions/catalog.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' { interface LocaleNamespaceMap { 'tpcowork.toolbox': UiKey } }
@@ -65,16 +65,57 @@ export function registerToolboxUi(ctx: Context): void {
   ctx.effect(() => () => watch.dispose())
   ctx.on('connection/reset', () => watch.reconnect())
   const t = ctx.locale.bind(namespace)
-  const openMailPhoneSettings = (target: MailPhoneFocusTarget): boolean => {
+  type SettingsShellInstance = {
+    actions?: { openSection?: (id: string) => void }
+    getSnapshot?: () => { open?: boolean }
+    subscribe?: (listener: () => void) => () => void
+  }
+  const resolveSettingsShell = (): SettingsShellInstance | null => {
     const entry = ctx.slots.entries?.('sidebar.settings')?.find(row => row.store && 'create' in row.store && typeof row.store.create === 'function')
     const store = entry?.store
-    if (!store || !('create' in store) || typeof store.create !== 'function') return false
-    const shell = store.create() as { actions?: { openSection?: (id: string) => void } } | undefined
-    if (!shell || store.create() !== shell || typeof shell.actions?.openSection !== 'function') return false
-    mailPhoneFocus.request(target)
+    if (!store || !('create' in store) || typeof store.create !== 'function') return null
+    const shell = store.create() as SettingsShellInstance | undefined
+    if (!shell || store.create() !== shell) return null
+    return shell
+  }
+  const openMailPhoneSettings = (target: MailPhoneFocusTarget, options?: MailPhoneFocusOptions): boolean => {
+    const shell = resolveSettingsShell()
+    if (!shell || typeof shell.actions?.openSection !== 'function') return false
+    mailPhoneFocus.request(target, options)
     shell.actions.openSection('mail-phone')
     return true
   }
+  const subscribeSettingsOpen = (listener: (open: boolean) => void): (() => void) => {
+    let disposed = false
+    let unsubShell: (() => void) | null = null
+    let lastOpen: boolean | null = null
+    const attach = () => {
+      if (disposed || unsubShell) return
+      const shell = resolveSettingsShell()
+      if (!shell || typeof shell.getSnapshot !== 'function' || typeof shell.subscribe !== 'function') return
+      const notify = () => {
+        const nextOpen = Boolean(shell.getSnapshot?.()?.open)
+        if (nextOpen === lastOpen) return
+        lastOpen = nextOpen
+        listener(nextOpen)
+      }
+      lastOpen = Boolean(shell.getSnapshot()?.open)
+      unsubShell = shell.subscribe(notify)
+    }
+    attach()
+    const offSlot = typeof ctx.slots.subscribe === 'function'
+      ? ctx.slots.subscribe('sidebar.settings', attach)
+      : undefined
+    return () => {
+      disposed = true
+      unsubShell?.()
+      unsubShell = null
+      offSlot?.()
+    }
+  }
+  ctx.effect(() => subscribeSettingsOpen(open => {
+    if (!open) mailPhoneFocus.clear()
+  }))
   const inlineBindings = new Map<SessionBinding, () => void>()
   ctx.effect(() => () => { for (const dispose of [...inlineBindings.values()]) dispose() })
   const bindInline = (sessionId: string) => {
@@ -183,11 +224,32 @@ export function registerToolboxUi(ctx: Context): void {
     loadChoice: (sessionId, confirm) => { bindInline(sessionId); return model.loadChoice(sessionId, confirm) }, choose: (sessionId, patch) => model.choose(sessionId, patch),
   }
   const injected = (): UiInjected => ({ ...actions, hooks: { toolbox: model.state } })
-  registerSuggestions(ctx, { t, prepare: async (sessionId, item, signal) => {
-    const binding = ctx.sessions.binding(sessionId as SessionId)
-    if (!binding) return 'cancelled'
-    return prepareSuggestion({ sessionId, item, signal, model, t, input: ctx.conversation.input.for(binding.ctx), loadChoice: () => actions.loadChoice(sessionId) })
-  } })
+  registerSuggestions(ctx, {
+    t,
+    prepare: async (sessionId, item, signal) => {
+      const binding = ctx.sessions.binding(sessionId as SessionId)
+      if (!binding) return { kind: 'cancelled' }
+      return prepareSuggestion({ sessionId, item, signal, model, t, input: ctx.conversation.input.for(binding.ctx), loadChoice: () => actions.loadChoice(sessionId) })
+    },
+    upgradeSuggestion: async (sessionId, item, expectedDraftRev, expectedPlainText, signal) => {
+      const binding = ctx.sessions.binding(sessionId as SessionId)
+      if (!binding) return { kind: 'skipped' }
+      return upgradeSuggestionWithSkill({
+        sessionId,
+        item,
+        expectedDraftRev,
+        expectedPlainText,
+        signal,
+        model,
+        t,
+        input: ctx.conversation.input.for(binding.ctx),
+        loadChoice: () => actions.loadChoice(sessionId),
+      })
+    },
+    enableSkill: (sessionId, skillId, expectedRevision) => actions.skillEnable({ sessionId, id: skillId, enabled: true, expectedRevision }),
+    openEmailSettings: options => openMailPhoneSettings('email', options),
+    subscribeSettingsOpen,
+  })
   for (const contribution of choiceCommands({
     ...actions, t,
     choice: sessionId => model.state.getSnapshot().choices[sessionId],

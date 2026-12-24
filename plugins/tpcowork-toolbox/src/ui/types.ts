@@ -2,7 +2,7 @@ import type { HostObservable, PropsHooks, PropsLocale, PropsRuntime } from '@dee
 import type { ToolboxState, Tab } from '../client/model.ts'
 import type { InstallerClientApi, SkillsClientApi } from '../client/remote.ts'
 import type { McpApi, TpcoworkHubApi, TpcoworkHubSkill, SkillItem, TeamItem, SelectionDraft } from '../contracts/index.ts'
-import type { MailPhoneFocusTarget } from './mail-phone-focus.ts'
+import type { MailPhoneFocusOptions, MailPhoneFocusTarget } from './mail-phone-focus.ts'
 
 export type UiActions = {
   refresh(): Promise<void>
@@ -16,7 +16,7 @@ export type UiActions = {
   skillEnable: SkillsClientApi['setEnabled']
   skillRemove: SkillsClientApi['remove']
   skillCheck: SkillsClientApi['checkReadiness']
-  openMailPhoneSettings?(target: MailPhoneFocusTarget): boolean
+  openMailPhoneSettings?(target: MailPhoneFocusTarget, options?: MailPhoneFocusOptions): boolean
   prepareImport: InstallerClientApi['prepareLocalImport']
   prepareSkillArchive(file: File): Promise<{ importId: string; name: string }>
   pickSkillDirectory(): Promise<string | null>
