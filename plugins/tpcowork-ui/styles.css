@@ -1979,18 +1979,26 @@ body[data-tpcowork-ui] .tpcowork-login-spinner { width: 14px; height: 14px; box-
   position: fixed; inset: 8px 14px auto auto; z-index: 60; pointer-events: auto;
 }
 html[data-windows-titlebar] .tpcowork-help-floating {
-  top: calc(var(--dsh-windows-titlebar-height, 32px) + 4px);
+  top: calc(var(--dsh-windows-titlebar-height, 40px) + 9px);
 }
 body:has([data-dsh-modal-part="overlay"] .tpcowork-help) .tpcowork-help-workspace,
 body:has(.tpcowork-settings-title) .tpcowork-help-workspace { visibility: hidden; }
 body:has(.tpcowork-help-floating) header:has(> [data-conversation-header-leading]) { padding-inline-end: 56px; }
 [data-conversation-header-corner]:has(> .tpcowork-help-workspace) { gap: 6px; }
-[data-conversation-header-corner] > .tpcowork-help-workspace { order: 1; }
-.tpcowork-help-trigger {
-  display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 7px;
+[data-conversation-header-corner] > .tpcowork-help-workspace,
+.tp-toolbox-heading-actions > .tpcowork-help-workspace { order: 1; flex: none; }
+.tp-auto-page-heading > .tp-auto-actions > .tpcowork-help-workspace { order: -1; flex: none; }
+:is(.tp-toolbox-breadcrumb, .tp-auto-breadcrumb) > .tpcowork-help-workspace { margin-inline-start: auto; flex: none; }
+.tpcowork-help-trigger,
+:is(.tp-toolbox, .tp-automation) .tpcowork-help button.tpcowork-help-trigger {
+  display: grid; place-items: center; width: 32px; height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: 7px;
   background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer;
 }
-.tpcowork-help-trigger:hover, .tpcowork-help-trigger[aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-hover); }
+.tpcowork-help-trigger:hover,
+.tpcowork-help-trigger[aria-expanded="true"],
+:is(.tp-toolbox, .tp-automation) .tpcowork-help button.tpcowork-help-trigger:is(:hover, [aria-expanded="true"]):not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary);
+}
 .tpcowork-help-notice {
   position: absolute; inset: calc(100% + 8px) 0 auto auto; width: max-content; max-width: 280px; padding: 9px 12px;
   border: 1px solid var(--dsw-alias-border-l3); border-radius: 8px; background: var(--dsw-alias-bg-layer-1);

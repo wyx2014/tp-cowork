@@ -6,6 +6,13 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
   const maxImageBytes = 2 * 1024 * 1024;
   const maxAttachments = 12_000_000;
   const attachTimeoutMs = 65_000;
+  const cornerTargets = [
+    '[data-conversation-header-corner]',
+    '.tp-toolbox-heading-actions',
+    '.tp-auto-page-heading > .tp-auto-actions',
+    '.tp-toolbox-breadcrumb',
+    '.tp-auto-breadcrumb',
+  ];
   const imageTypes = ['image/png', 'image/jpeg', 'image/webp'];
   const newDraft = (contact, includeLogs, session = null) => ({
     requestId: crypto.randomUUID(),
@@ -170,7 +177,14 @@ export function createHelpMenu(React, createPortal, primitives, brandIcon, frame
       if (!workspace) return;
       const frame = anchor.current?.closest(`.${frameClass}`);
       if (!frame) return;
-      const locate = () => setCorner(frame.querySelector('[data-conversation-header-corner]'));
+      const locate = () => {
+        let target = null;
+        for (const selector of cornerTargets) {
+          target = frame.querySelector(selector);
+          if (target) break;
+        }
+        setCorner(target);
+      };
       locate();
       const observer = new MutationObserver(locate);
       observer.observe(frame, { childList: true, subtree: true });
