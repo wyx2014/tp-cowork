@@ -6,6 +6,6 @@
   },
   "production": {
     "endpoint": "https://isp.tpasset.com",
-    "ssoPortalUrl": "https://login.cntaiping.com"
+    "ssoPortalUrl": "https://isp.tpasset.com/dlt-cowork/dlt/sso/handler"
   }
 }

@@ -1365,10 +1365,10 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
       defaultSsoPortalUrl: string
     }
     internal.defaultHubEndpoint = endpoint
-    internal.defaultSsoPortalUrl = 'https://login.cntaiping.com'
+    internal.defaultSsoPortalUrl = 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler'
 
     expect(await service.browserAuth()).toEqual({
-      loginUrl: 'https://login.cntaiping.com',
+      loginUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
       timeoutMs: 300000,
       mode: 'protocol',
     })
@@ -1388,7 +1388,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     expect(await service.acceptBrowserSession({ token: secret })).toEqual({ configured: true })
     expect(await service.account()).toMatchObject({ configured: true, state: 'signed_in' })
     expect(await service.browserAuth()).toEqual({
-      loginUrl: 'https://login.cntaiping.com',
+      loginUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
       timeoutMs: 300000,
       mode: 'protocol',
     })
@@ -1397,7 +1397,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
     await service.selectLoginAuthMode({ mode: 'loopback' })
     await service.logout()
     expect(await service.browserAuth()).toEqual({
-      loginUrl: 'https://login.cntaiping.com',
+      loginUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
       timeoutMs: 300000,
       mode: 'protocol',
     })
@@ -1701,9 +1701,9 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
 
     await service.selectLoginAuthMode({ mode: 'protocol' })
     internal.defaultHubEndpoint = 'https://isp.tpasset.com'
-    internal.defaultSsoPortalUrl = 'https://login.cntaiping.com'
+    internal.defaultSsoPortalUrl = 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler'
     expect(await service.browserAuth()).toEqual({
-      loginUrl: 'https://login.cntaiping.com',
+      loginUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
       timeoutMs: 300000,
       mode: 'protocol',
     })
@@ -1721,7 +1721,7 @@ describe('TpcoworkHub with real HTTP, DSH credentials, Gateway and profile insta
       defaultSsoPortalUrl: string
     }
     overriddenInternal.defaultHubEndpoint = 'https://isp.tpasset.com'
-    overriddenInternal.defaultSsoPortalUrl = 'https://login.cntaiping.com'
+    overriddenInternal.defaultSsoPortalUrl = 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler'
     expect(await overridden.service.browserAuth()).toEqual({
       loginUrl: 'http://localhost:8080/tp-cowork/desktop/authorize',
       timeoutMs: 300000,
