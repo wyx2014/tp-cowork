@@ -13,14 +13,18 @@ const SNOOZE_MINUTES = [5, 15, 30, 60] as const
 const PREFS_KEY = 'tpcowork-automation-toast-prefs'
 export type AutoDismissSeconds = 0 | 15 | 30 | 60
 export interface ToastPreferences { popupEnabled: boolean; soundEnabled: boolean; autoDismissSeconds: AutoDismissSeconds }
-const DEFAULT_PREFS: ToastPreferences = { popupEnabled: true, soundEnabled: true, autoDismissSeconds: 0 }
+const DEFAULT_PREFS: ToastPreferences = { popupEnabled: true, soundEnabled: true, autoDismissSeconds: 15 }
 
 export function loadToastPreferences(): ToastPreferences {
   try {
     const parsed = JSON.parse(globalThis.localStorage?.getItem(PREFS_KEY) || 'null') as Partial<ToastPreferences> | null
     if (!parsed) return DEFAULT_PREFS
     const s = parsed.autoDismissSeconds
-    return { popupEnabled: parsed.popupEnabled !== false, soundEnabled: parsed.soundEnabled !== false, autoDismissSeconds: s === 15 || s === 30 || s === 60 ? s : 0 }
+    return {
+      popupEnabled: parsed.popupEnabled !== false,
+      soundEnabled: parsed.soundEnabled !== false,
+      autoDismissSeconds: s === 0 || s === 15 || s === 30 || s === 60 ? s : DEFAULT_PREFS.autoDismissSeconds,
+    }
   } catch { return DEFAULT_PREFS }
 }
 
