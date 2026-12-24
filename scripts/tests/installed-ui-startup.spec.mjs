@@ -8,7 +8,7 @@ import { observeInstalledStartup, openInstalledSettings } from '../installed-ui-
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 
-it('keeps the Windows and Linux caption usable above the signed-out view', async () => {
+it('renders the signed-out login view full-screen immersive on Windows and Linux without caption menus', async () => {
   const hooks = registerHooks({ resolve(specifier, context, next) {
     return next(specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier, context)
   } })
@@ -29,6 +29,7 @@ it('keeps the Windows and Linux caption usable above the signed-out view', async
   })
   const modal = page.locator('.tpcowork-login-modal')
   const card = page.locator('.tpcowork-login-card')
+  const drag = page.locator('.tpcowork-login-drag')
   const login = page.getByRole('button', { name: 'Sign in with QR code' })
   const modeToggle = page.getByTestId('login-mode-toggle')
   for (const [colorScheme, width, height] of [['light', 1280, 820], ['dark', 520, 600]]) {
@@ -56,25 +57,58 @@ it('keeps the Windows and Linux caption usable above the signed-out view', async
       document.documentElement.style.setProperty('--dsh-windows-titlebar-height', '40px')
       const host = document.createElement('div')
       host.setAttribute('data-windows-menu', '')
-      host.style.cssText = 'position:fixed;top:0;left:var(--dsh-windows-menu-start);height:40px;z-index:1100;align-content:center'
+      const shadow = host.attachShadow({ mode: 'open' })
+      const shadowStyle = document.createElement('style')
+      shadowStyle.textContent = ':host { position:fixed; top:0; left:var(--dsh-windows-menu-start, 48px); height:40px; z-index:1100; display:flex; align-items:center; }'
       const button = document.createElement('button')
       button.textContent = 'Application'
       button.addEventListener('click', () => { host.dataset.testOpened = '' })
-      host.attachShadow({ mode: 'open' }).append(button)
+      shadow.append(shadowStyle, button)
       document.body.append(host)
     })
     const menu = page.getByRole('button', { name: 'Application', exact: true })
-    await expect.poll(async () => (await modal.boundingBox())?.y).toBe(40)
-    expect((await modal.boundingBox())?.height).toBe(height - 40)
+    await expect.poll(async () => (await modal.boundingBox())?.y).toBe(0)
+    expect((await modal.boundingBox())?.height).toBe(height)
+    const dragBox = await drag.boundingBox()
+    expect(dragBox?.y).toBe(0)
+    expect(dragBox?.height).toBe(40)
+    expect(await drag.evaluate(el => getComputedStyle(el).getPropertyValue('-webkit-app-region'))).toBe('drag')
     const rect = await card.boundingBox()
-    expect(rect.y + rect.height / 2).toBeCloseTo((height + 40) / 2, 0)
-    await menu.click()
-    expect(await page.locator('[data-windows-menu][data-test-opened]').count()).toBe(1)
+    expect(rect.y).toBeGreaterThanOrEqual(40)
+    expect(rect.y + rect.height / 2).toBeCloseTo(height / 2, 0)
+    expect(await menu.isVisible()).toBe(false)
+    expect(await page.evaluate(() => ({
+      immersive: document.documentElement.getAttribute('data-windows-titlebar-immersive'),
+      bg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-bg'),
+      fg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-fg'),
+    }))).toEqual({
+      immersive: '',
+      bg: 'rgba(0, 0, 0, 0)',
+      fg: colorScheme === 'dark' ? '#e6eefc' : '#1c2028',
+    })
+    // Confirm top-right 138x40 native window controls region never collides with card or controls in either auth mode.
+    const assertTopRightClear = async () => {
+      const cardRect = await card.boundingBox()
+      const toggleRect = await modeToggle.boundingBox()
+      const controlsOverlap = (box) => box.x + box.width > width - 138 && box.y < 40
+      expect(controlsOverlap(cardRect)).toBe(false)
+      expect(controlsOverlap(toggleRect)).toBe(false)
+    }
+    await assertTopRightClear()
+    await modeToggle.click()
+    await page.getByRole('button', { name: 'Sign in with password' }).waitFor()
+    await assertTopRightClear()
+    await modeToggle.click()
+    await login.waitFor()
+
+    // Tab stays inside LoginGate and never focuses the hidden caption menu.
     await login.focus()
     await page.keyboard.press('Tab')
-    expect(await menu.evaluate(button => button.getRootNode().activeElement === button)).toBe(true)
-    await page.keyboard.press('Shift+Tab')
-    expect(await login.evaluate(button => document.activeElement === button)).toBe(true)
+    expect(await page.evaluate(() => {
+      const host = document.querySelector('[data-windows-menu]')
+      return Boolean(host && (document.activeElement === host || host.shadowRoot?.activeElement))
+    })).toBe(false)
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('.tpcowork-login-modal')))).toBe(true)
     expect(await page.locator('#root[hidden][inert]').count()).toBe(1)
 
     await page.evaluate(() => document.documentElement.setAttribute('data-fullscreen', ''))
@@ -82,8 +116,8 @@ it('keeps the Windows and Linux caption usable above the signed-out view', async
     expect((await modal.boundingBox())?.height).toBe(height)
     expect(await menu.isVisible()).toBe(false)
     await page.evaluate(() => document.documentElement.removeAttribute('data-fullscreen'))
-    await expect.poll(async () => (await modal.boundingBox())?.y).toBe(40)
-    expect(await menu.isVisible()).toBe(true)
+    await expect.poll(async () => (await modal.boundingBox())?.y).toBe(0)
+    expect(await menu.isVisible()).toBe(false)
 
     await login.click()
     await expect.poll(async () => modal.locator('.tpcowork-login-primary').isDisabled()).toBe(true)

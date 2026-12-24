@@ -854,7 +854,7 @@ body[data-tpcowork-ui] .tpcowork-guide {
   --tpcowork-pass-mono: "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
   position: fixed;
   inset: 0;
-  z-index: 999;
+  z-index: 1150;
   isolation: isolate;
   display: flex;
   flex-direction: column;
@@ -871,6 +871,9 @@ body[data-tpcowork-ui] .tpcowork-guide {
   user-select: none;
   box-sizing: border-box;
 }
+body[data-tpcowork-ui] .tpcowork-guide[hidden] {
+  display: none;
+}
 /* Fallback dark tokens for standalone renders without ThemeRuntime inline variables. */
 body[data-tpcowork-ui] .tpcowork-guide[data-theme-resolved="dark"] {
   color-scheme: dark;
@@ -883,18 +886,16 @@ body[data-tpcowork-ui] .tpcowork-guide *::before,
 body[data-tpcowork-ui] .tpcowork-guide *::after {
   box-sizing: border-box;
 }
-/* The Windows caption row stays the app's own strip: its menus and window buttons remain outside the guide. */
-html[data-windows-titlebar] .tpcowork-guide { top:var(--dsh-frame-chrome-top, 0px); }
 body[data-tpcowork-ui] .tpcowork-guide-drag {
   position: fixed;
   inset: 0 0 auto;
   height: 44px;
   pointer-events: none;
   -webkit-app-region: drag;
-  z-index: 1;
+  z-index: 3;
 }
 html[data-windows-titlebar] body[data-tpcowork-ui] .tpcowork-guide-drag {
-  top: var(--dsh-frame-chrome-top, 0px);
+  height: var(--dsh-windows-titlebar-height, 40px);
 }
 body[data-tpcowork-ui] .tpcowork-guide-sr {
   position: absolute;
@@ -947,6 +948,9 @@ body[data-tpcowork-ui] .tpcowork-pass-header {
   pointer-events: none;
   z-index: 4;
 }
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-tpcowork-ui] .tpcowork-pass-header {
+  top: calc(var(--dsh-frame-chrome-top, var(--dsh-windows-titlebar-height, 40px)) + 12px);
+}
 body[data-tpcowork-ui] .tpcowork-pass-header button {
   pointer-events: auto;
   margin-right: -7px;
@@ -977,9 +981,6 @@ body[data-tpcowork-ui] .tpcowork-pass-backdrop {
   pointer-events: none;
   overflow: hidden;
   background: var(--tpcowork-pass-bg, #eef4fc);
-}
-html[data-windows-titlebar] body[data-tpcowork-ui] .tpcowork-pass-backdrop {
-  top: var(--dsh-frame-chrome-top, 0px);
 }
 body[data-tpcowork-ui] .tpcowork-pass-backdrop::before {
   content: "";
@@ -1144,7 +1145,6 @@ body[data-tpcowork-ui] .tpcowork-pass-stage {
   height: 552px;
   position: relative;
   cursor: default;
-  -webkit-app-region: no-drag;
 }
 body[data-tpcowork-ui] .tpcowork-pass-space {
   position: absolute;
@@ -1762,6 +1762,7 @@ body[data-tpcowork-ui] .tpcowork-pass-actions {
   gap: 8px;
   flex-direction: column;
   margin-top: clamp(14px, 3.2vh, 31px);
+  -webkit-app-region: no-drag;
 }
 body[data-tpcowork-ui] .tpcowork-pass-start {
   min-height: 46px;
@@ -1840,6 +1841,12 @@ body[data-tpcowork-ui] .tpcowork-pass-flip svg {
   }
 }
 /* ZCode's Zai Light / Zai Dark welcome surface, with one TP Cowork account action. */
+body[data-tpcowork-ui] [data-dsh-modal-part="overlay"]:has(> .tpcowork-login-modal) {
+  z-index: 1180;
+}
+body[data-tpcowork-ui] [data-dsh-modal-part="overlay"]:has(> .tpcowork-login-modal) [data-dsh-modal-part="mask"] {
+  inset: 0;
+}
 body[data-tpcowork-ui] .tpcowork-login-modal {
   position: fixed;
   inset: 0;
@@ -1850,23 +1857,11 @@ body[data-tpcowork-ui] .tpcowork-login-modal {
   padding: 0;
   animation: none;
 }
-html[data-windows-titlebar] body[data-tpcowork-ui]:has(.tpcowork-login-modal) {
-  --dsh-windows-menu-start: 48px;
-}
-html[data-windows-titlebar] body[data-tpcowork-ui] .tpcowork-login-modal {
-  inset-block-start: var(--dsh-frame-chrome-top, var(--dsh-windows-titlebar-height, 0px));
-  height: auto;
-}
-html[data-windows-titlebar] body[data-tpcowork-ui] [data-dsh-modal-part="overlay"]:has(> .tpcowork-login-modal)::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: var(--dsh-frame-chrome-top, var(--dsh-windows-titlebar-height, 0px));
-  background: var(--dsw-specific-sidebar-fill);
-  -webkit-app-region: drag;
-}
-html[data-windows-titlebar] body[data-tpcowork-ui] .tpcowork-login-drag,
-html[data-windows-titlebar][data-fullscreen] body[data-tpcowork-ui]:has(.tpcowork-login-modal) > [data-windows-menu] {
+/* Defensive fallback: hide desktop caption menus and navigation controls while an immersive overlay is active. */
+html[data-windows-titlebar][data-windows-titlebar-immersive] body[data-tpcowork-ui] > [data-windows-menu],
+html[data-windows-titlebar] body[data-tpcowork-ui]:has(.tpcowork-guide:not([hidden]), .tpcowork-login-modal) > [data-windows-menu],
+html[data-windows-titlebar][data-windows-titlebar-immersive] body[data-tpcowork-ui] .tpcowork-navigation,
+html[data-windows-titlebar] body[data-tpcowork-ui]:has(.tpcowork-guide:not([hidden]), .tpcowork-login-modal) .tpcowork-navigation {
   display: none;
 }
 body[data-tpcowork-ui] .tpcowork-login-page {
@@ -1911,7 +1906,11 @@ body[data-tpcowork-ui] .tpcowork-login-drag {
   position: fixed;
   inset: 0 0 auto;
   height: 44px;
+  pointer-events: none;
   -webkit-app-region: drag;
+}
+html[data-windows-titlebar] body[data-tpcowork-ui] .tpcowork-login-drag {
+  height: var(--dsh-windows-titlebar-height, 40px);
 }
 body[data-tpcowork-ui] .tpcowork-login-card {
   position: relative;

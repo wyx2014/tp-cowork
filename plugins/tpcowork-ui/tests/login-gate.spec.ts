@@ -1,14 +1,25 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import React from 'react'
+import { createPortal } from 'react-dom'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as primitives from '../../../../deepseek-harness/packages/client/ui-primitives/src/index.ts'
 import { OnboardingSurface } from '../../../../deepseek-harness/packages/client/ui-settings-account/src/client/OnboardingSurface.tsx'
+import { createFirstRunGuide, createFirstRunGuideState } from '../src/first-run-guide.js'
+import {
+  IMMERSIVE_OVERLAY_BG,
+  IMMERSIVE_OVERLAY_BG_VAR,
+  IMMERSIVE_OVERLAY_FG,
+  IMMERSIVE_OVERLAY_FG_VAR,
+  IMMERSIVE_TITLEBAR_ATTR,
+  createImmersiveTitlebar,
+} from '../src/immersive-titlebar.js'
 import { createLoginGate } from '../src/login-gate.js'
 import { createTpcoworkHubAccount } from '../src/tpcoworkhub-account.js'
 
-const LoginGate = createLoginGate(React, primitives, 'data:image/png;base64,')
+const sharedImmersive = createImmersiveTitlebar()
+const LoginGate = createLoginGate(React, primitives, 'data:image/png;base64,', sharedImmersive)
 const labels = JSON.parse(readFileSync(resolve(import.meta.dirname, '../locale/zh.json'), 'utf8')).ui
 const inertDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'inert')
 beforeEach(() => {
@@ -21,6 +32,8 @@ beforeEach(() => {
 afterEach(() => {
   try { cleanup() }
   finally {
+    sharedImmersive.dispose()
+    document.body.removeAttribute('data-ds-dark-theme')
     if (inertDescriptor) Object.defineProperty(HTMLElement.prototype, 'inert', inertDescriptor)
     else Reflect.deleteProperty(HTMLElement.prototype, 'inert')
   }
@@ -138,7 +151,7 @@ it('keeps waiting and failed authentication on the login page with cancel and re
   expect(screen.queryByRole('button', { name: 'Private workspace' })).toBeNull()
 })
 
-it('keeps the desktop caption menu available when it mounts before or after login', async () => {
+it('activates immersive titlebar, hides the desktop caption menu while signed out, and restores everything on sign-in', async () => {
   const root = document.documentElement
   root.setAttribute('data-windows-titlebar', '')
   const addMenu = () => {
@@ -156,33 +169,43 @@ it('keeps the desktop caption menu available when it mounts before or after logi
   let lateMenu: HTMLElement | undefined
   try {
     const fixture = mount({ status: 'signed_out', phase: 'idle' })
-    expect(firstMenu.hidden || firstMenu.inert).toBe(false)
+    expect(root.getAttribute(IMMERSIVE_TITLEBAR_ATTR)).toBe('')
+    expect(root.style.getPropertyValue(IMMERSIVE_OVERLAY_BG_VAR)).toBe(IMMERSIVE_OVERLAY_BG)
+    expect(root.style.getPropertyValue(IMMERSIVE_OVERLAY_FG_VAR)).toBe(IMMERSIVE_OVERLAY_FG.light)
+    expect(firstMenu.hidden && firstMenu.inert).toBe(true)
+    expect(firstMenu.getAttribute('aria-hidden')).toBe('true')
     firstMenu.remove()
-    const { host, button } = addMenu()
+
+    document.body.setAttribute('data-ds-dark-theme', '')
+    await waitFor(() => expect(root.style.getPropertyValue(IMMERSIVE_OVERLAY_FG_VAR)).toBe(IMMERSIVE_OVERLAY_FG.dark))
+
+    const { host } = addMenu()
     lateMenu = host
     const laterPortal = document.createElement('div')
     document.body.appendChild(laterPortal)
     try {
       await waitFor(() => expect(laterPortal.hidden && laterPortal.inert).toBe(true))
-      expect(host.hidden || host.inert).toBe(false)
-      expect(host.hasAttribute('aria-hidden')).toBe(false)
+      expect(host.hidden && host.inert).toBe(true)
+      expect(host.getAttribute('aria-hidden')).toBe('true')
       expect(other.hidden && other.inert).toBe(true)
+
+      // Tab stays trapped inside the LoginGate modal instead of escaping to hidden caption menus.
       const login = screen.getByRole('button', { name: '扫码登录' })
       login.focus()
-      expect(fireEvent.keyDown(login, { key: 'Tab' })).toBe(true)
-      button.focus()
-      expect(document.activeElement).toBe(host)
-      expect(fireEvent.keyDown(button, { key: 'Tab', shiftKey: true })).toBe(true)
-
-      root.setAttribute('data-fullscreen', '')
-      login.focus()
       expect(fireEvent.keyDown(login, { key: 'Tab' })).toBe(false)
-      root.removeAttribute('data-fullscreen')
+
       fixture.publish({ status: 'signed_in', phase: 'idle' })
+      expect(root.hasAttribute(IMMERSIVE_TITLEBAR_ATTR)).toBe(false)
+      expect(root.style.getPropertyValue(IMMERSIVE_OVERLAY_BG_VAR)).toBe('')
+      expect(root.style.getPropertyValue(IMMERSIVE_OVERLAY_FG_VAR)).toBe('')
       expect(laterPortal.hidden || laterPortal.inert).toBe(false)
-      fixture.publish({ status: 'expired', phase: 'idle' })
-      expect(laterPortal.hidden && laterPortal.inert).toBe(true)
       expect(host.hidden || host.inert).toBe(false)
+      expect(host.hasAttribute('aria-hidden')).toBe(false)
+
+      fixture.publish({ status: 'expired', phase: 'idle' })
+      expect(root.hasAttribute(IMMERSIVE_TITLEBAR_ATTR)).toBe(true)
+      expect(laterPortal.hidden && laterPortal.inert).toBe(true)
+      expect(host.hidden && host.inert).toBe(true)
     } finally {
       laterPortal.remove()
     }
@@ -192,6 +215,99 @@ it('keeps the desktop caption menu available when it mounts before or after logi
     firstMenu.remove()
     lateMenu?.remove()
     other.remove()
+  }
+})
+
+it('hands off immersive titlebar and #root locking seamlessly from LoginGate to FirstRunGuide without flicker', async () => {
+  const html = document.documentElement
+  html.setAttribute('data-windows-titlebar', '')
+  const appRoot = document.createElement('div')
+  appRoot.id = 'root'
+  appRoot.inert = false
+  document.body.appendChild(appRoot)
+
+  const storageMap = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => storageMap.get(key) ?? null,
+    setItem: (key: string, value: string) => { storageMap.set(key, value) },
+  }
+  const guideState = createFirstRunGuideState(storage)
+  const FirstRunGuide = createFirstRunGuide(React, primitives, '0.1.0-rc.93', 'data:image/png;base64,', '', createPortal, sharedImmersive)
+  const useGuide = <T,>(selector: (value: boolean) => T) => React.useSyncExternalStore(
+    guideState.source.subscribe,
+    () => selector(guideState.source.getSnapshot()),
+  )
+  const noopStore = <T,>(value: T) => ({ get: () => value, subscribe: () => () => {} })
+
+  let accountState: { status: string; phase: string } = { status: 'signed_out', phase: 'idle' }
+  const accountListeners = new Set<() => void>()
+  const account = {
+    getSnapshot: () => accountState,
+    subscribe: (listener: () => void) => { accountListeners.add(listener); return () => accountListeners.delete(listener) },
+  }
+  const publishAccount = (next: { status: string; phase: string }) => act(() => {
+    accountState = next
+    for (const listener of accountListeners) listener()
+  })
+
+  let droppedDuringHandoff = false
+  const observer = new MutationObserver(() => {
+    if (!html.hasAttribute(IMMERSIVE_TITLEBAR_ATTR)) droppedDuringHandoff = true
+  })
+
+  try {
+    render(React.createElement(React.Fragment, null,
+      React.createElement(FirstRunGuide, {
+        t: (key: string) => labels[key] ?? key,
+        useGuide,
+        finish: guideState.finish,
+        theme: { ...noopStore({ preference: 'light', active: { colorScheme: 'light' }, fontSizes: { text: 14 } }), choose: () => {}, chooseFontSize: () => {} },
+        preferences: noopStore({ followSystemLanguage: false }),
+        locale: { ...noopStore({ active: 'zh-CN', locales: [{ id: 'zh-CN', label: '中文' }] }), choose: () => {} },
+      }),
+      React.createElement(LoginGate, {
+        account,
+        startSignIn: () => {},
+        cancelSignIn: () => {},
+        refreshAccount: () => {},
+        t: (key: string) => labels[key] ?? key,
+      }),
+    ))
+
+    const guide = document.body.querySelector('[data-testid="first-run-guide"]') as HTMLElement
+    expect(guide).toBeTruthy()
+    expect(guide.parentElement).toBe(document.body)
+    expect(guide.hidden).toBe(true)
+    expect(guide.inert).toBe(true)
+    expect(appRoot.hidden).toBe(true)
+    expect(appRoot.inert).toBe(true)
+    expect(appRoot.getAttribute('aria-hidden')).toBe('true')
+    expect(html.hasAttribute(IMMERSIVE_TITLEBAR_ATTR)).toBe(true)
+
+    observer.observe(html, { attributes: true, attributeFilter: [IMMERSIVE_TITLEBAR_ATTR] })
+    publishAccount({ status: 'signed_in', phase: 'idle' })
+    await Promise.resolve()
+    observer.disconnect()
+
+    expect(droppedDuringHandoff).toBe(false)
+    expect(html.hasAttribute(IMMERSIVE_TITLEBAR_ATTR)).toBe(true)
+    expect(guide.hidden).toBe(false)
+    expect(guide.inert).toBe(false)
+    expect(appRoot.hidden).toBe(false)
+    expect(appRoot.inert).toBe(true)
+    expect(appRoot.getAttribute('aria-hidden')).toBe('true')
+
+    fireEvent.click(screen.getByTestId('guide-skip'))
+    expect(document.body.querySelector('[data-testid="first-run-guide"]')).toBeNull()
+    expect(appRoot.inert).toBe(false)
+    expect(appRoot.hasAttribute('aria-hidden')).toBe(false)
+    expect(html.hasAttribute(IMMERSIVE_TITLEBAR_ATTR)).toBe(false)
+    expect(html.style.getPropertyValue(IMMERSIVE_OVERLAY_BG_VAR)).toBe('')
+    expect(html.style.getPropertyValue(IMMERSIVE_OVERLAY_FG_VAR)).toBe('')
+  } finally {
+    observer.disconnect()
+    html.removeAttribute('data-windows-titlebar')
+    appRoot.remove()
   }
 })
 
