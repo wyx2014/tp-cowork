@@ -273,9 +273,9 @@ it('renders available -> downloading -> verifying -> ready states, minimize pill
 
   fixture.pushHostState({ phase: 'ready', percent: 100 })
   await waitFor(() => expect(screen.getByTestId('update-card').getAttribute('data-phase')).toBe('ready'))
-  expect(screen.getByTestId('update-restart').textContent).toBe('立即重启更新')
+  expect(screen.getByTestId('update-restart').textContent).toBe('立即重启应用')
 
-  // Clicking "立即重启更新" invokes desktop.tpcoworkHub.installUpdate(version).
+  // Clicking "立即重启应用" invokes desktop.tpcoworkHub.installUpdate(version).
   await act(async () => { fireEvent.click(screen.getByTestId('update-restart')) })
   expect(fixture.installUpdate).toHaveBeenCalledWith('0.1.0-rc.85')
   expect(screen.getByTestId('update-installing')).toBeTruthy()
