@@ -2,14 +2,20 @@ const TEST_HUB_ORIGIN = 'http://isptest.tpasset.com:54905'
 const PRODUCTION_HUB_ORIGIN = 'https://isp.tpasset.com'
 const API_PREFIX = '/tpcoworkapi'
 
-/** Explicit allowlist of unified SSO portal origins used by protocol-based desktop sign-in. */
-export const ALLOWED_SSO_PORTAL_ORIGINS = new Set([
+/** Explicit allowlist of normalized HTTPS unified SSO portal URLs used by protocol-based desktop sign-in. */
+export const ALLOWED_SSO_PORTAL_URLS = new Set([
   'https://login.test.cntaiping.com',
-  'https://login.cntaiping.com',
+  'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
 ])
 
 /** Format constraint shared by Host and Desktop native handoff-code validation (base64url, 32-128 chars). */
 export const HANDOFF_CODE_PATTERN = /^[A-Za-z0-9_-]{32,128}$/
+
+/** Canonicalize an SSO portal URL while preserving its path and removing at most one trailing slash. */
+export function normalizeSsoPortalUrl(url: URL): string {
+  const pathname = url.pathname === '/' ? '' : url.pathname.replace(/\/$/u, '')
+  return `${url.origin}${pathname}`
+}
 
 /** Whether `url` may serve as the TP Cowork Hub address (login page and API).
  * HTTPS is always accepted. Plain HTTP is accepted only on this machine (localhost) or a private intranet address
@@ -32,7 +38,8 @@ export function allowedHubUrl(url: URL): boolean {
 export function allowedSsoPortalUrl(url: URL): boolean {
   if (url.username || url.password) return false
   if (url.protocol !== 'https:') return false
-  return ALLOWED_SSO_PORTAL_ORIGINS.has(url.origin)
+  if (url.search || url.hash) return false
+  return ALLOWED_SSO_PORTAL_URLS.has(normalizeSsoPortalUrl(url))
 }
 
 /** The test and production gateways strip one leading API prefix before routing to SkillHub. */

@@ -16,16 +16,24 @@ describe('hub-environments.json', () => {
     expect(resolveHubEnvironment(table, 'production')).toEqual({
       environment: 'production',
       endpoint: 'https://isp.tpasset.com',
-      ssoPortalUrl: 'https://login.cntaiping.com',
+      ssoPortalUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
     })
     expect(resolveHubEnvironment(table, 'local').endpoint).toBe(LOCAL_HUB_ENDPOINT)
-    // Legacy table format using `internal` (and ignored legacy keys) still resolves cleanly to the single endpoint.
+    // Trailing slash on the production SSO portal URL is normalized while preserving the full path.
     expect(resolveHubEnvironment({
-      production: { internal: 'https://isp.tpasset.com', ssoPortalUrl: 'https://login.cntaiping.com' },
+      production: { endpoint: 'https://isp.tpasset.com', ssoPortalUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler/' },
     }, 'production')).toEqual({
       environment: 'production',
       endpoint: 'https://isp.tpasset.com',
-      ssoPortalUrl: 'https://login.cntaiping.com',
+      ssoPortalUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
+    })
+    // Legacy table format using `internal` (and ignored legacy keys) still resolves cleanly to the single endpoint.
+    expect(resolveHubEnvironment({
+      production: { internal: 'https://isp.tpasset.com', ssoPortalUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler' },
+    }, 'production')).toEqual({
+      environment: 'production',
+      endpoint: 'https://isp.tpasset.com',
+      ssoPortalUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
     })
   })
   it('refuses to build for an environment without an address, or with an unsafe hub or portal URL', () => {
@@ -38,6 +46,12 @@ describe('hub-environments.json', () => {
     expect(() => resolveHubEnvironment({ test: { endpoint: 'http://isptest.tpasset.com:54905', ssoPortalUrl: 'http://login.test.cntaiping.com' } }, 'test')).toThrow(/allowlisted HTTPS SSO portal/u)
     expect(() => resolveHubEnvironment({ test: { endpoint: 'http://isptest.tpasset.com:54905', ssoPortalUrl: 'https://evil.example.com' } }, 'test')).toThrow(/allowlisted HTTPS SSO portal/u)
     expect(() => resolveHubEnvironment({ test: { endpoint: 'http://isptest.tpasset.com:54905', ssoPortalUrl: 'https://login.test.cntaiping.com?next=1' } }, 'test')).toThrow(/allowlisted HTTPS SSO portal/u)
+    expect(() => resolveHubEnvironment({ production: { endpoint: 'https://isp.tpasset.com', ssoPortalUrl: 'https://isp.tpasset.com' } }, 'production')).toThrow(/allowlisted HTTPS SSO portal/u)
+    expect(() => resolveHubEnvironment({ production: { endpoint: 'https://isp.tpasset.com', ssoPortalUrl: 'https://isp.tpasset.com/other' } }, 'production')).toThrow(/allowlisted HTTPS SSO portal/u)
+    expect(() => resolveHubEnvironment({ production: { endpoint: 'https://isp.tpasset.com', ssoPortalUrl: 'http://isp.tpasset.com/dlt-cowork/dlt/sso/handler' } }, 'production')).toThrow(/allowlisted HTTPS SSO portal/u)
+    expect(() => resolveHubEnvironment({ production: { endpoint: 'https://isp.tpasset.com', ssoPortalUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler?next=1' } }, 'production')).toThrow(/allowlisted HTTPS SSO portal/u)
+    expect(() => resolveHubEnvironment({ production: { endpoint: 'https://isp.tpasset.com', ssoPortalUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler#frag' } }, 'production')).toThrow(/allowlisted HTTPS SSO portal/u)
+    expect(() => resolveHubEnvironment({ production: { endpoint: 'https://isp.tpasset.com', ssoPortalUrl: 'https://login.cntaiping.com' } }, 'production')).toThrow(/allowlisted HTTPS SSO portal/u)
     expect(() => resolveHubEnvironment({ test: { endpoint: 'http://isptest.tpasset.com:54905', ssoPortalUrl: '' } }, 'test')).toThrow(/non-empty URL string/u)
   })
   it('resolves protocol mode by default for test/production builds and switches to loopback when requested, local, or endpointOverride', () => {
@@ -70,10 +84,10 @@ describe('hub-environments.json', () => {
       defaultEndpoint: 'https://isp.tpasset.com',
       preferredMode: 'protocol',
       endpointOverride: '',
-      ssoPortalUrl: 'https://login.cntaiping.com',
+      ssoPortalUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
       timeoutMs: 300000,
     })).toEqual({
-      loginUrl: 'https://login.cntaiping.com',
+      loginUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
       timeoutMs: 300000,
       mode: 'protocol',
     })
@@ -82,7 +96,7 @@ describe('hub-environments.json', () => {
       defaultEndpoint: 'https://isp.tpasset.com',
       preferredMode: 'loopback',
       endpointOverride: '',
-      ssoPortalUrl: 'https://login.cntaiping.com',
+      ssoPortalUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
       timeoutMs: 300000,
     })).toEqual({
       loginUrl: 'https://isp.tpasset.com/tp-cowork/desktop/authorize',

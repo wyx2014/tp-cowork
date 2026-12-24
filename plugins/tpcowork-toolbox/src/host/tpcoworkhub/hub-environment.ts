@@ -5,7 +5,7 @@
  * to `local`, installers to `test`.
  */
 import type { TpcoworkHubBrowserAuthMode } from '../../contracts/tpcoworkhub.ts'
-import { allowedHubUrl, allowedSsoPortalUrl } from './hub-url.ts'
+import { allowedHubUrl, allowedSsoPortalUrl, normalizeSsoPortalUrl } from './hub-url.ts'
 
 export const HUB_ENVIRONMENTS = ['local', 'test', 'production'] as const
 export type HubEnvironment = typeof HUB_ENVIRONMENTS[number]
@@ -35,7 +35,7 @@ function parseSsoPortalUrl(value: unknown, label: string): string {
   if (url.search || url.hash || !allowedSsoPortalUrl(url)) {
     throw new Error(`hub-environments.json: "${label}" must be an allowlisted HTTPS SSO portal address without query or fragment: ${value}`)
   }
-  return url.pathname === '/' ? url.origin : url.href.replace(/\/+$/, '')
+  return normalizeSsoPortalUrl(url)
 }
 
 /**
@@ -86,7 +86,7 @@ export function resolveBrowserAuthTarget(params: {
     try { url = new URL(portal) } catch { url = undefined }
     if (url && !url.search && !url.hash && allowedSsoPortalUrl(url)) {
       return {
-        loginUrl: url.pathname === '/' ? url.origin : url.href.replace(/\/+$/, ''),
+        loginUrl: normalizeSsoPortalUrl(url),
         timeoutMs: params.timeoutMs,
         mode: 'protocol',
       }

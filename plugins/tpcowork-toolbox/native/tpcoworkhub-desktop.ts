@@ -10,7 +10,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { delimiter, dirname, join } from 'node:path'
 import * as electron from 'electron'
 import type { BrowserWindow } from 'electron'
-import { allowedHubUrl, allowedSsoPortalUrl, HANDOFF_CODE_PATTERN } from '../src/host/tpcoworkhub/hub-url.ts'
+import { allowedHubUrl, allowedSsoPortalUrl, HANDOFF_CODE_PATTERN, normalizeSsoPortalUrl } from '../src/host/tpcoworkhub/hub-url.ts'
 import { resolvePendingUpdatesDir, verifyPreparedInstaller } from '../src/host/tpcoworkhub/update-paths.ts'
 import { JsonlLogSink } from '../../tpcowork-diagnostics/src/log-files.ts'
 import { serializeDiagnosticError } from '../../tpcowork-diagnostics/src/runtime-info.ts'
@@ -635,7 +635,7 @@ export class DesktopTpcoworkHub {
         attempt.controller.signal.addEventListener('abort', abort, { once: true })
         if (attempt.controller.signal.aborted) { abort(); return }
         deadline = setTimeout(() => { finish(new AuthenticationError('timeout')) }, timeoutMs)
-        const portalUrl = login.pathname === '/' && !login.search && !login.hash ? login.origin : login.href
+        const portalUrl = normalizeSsoPortalUrl(login)
         void this.openBrowser(portalUrl).catch(error => {
           this.emitLog('error', 'auth.oauth.browser_open_failed', 'Failed to launch system browser for unified portal sign-in.', {
             data: { loginOrigin: login.origin, mode: 'protocol' }, error,

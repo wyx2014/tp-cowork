@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { allowedHubUrl, allowedSsoPortalUrl, HANDOFF_CODE_PATTERN, hubApiUrl } from '../src/host/tpcoworkhub/hub-url.ts'
+import { allowedHubUrl, allowedSsoPortalUrl, HANDOFF_CODE_PATTERN, hubApiUrl, normalizeSsoPortalUrl } from '../src/host/tpcoworkhub/hub-url.ts'
 
 it('accepts HTTPS, local HTTP and the exact configured HTTP test origin', () => {
   const ok = (url: string) => allowedHubUrl(new URL(url))
@@ -9,18 +9,41 @@ it('accepts HTTPS, local HTTP and the exact configured HTTP test origin', () => 
     expect(ok(url), url).toBe(false)
 })
 
-it('restricts unified SSO portal URLs to the explicit HTTPS allowlist', () => {
+it('restricts unified SSO portal URLs to the explicit HTTPS allowlist and preserves exact path', () => {
   const ok = (url: string) => allowedSsoPortalUrl(new URL(url))
-  for (const url of ['https://login.test.cntaiping.com', 'https://login.test.cntaiping.com/', 'https://login.cntaiping.com', 'https://login.cntaiping.com/'])
-    expect(ok(url), url).toBe(true)
+  for (const url of [
+    'https://login.test.cntaiping.com',
+    'https://login.test.cntaiping.com/',
+    'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
+    'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler/',
+  ]) expect(ok(url), url).toBe(true)
+  expect(normalizeSsoPortalUrl(new URL('https://login.test.cntaiping.com/'))).toBe('https://login.test.cntaiping.com')
+  expect(normalizeSsoPortalUrl(new URL('https://isp.tpasset.com/dlt-cowork/dlt/sso/handler'))).toBe('https://isp.tpasset.com/dlt-cowork/dlt/sso/handler')
+  expect(normalizeSsoPortalUrl(new URL('https://isp.tpasset.com/dlt-cowork/dlt/sso/handler/'))).toBe('https://isp.tpasset.com/dlt-cowork/dlt/sso/handler')
   for (const url of [
     'http://login.test.cntaiping.com',
-    'http://login.cntaiping.com',
+    'http://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
     'https://login.test.cntaiping.com:8443',
-    'https://sub.login.cntaiping.com',
-    'https://login.cntaiping.com.evil.example',
-    'https://user:pass@login.cntaiping.com',
+    'https://isp.tpasset.com:8443/dlt-cowork/dlt/sso/handler',
+    'https://login.test.cntaiping.com/other',
+    'https://login.test.cntaiping.com?next=1',
+    'https://login.test.cntaiping.com#frag',
+    'https://sub.isp.tpasset.com/dlt-cowork/dlt/sso/handler',
+    'https://isp.tpasset.com.evil.example/dlt-cowork/dlt/sso/handler',
+    'https://user:pass@isp.tpasset.com/dlt-cowork/dlt/sso/handler',
     'https://isp.tpasset.com',
+    'https://isp.tpasset.com/',
+    'https://isp.tpasset.com/other',
+    'https://isp.tpasset.com/tp-cowork/desktop/authorize',
+    'https://isp.tpasset.com/dlt-cowork/dlt/sso',
+    'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler/extra',
+    'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler/../other',
+    'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler//',
+    'https://isp.tpasset.com/dlt-cowork/dlt/sso/Handler',
+    'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler?next=1',
+    'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler#frag',
+    'https://login.cntaiping.com',
+    'https://login.cntaiping.com/',
     'http://localhost:8080',
   ]) expect(ok(url), url).toBe(false)
 })

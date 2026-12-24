@@ -537,7 +537,7 @@ const secondUser = { id: 'fixture-user-2', username: 'portal2', name: 'Portal Us
 
 it.each([
   ['test', 'https://login.test.cntaiping.com'],
-  ['production', 'https://login.cntaiping.com'],
+  ['production', 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler'],
 ])('opens the unified %s SSO portal directly in protocol mode without loopback params and settles start() via handleProtocolAuth()', async (_env, portalUrl) => {
   const logs: DesktopAuthLogEntry[] = []
   let activeUser = user
@@ -583,10 +583,10 @@ it('supports cancel and timeout during protocol-mode start() and rejects non-all
   expect(await cancelAuth.cancel()).toEqual({ status: 'signed_out', phase: 'idle' })
   expect(await pendingCancel).toEqual({ status: 'signed_out', phase: 'idle' })
 
-  // Timeout exits waiting with error: 'timeout'.
+  // Timeout exits waiting with error: 'timeout' and opens the full production SSO portal path verbatim.
   native.open.mockClear()
   invoke.mockImplementation(async (method) => {
-    if (method === 'browserAuth') return { loginUrl: 'https://login.cntaiping.com', timeoutMs: 1000, mode: 'protocol' }
+    if (method === 'browserAuth') return { loginUrl: 'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler', timeoutMs: 1000, mode: 'protocol' }
     if (method === 'account') return { configured: false, writable: true, state: 'signed_out' }
     throw new Error(`unexpected method ${method}`)
   })
@@ -596,14 +596,23 @@ it('supports cancel and timeout during protocol-mode start() and rejects non-all
     extraAuths.push(timeoutAuth)
     const pendingTimeout = timeoutAuth.start()
     await vi.waitFor(() => { expect(native.open).toHaveBeenCalledOnce() })
+    expect(native.open).toHaveBeenCalledWith('https://isp.tpasset.com/dlt-cowork/dlt/sso/handler')
     await vi.advanceTimersByTimeAsync(1000)
     expect(await pendingTimeout).toEqual({ status: 'signed_out', phase: 'idle', error: 'timeout' })
   } finally {
     vi.useRealTimers()
   }
 
-  // Non-allowlisted portal URLs (foreign HTTPS or plain HTTP) are rejected without opening a browser.
-  for (const badPortal of ['https://evil.example.com', 'http://login.test.cntaiping.com']) {
+  // Non-allowlisted portal URLs (foreign HTTPS, plain HTTP, bare origin, wrong path, query, or retired host) are rejected without opening a browser.
+  for (const badPortal of [
+    'https://evil.example.com',
+    'http://login.test.cntaiping.com',
+    'http://isp.tpasset.com/dlt-cowork/dlt/sso/handler',
+    'https://isp.tpasset.com',
+    'https://isp.tpasset.com/other',
+    'https://isp.tpasset.com/dlt-cowork/dlt/sso/handler?next=1',
+    'https://login.cntaiping.com',
+  ]) {
     native.open.mockClear()
     invoke.mockImplementation(async (method) => {
       if (method === 'browserAuth') return { loginUrl: badPortal, timeoutMs: 5000, mode: 'protocol' }
