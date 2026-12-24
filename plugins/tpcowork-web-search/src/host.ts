@@ -1,7 +1,8 @@
 /**
  * Host-only entry for `@tpcowork/dsh-web-search`.
- * Registers the SkillHub-proxied `tpcowork-hub` search provider on `ctx.web`
- * and migrates legacy persisted `web.searchProvider` / `web.fetchProvider` values.
+ * Registers the `tpcowork-hub` search provider on `ctx.web`, which loads search provider
+ * configuration from SkillHub into memory and calls Bocha / Baidu Qianfan directly with failover,
+ * while migrating legacy persisted `web.searchProvider` / `web.fetchProvider` values.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-credentials'
@@ -17,21 +18,45 @@ import {
 } from './hub-provider.ts'
 
 export {
+  BOCHA_PROVIDER_ID,
+  DEFAULT_AUTH_REFRESH_MIN_AGE_MS,
+  DEFAULT_HUB_CONFIG_CACHE_TTL_MS,
+  DEFAULT_HUB_CONFIG_TIMEOUT_MS,
   DEFAULT_HUB_SEARCH_MAX_RESULTS,
-  DEFAULT_HUB_SEARCH_TIMEOUT_MS,
+  DEFAULT_PROVIDER_SEARCH_TIMEOUT_MS,
+  DirectProviderError,
   HUB_SEARCH_ERROR_MESSAGES,
   HUB_SEARCH_PROVIDER_ID,
   HUB_SESSION_CREDENTIAL_KEY,
-  HUB_WEB_SEARCH_PATH,
+  HUB_WEB_SEARCH_CONFIG_PATH,
   HubWebSearchProvider,
   LEGACY_FETCH_PROVIDERS,
   LEGACY_SEARCH_PROVIDERS,
-  isSafeServerMessage,
-  mapHubSearchResponse,
+  QIANFAN_MAX_QUERY_CODE_POINTS,
+  QIANFAN_PROVIDER_ID,
+  executeDirectProviderSearch,
+  formatDiagnosticLogMessage,
+  formatTransportFailureReason,
+  isAllowedHttpUrl,
+  mapBochaResponse,
+  mapQianfanResponse,
+  normalizeBochaUrl,
+  normalizeDirectProviderUrl,
+  normalizeQianfanUrl,
+  parseHubWebSearchConfig,
   readHubSession,
-  resolveHubSearchUrl,
+  resolveHubConfigUrl,
+  truncateByCodePoints,
 } from './hub-provider.ts'
-export type { HubSearchSession, HubWebSearchProviderOptions } from './hub-provider.ts'
+export type {
+  DirectSearchExecutionOptions,
+  DirectSearchProviderConfig,
+  DirectSearchProviderId,
+  HubSearchDiagnosticEvent,
+  HubSearchSession,
+  HubWebSearchConfig,
+  HubWebSearchProviderOptions,
+} from './hub-provider.ts'
 
 declare const __TPCOWORK_HUB_ENDPOINT__: string | undefined
 
@@ -94,7 +119,7 @@ export async function migrateLegacyWebSettings(ctx: Context): Promise<boolean> {
 }
 
 export function apply(ctx: Context): void {
-  ctx.web.registerSearchProvider(new HubWebSearchProvider({
+  const provider = new HubWebSearchProvider({
     resolveSession: async () => {
       const credentials = ctx.get('credentials')
       if (credentials === undefined) return undefined
@@ -105,7 +130,25 @@ export function apply(ctx: Context): void {
         return undefined
       }
     },
-  }))
+    logWarn: message => {
+      ctx.logger?.warn?.(message)
+    },
+  })
+
+  ctx.web.registerSearchProvider(provider)
+
+  const disposeSessionListener = typeof ctx.on === 'function'
+    ? (ctx.on as (event: string, listener: (key: string) => void) => () => void)('credentials/record-updated', key => {
+        if (key === HUB_SESSION_CREDENTIAL_KEY) provider.clearCache()
+      })
+    : undefined
+
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      disposeSessionListener?.()
+      provider.clearCache()
+    })
+  }
 
   ctx.inject(['settings'], scope => {
     let disposed = false
