@@ -113,7 +113,12 @@ interface SessionSnapshotStore {
   getSnapshot(): ReadonlyMap<number, SnapshotTurnSummary>
   subscribe(listener: () => void): () => void
   ensureTurn(turn: number): void
+  refresh(): void
   restore(turn: number): Promise<RestoreSnapshotResult>
+}
+
+function normalizeClientPathKey(path: string): string {
+  return /^[a-zA-Z]:[\\/]/.test(path) ? path.replace(/\//g, '\\').toLowerCase() : path
 }
 
 function aggregateTurnsFrom(
@@ -126,7 +131,8 @@ function aggregateTurnsFrom(
   const effective = new Map<string, SnapshotFileInfo>()
   for (const summary of ordered) {
     for (const file of summary.files) {
-      if (!effective.has(file.path)) effective.set(file.path, file)
+      const key = normalizeClientPathKey(file.path)
+      if (!effective.has(key)) effective.set(key, file)
     }
   }
   return { files: [...effective.values()], turnCount: ordered.length }
@@ -136,17 +142,27 @@ function createSessionSnapshotStore(sessionId: string, remote: SnapshotsClientRe
   let turns = new Map<number, SnapshotTurnSummary>()
   let fetchedMaxTurn = -1
   let inflight: Promise<void> | null = null
+  let refreshPending = false
   const listeners = new Set<() => void>()
   const emit = () => { for (const listener of listeners) listener() }
 
   const refresh = () => {
-    if (inflight) return
+    if (inflight) {
+      refreshPending = true
+      return
+    }
     inflight = remote.list({ sessionId }).then(res => {
       if (!res.ok) return
       const parsed = listSnapshotsResultSchema.parse(res.value)
       turns = new Map(parsed.map(item => [item.turn, item]))
       emit()
-    }).catch(() => undefined).finally(() => { inflight = null })
+    }).catch(() => undefined).finally(() => {
+      inflight = null
+      if (refreshPending) {
+        refreshPending = false
+        refresh()
+      }
+    })
   }
 
   return {
@@ -158,6 +174,7 @@ function createSessionSnapshotStore(sessionId: string, remote: SnapshotsClientRe
         refresh()
       }
     },
+    refresh,
     restore: async turn => {
       const res = await remote.restore({ sessionId, turn })
       if (!res.ok) throw res.error
@@ -260,7 +277,7 @@ function SnapshotRollbackAction({ messageId, t, store, onRewound }: ActionProps)
           aria-label={t('rollback')}
           data-testid={`snapshot-rollback-btn-${turn}`}
           disabled={busy}
-          onClick={() => { setError(null); setModalOpen(true) }}
+          onClick={() => { setError(null); store.refresh(); setModalOpen(true) }}
         >
           <RevertIcon />
         </button>

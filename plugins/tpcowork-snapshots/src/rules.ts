@@ -4,6 +4,9 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 export const DEFAULT_THRESHOLD_MB = 100
 export const DEFAULT_MAX_WORKSPACE_FILES = 5000
 
+/** Matches per-session timestamped output directories (`YYYY_MM_DD_HH-mm-ss[-N]`). */
+export const SESSION_SUBDIR_PATTERN = /^\d{4}_\d{2}_\d{2}_\d{2}-\d{2}-\d{2}(?:-\d+)?$/
+
 /** Directory names skipped everywhere in the workspace tree. */
 export const DEFAULT_EXCLUDE_DIRS: readonly string[] = [
   'node_modules',
@@ -39,18 +42,21 @@ export interface ExclusionRules {
   excludeDirs: Set<string>
   excludeRoots: string[]
   patterns: RegExp[]
+  /** When scanning a shared workspace root directly, skip direct child timestamped session dirs. */
+  excludeTimestampSubdirsOf?: string | undefined
 }
 
 const isWin32 = process.platform === 'win32'
 
-function normalizeForCompare(target: string): string {
+/** Normalize a filesystem path into a deduplication key (case-insensitive on Windows). */
+export function normalizePathKey(target: string): string {
   const abs = resolve(target)
   return isWin32 ? abs.toLowerCase() : abs
 }
 
 export function isPathInside(candidate: string, root: string): boolean {
-  const normCandidate = normalizeForCompare(candidate)
-  const normRoot = normalizeForCompare(root)
+  const normCandidate = normalizePathKey(candidate)
+  const normRoot = normalizePathKey(root)
   if (normCandidate === normRoot) return true
   const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`
   return normCandidate.startsWith(prefix)
@@ -87,6 +93,7 @@ function globToRegExp(pattern: string): RegExp {
 export function compileExclusionRules(options: {
   excludeRoots?: readonly string[]
   excludePatterns?: readonly string[]
+  excludeTimestampSubdirsOf?: string | undefined
 }): ExclusionRules {
   const excludeDirs = new Set(DEFAULT_EXCLUDE_DIRS.map(d => (isWin32 ? d.toLowerCase() : d)))
   const excludeRoots = (options.excludeRoots ?? []).filter(Boolean).map(root => resolve(root))
@@ -102,7 +109,14 @@ export function compileExclusionRules(options: {
     patterns.push(globToRegExp(trimmed))
   }
 
-  return { excludeDirs, excludeRoots, patterns }
+  return {
+    excludeDirs,
+    excludeRoots,
+    patterns,
+    ...(options.excludeTimestampSubdirsOf !== undefined
+      ? { excludeTimestampSubdirsOf: resolve(options.excludeTimestampSubdirsOf) }
+      : {}),
+  }
 }
 
 /**
@@ -114,6 +128,15 @@ export function compileExclusionRules(options: {
 export function shouldExcludePath(absPath: string, cwd: string | undefined, rules: ExclusionRules): boolean {
   for (const root of rules.excludeRoots) {
     if (isPathInside(absPath, root)) return true
+  }
+
+  if (
+    rules.excludeTimestampSubdirsOf !== undefined
+    && isPathInside(absPath, rules.excludeTimestampSubdirsOf)
+  ) {
+    const relFromRoot = relative(rules.excludeTimestampSubdirsOf, absPath)
+    const firstSeg = relFromRoot.split(/[\\/]+/).find(Boolean)
+    if (firstSeg !== undefined && SESSION_SUBDIR_PATTERN.test(firstSeg)) return true
   }
 
   const rel = cwd !== undefined && isPathInside(absPath, cwd) ? relative(cwd, absPath) : absPath

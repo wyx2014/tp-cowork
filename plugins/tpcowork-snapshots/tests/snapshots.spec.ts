@@ -211,11 +211,46 @@ describe('tpcowork-snapshots storage (multi-turn rollback)', () => {
     expect(rec2.folderName).toBe('2026_12_23_16-15-01-2')
     expect(buildSessionDirInstruction(rec1)).toContain(rec1.sessionDir)
 
-    // Migrating snapshots copies session-dir.json to the forked replacement session.
-    await mkdir(join(snapshotsRoot, 'session-a', '.modify_backup_meta'), { recursive: true })
+    // Migrating snapshots copies session-dir.json to the forked replacement session
+    // even when .modify_backup_meta does not exist yet (pure-conversation turns).
     await migrateRemainingSnapshots(snapshotsRoot, 'session-a', 'session-a-fork', 2)
     const recFork = await loadOrCreateSessionDir(snapshotsRoot, 'session-a-fork', workspace)
     expect(recFork.sessionDir).toBe(rec1.sessionDir)
+  })
+
+  it('isolates concurrent sessions in the same workspace and excludes sibling timestamp subdirs on root scans', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'tpcowork-snapshots-iso-'))
+    tempDirs.push(root)
+    const workspace = join(root, 'workspace')
+    const snapshotsRoot = join(root, 'snapshots')
+    await mkdir(workspace, { recursive: true })
+
+    const recA = await loadOrCreateSessionDir(snapshotsRoot, 'session-a', workspace, new Date(2026, 11, 24, 11, 9, 24))
+    const recB = await loadOrCreateSessionDir(snapshotsRoot, 'session-b', workspace, new Date(2026, 11, 24, 11, 11, 0))
+    const test1 = join(recA.sessionDir, 'test1.md')
+    const sysDate = join(recB.sessionDir, '系统日期.md')
+    await writeFile(test1, 'v1', 'utf8')
+
+    const objectsA = join(snapshotsRoot, 'session-a', 'objects')
+    const baseRules = compileExclusionRules({ excludeRoots: [snapshotsRoot] })
+    const opts = { maxBytes: 1024 * 1024, maxFiles: 100 }
+
+    // Session A scans only its own sessionDir, not the shared workspace root.
+    const startA = await captureBaseline(recA.sessionDir, undefined, objectsA, baseRules, opts)
+    // Meanwhile session B creates a file in its own folder, and session A modifies test1.md.
+    await writeFile(sysDate, '2026-12-24', 'utf8')
+    await writeFile(test1, 'v2', 'utf8')
+
+    const diffA = await diffWorkspaceToTurn(recA.sessionDir, startA.baseline, objectsA, baseRules, opts)
+    expect(diffA.changes.map(item => item.path)).toEqual([test1])
+
+    // Legacy root scan (sessionSubdir disabled) excludes sibling timestamped session subdirs.
+    const rootRules = compileExclusionRules({
+      excludeRoots: [snapshotsRoot],
+      excludeTimestampSubdirsOf: workspace,
+    })
+    expect(shouldExcludePath(sysDate, workspace, rootRules)).toBe(true)
+    expect(shouldExcludePath(join(workspace, 'root-note.md'), workspace, rootRules)).toBe(false)
   })
 })
 
