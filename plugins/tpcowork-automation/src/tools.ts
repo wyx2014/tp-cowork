@@ -155,8 +155,12 @@ export function registerAutomationTools(ctx: Context): void {
         const names = [...new Set(mcpTools.flatMap(tool => /^mcp__([A-Za-z0-9_-]{1,32})__/.exec(tool.name)?.[1] ?? []))]
         if (names.length > 8) return 'Error: 当前会话超过 8 个 MCP 连接器，请先缩小会话能力范围。'
         exec.signal.throwIfAborted()
+        const lastTurnStart = agent.session.snapshotEvents().findLast(event => event.type === 'turn/start')
+        const originTurn = lastTurnStart?.type === 'turn/start' && typeof lastTurnStart.data.turn === 'number' && lastTurnStart.data.turn > 0
+          ? lastTurnStart.data.turn : undefined
         const result = await ctx.automation.create({ name: args.name?.trim() || args.message.trim().slice(0, 30),
           description: args.description ?? '', prompt: args.message, schedule, originSessionId: agent.session.id,
+          ...originTurn === undefined ? {} : { originTurn },
           workspacePath, ...project ? { projectId: project.id } : {}, ...skillName ? { skillName } : {},
           mcpPresets: names.map(name => ({ name })), executionMode: args.mode === 'reminder' ? 'reminder' : 'agent' })
         return `Created job; catalog: ${JSON.stringify(result.tasks.map(task => ({ id: task.id, name: task.name,

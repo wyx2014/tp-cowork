@@ -56,7 +56,7 @@ export const draftSchema = z.object({
   modelSelection: z.object({ provider: identity, model: identity, reasoningEffort: identity.optional() }).strict().optional(),
   permissionPreset: identity.optional(),
 }).strict()
-export const createSchema = draftSchema.extend({ originSessionId: sessionIdSchema.optional(), timezone: timezoneSchema.optional() })
+export const createSchema = draftSchema.extend({ originSessionId: sessionIdSchema.optional(), originTurn: z.number().int().positive().optional(), timezone: timezoneSchema.optional() })
 export const taskRequestSchema = z.object({ id: taskIdSchema }).strict()
 export const deleteTaskSchema = taskRequestSchema.extend({ cleanupSessions: z.boolean().optional() })
 export const updateSchema = taskRequestSchema.extend({ data: draftSchema.extend({
@@ -112,7 +112,7 @@ export const runSchema = z.object({
 /** The same strict schema protects reads and writes, including referential integrity within a row. */
 export const taskSchema: z.ZodType<ScheduledTask> = draftSchema.extend({
   id: taskIdSchema, status: z.enum(['active', 'paused', 'completed']), executionMode: z.enum(['agent', 'reminder']),
-  originSessionId: sessionIdSchema.optional(), createdAt: timestamp, updatedAt: timestamp, lastRunAt: timestamp.optional(),
+  originSessionId: sessionIdSchema.optional(), originTurn: z.number().int().positive().optional(), createdAt: timestamp, updatedAt: timestamp, lastRunAt: timestamp.optional(),
   nextRunAt: timestamp.optional(), runs: z.array(runSchema).max(20), totalRuns: z.number().int().nonnegative(),
 }).superRefine((task, ctx) => {
   const fail = (message: string) => ctx.addIssue({ code: 'custom', message })

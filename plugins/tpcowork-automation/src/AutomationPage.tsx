@@ -40,10 +40,11 @@ export function AutomationPage({ services, t, locale }: AutomationPageProps) {
     const task = state.catalog?.tasks.find(item => item.id === req.taskId)
     if (!task) return
     lastEditSeq.current = req.sequence
+    catalog.clearEditTask(req.sequence)
     setDeleting(undefined)
     const { name, description, prompt, schedule, skillName, workspacePath, projectId, mcpPresets, executionMode, modelSelection, permissionPreset } = task
     setEditor({ id: task.id, draft: structuredClone({ name, description, prompt, schedule, skillName, workspacePath, projectId, mcpPresets, executionMode, modelSelection, permissionPreset }) })
-  }, [state.editTask, state.catalog])
+  }, [state.editTask, state.catalog, catalog])
   const allTasks = [...(state.catalog?.tasks ?? [])].sort((a, b) => b.createdAt - a.createdAt)
   const tasks = allTasks.filter(task => !isArchivedOneTimeTask(task))
   const runs = collectRuns(allTasks)

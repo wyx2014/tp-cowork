@@ -2,6 +2,7 @@
 import * as React from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -26,6 +27,7 @@ import { AutomationIcon } from './AutomationIcon.tsx'
 import { AutomationReminderToast, createReminderToastStore } from './AutomationReminderToast.tsx'
 import { AutomationSessionHeader, createHistoryDrawerStore } from './AutomationSessionHeader.tsx'
 import { AutomationRunHistoryDrawer } from './AutomationRunHistoryDrawer.tsx'
+import { AutomationTurnCard } from './AutomationTurnCard.tsx'
 import { isUnread } from './run-history.ts'
 import { registerAutomationSessionGroup } from './session-groups.ts'
 
@@ -141,8 +143,15 @@ export function registerAutomationUi(ctx: Context, remote?: Pick<ClientRemote, '
       const tasks = catalog.getSnapshot().catalog?.tasks
       if (tasks) toastStore.prune(tasks)
     })
+    let prevPanel = ctx.layout.panelInfo.getSnapshot().activePanelId
     const unpanel = ctx.layout.panelInfo.subscribe(() => {
-      if (ctx.layout.panelInfo.getSnapshot().activePanelId !== null) drawerStore.close()
+      const nextPanel = ctx.layout.panelInfo.getSnapshot().activePanelId
+      if (nextPanel !== null) drawerStore.close()
+      if (prevPanel === 'schedules' && nextPanel !== 'schedules') {
+        catalog.clearEditTask()
+        catalog.clearTarget()
+      }
+      prevPanel = nextPanel
     })
     return () => {
       uncatalog()
@@ -195,6 +204,20 @@ export function registerAutomationUi(ctx: Context, remote?: Pick<ClientRemote, '
       />
     )
   }
+  const TurnCard = (props: { sessionId: string; turn: { readonly turn: number } }) => {
+    const locale = React.useSyncExternalStore(listener => ctx.locale.subscribe(listener), () => ctx.locale.getSnapshot())
+    return (
+      <AutomationTurnCard
+        sessionId={props.sessionId}
+        turn={props.turn.turn}
+        catalog={catalog}
+        automation={automation}
+        openTask={openTaskTarget}
+        locale={locale.active}
+        t={t}
+      />
+    )
+  }
   const Page = () => {
     const locale = React.useSyncExternalStore(listener => ctx.locale.subscribe(listener), () => ctx.locale.getSnapshot())
     return <AutomationPage services={services} t={t} locale={locale.active} />
@@ -215,4 +238,11 @@ export function registerAutomationUi(ctx: Context, remote?: Pick<ClientRemote, '
     locale: namespace,
     inject: sessionId => ({ sessionId }),
   }, SessionHeader))
+  ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+    name: 'conversation.chat.turnTail',
+    id: 'tpcowork-automation.turn-card',
+    order: 15,
+    locale: namespace,
+    inject: sessionId => ({ sessionId }),
+  }, TurnCard))
 }

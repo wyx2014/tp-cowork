@@ -221,11 +221,13 @@ it('matches automation task runs by session id and emits openTask target sequenc
   const match = findTaskRunBySession(data.tasks, 'sess-123')
   expect(match?.task.id).toBe('task')
   data.tasks[0]!.originSessionId = 'origin-456' as never
-  expect(findTaskRunBySession(data.tasks, 'origin-456')?.task.id).toBe('task')
+  expect(findTaskRunBySession(data.tasks, 'origin-456')).toBeUndefined()
   expect(findTaskRunBySession(data.tasks, 'other')).toBeUndefined()
   const catalog = new AutomationCatalog(service(async () => data))
   catalog.openTask('task' as never)
   expect(catalog.getSnapshot().editTask).toMatchObject({ taskId: 'task', sequence: 1 })
+  catalog.clearEditTask(1)
+  expect(catalog.getSnapshot().editTask).toBeUndefined()
   catalog.dispose()
 })
 
