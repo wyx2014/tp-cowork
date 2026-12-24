@@ -23,7 +23,7 @@ WorkBuddy 风格文件修改快照与按轮次一键回退插件（复刻 `modif
 
 - **Host（`src/host.ts`、`src/workspace.ts`、`src/rules.ts`、`src/storage.ts`、`src/remote.ts`）**：
   - **快路径**：订阅 `tools/pre-execute`、`fs/write-intent`、`fs/edit-intent`，在内置文件工具写入/编辑前静默保存原文件副本（含工作区外文件）；
-  - **工作区基线 diff**：顶层会话在 `turn/start` 对工作区 `cwd` 建立独立副本的 SHA-1 内容寻址对象库（`objects/`），并在 `agent/turn-stopping` / `turn/end` 对比差异，捕获 Shell / Python 脚本 / 外部进程新建、修改、删除的所有工作区文件（如 `.png`、`.pptx`）；
+  - **工作区基线 diff（按会话目录隔离）**：顶层会话在 `turn/start` 仅对当前会话专属的时间戳子目录 `sessionDir`（若关闭 `sessionSubdir` 则扫描工作区根目录并排除其他会话的时间戳子目录）建立独立副本的 SHA-1 内容寻址对象库（`objects/`），并在 `agent/turn-stopping` / `turn/end` 对比差异，捕获 Shell / Python 脚本 / 外部进程新建、修改、删除的所有产物，同时杜绝同工作区多会话互相串文件；
   - **过滤与阈值**：内置排除规则默认跳过 `node_modules`、`.git`、`.venv`、`__pycache__` 等依赖/缓存目录、符号链接及快照自身目录（不排除 `dist`/`out`/`output`）；单文件阈值默认 `100 MB`，工作区文件数保护上限默认 `5000`；
   - **跨轮次倒序回退 + 会话消息同步截断（对标 WorkBuddy）**：
     - `tpcoworkSnapshots.restore` 会聚合所有 `t >= targetTurn` 的变更（每条路径取最早记录一次恢复/删除）；覆盖或删除工作区文件前先将当前版本归档到 `file-history/`，已回退轮次的元数据移入 `.modify_backup_meta/reverted/`，同时保留 `modify_backup_v2/commits/<turn>/` 不做物理删除；

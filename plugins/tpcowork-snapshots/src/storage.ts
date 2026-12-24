@@ -5,6 +5,7 @@ import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } f
 import { basename, dirname, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { RestoreSnapshotResult, SnapshotTurnSummary } from './remote.ts'
+import { normalizePathKey } from './rules.ts'
 
 export type SnapshotEntry =
   | { path: string; kind: 'absent'; capturedAt: string }
@@ -88,7 +89,7 @@ async function archivePreRollbackFile(filePath: string, fileHistoryDir: string, 
       await rename(tempPath, targetPath)
     }
   } catch (error) {
-    await rm(tempPath, { force: true }).catch(() => {})
+    await rm(tempPath, { force: true }).catch(() => { })
     if (isMissing(error)) return
     throw error
   }
@@ -138,8 +139,9 @@ export async function restoreTurnSnapshot(rootDir: string, sessionId: string, tu
   const effective = new Map<string, { entry: SnapshotEntry; sourceTurn: number }>()
   for (const meta of targetMetas) {
     for (const entry of Object.values(meta.entries)) {
-      if (!effective.has(entry.path)) {
-        effective.set(entry.path, { entry, sourceTurn: meta.turn })
+      const key = normalizePathKey(entry.path)
+      if (!effective.has(key)) {
+        effective.set(key, { entry, sourceTurn: meta.turn })
       }
     }
   }
@@ -200,8 +202,11 @@ export async function migrateRemainingSnapshots(
   try {
     names = await readdir(fromMetaDir)
   } catch (error) {
-    if (isMissing(error)) return 0
-    throw error
+    if (isMissing(error)) {
+      names = []
+    } else {
+      throw error
+    }
   }
 
   const toMetaDir = join(toDir, '.modify_backup_meta')
@@ -260,7 +265,7 @@ export async function migrateRemainingSnapshots(
  * (DSH keeps opened sessions loaded until exit and only deletes unloaded persisted sessions).
  */
 export class PendingSessionDeletes {
-  constructor(private readonly filePath: string) {}
+  constructor(private readonly filePath: string) { }
 
   async list(): Promise<Set<string>> {
     try {

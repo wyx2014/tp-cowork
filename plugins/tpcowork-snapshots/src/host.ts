@@ -38,7 +38,9 @@ import {
   compileExclusionRules,
   DEFAULT_MAX_WORKSPACE_FILES,
   DEFAULT_THRESHOLD_MB,
+  normalizePathKey,
   shouldExcludePath,
+  type ExclusionRules,
 } from './rules.ts'
 import { buildSessionDirInstruction, loadOrCreateSessionDir, readSessionDir } from './session-dir.ts'
 import {
@@ -100,6 +102,8 @@ export const Config: z<Config> = z.object({
 interface SessionState {
   sessionId: string
   cwd?: string
+  scanRoot: string | undefined
+  scanRules: ExclusionRules
   eligibleForWorkspace: boolean
   activeTurn: number
   pending: Promise<void>
@@ -135,20 +139,30 @@ export class SnapshotsService extends TypertRemoteService {
   private async drainPendingDeletes(): Promise<void> {
     const persistence = this.ctx.get('sessionPersistence')
     const sessions = this.ctx.get('sessions')
+    const registry = this.ctx.get('workspaceRegistry')
     if (persistence === undefined) return
     const deferred = await this.pendingDeletes.list()
     if (deferred.size === 0) return
     const kept: string[] = []
     for (const id of deferred) {
-      if (sessions?.get(id as SessionId) !== undefined) {
+      const sid = id as SessionId
+      if (sessions?.get(sid) !== undefined) {
         kept.push(id)
         continue
       }
       try {
-        const snapshot = await persistence.stat(id as SessionId)
-        if (snapshot !== undefined) {
-          await persistence.delete(id as SessionId, { expectedRevision: snapshot.revision })
+        if (registry !== undefined) {
+          for (const workspace of registry.list()) {
+            if (workspace.sessionIds.includes(sid)) {
+              try { await workspace.detachSession(sid) } catch { /* best-effort */ }
+            }
+          }
         }
+        const snapshot = await persistence.stat(sid)
+        if (snapshot !== undefined) {
+          await persistence.delete(sid, { expectedRevision: snapshot.revision })
+        }
+        try { this.ctx.emit('api-session/removed', sid) } catch { /* best-effort */ }
       } catch {
         kept.push(id)
       }
@@ -165,7 +179,6 @@ export class SnapshotsService extends TypertRemoteService {
           try { await workspace.detachSession(sid) } catch { /* best-effort */ }
         }
       }
-      try { await registry.archiveSession(sid) } catch { /* best-effort */ }
     }
     try {
       this.ctx.emit('api-session/removed', sid)
@@ -376,6 +389,8 @@ export function apply(ctx: Context, config: Config): void {
       state = {
         sessionId: session.id,
         ...(cwd !== undefined ? { cwd } : {}),
+        scanRoot: undefined,
+        scanRules: rules,
         eligibleForWorkspace: config.captureWorkspace && cwd !== undefined && isTopLevelSession(session),
         activeTurn: 0,
         pending: Promise.resolve(),
@@ -416,7 +431,7 @@ export function apply(ctx: Context, config: Config): void {
       turn,
       ...(state.cwd !== undefined ? { cwd: state.cwd } : {}),
       updatedAt: new Date().toISOString(),
-      entries: Object.fromEntries(map.entries()),
+      entries: Object.fromEntries([...map.values()].map(entry => [entry.path, entry])),
     }
     await writeFile(join(metaDir, `${turn}.json`), JSON.stringify(meta, null, 2), 'utf8')
   }
@@ -427,13 +442,28 @@ export function apply(ctx: Context, config: Config): void {
     const objectsDir = objectsDirFor(state)
     const task = state.pending.then(async () => {
       try {
-        const result = await captureBaseline(cwd, state.baseline, objectsDir, rules, { maxBytes, maxFiles })
+        if (state.scanRoot === undefined) {
+          if (config.sessionSubdir) {
+            const record = await loadOrCreateSessionDir(rootDir, state.sessionId, cwd)
+            state.scanRoot = record.sessionDir
+            state.scanRules = rules
+          } else {
+            state.scanRoot = cwd
+            state.scanRules = compileExclusionRules({
+              excludeRoots: [rootDir],
+              excludePatterns: config.excludePatterns,
+              excludeTimestampSubdirsOf: cwd,
+            })
+          }
+        }
+        const scanRoot = state.scanRoot
+        const result = await captureBaseline(scanRoot, state.baseline, objectsDir, state.scanRules, { maxBytes, maxFiles })
         state.baseline = result.baseline
         state.workspaceTruncated = result.truncated
         if (result.truncated && !state.truncatedWarned) {
           state.truncatedWarned = true
           ctx.logger.warn(
-            `tpcowork-snapshots: workspace ${cwd} exceeds ${maxFiles} files; falling back to file-tool hooks only`,
+            `tpcowork-snapshots: scan root ${scanRoot} exceeds ${maxFiles} files; falling back to file-tool hooks only`,
           )
         }
         if (result.skippedLarge.length > 0) {
@@ -454,23 +484,23 @@ export function apply(ctx: Context, config: Config): void {
     state.settledTurns.add(turn)
 
     await state.pending
-    if (!state.eligibleForWorkspace || state.cwd === undefined || state.workspaceTruncated || state.baseline === undefined) {
+    if (!state.eligibleForWorkspace || state.scanRoot === undefined || state.workspaceTruncated || state.baseline === undefined) {
       await flushMeta(state, turn)
       return
     }
 
-    const cwd = state.cwd
+    const scanRoot = state.scanRoot
     const objectsDir = objectsDirFor(state)
     const snapDir = snapDirFor(state, turn)
     const prevBaseline = state.baseline
     try {
-      const diff = await diffWorkspaceToTurn(cwd, prevBaseline, objectsDir, rules, { maxBytes, maxFiles })
+      const diff = await diffWorkspaceToTurn(scanRoot, prevBaseline, objectsDir, state.scanRules, { maxBytes, maxFiles })
       if (diff.truncated) {
         state.workspaceTruncated = true
         if (!state.truncatedWarned) {
           state.truncatedWarned = true
           ctx.logger.warn(
-            `tpcowork-snapshots: workspace ${cwd} exceeded ${maxFiles} files during turn ${turn} diff; skipping workspace diff`,
+            `tpcowork-snapshots: scan root ${scanRoot} exceeded ${maxFiles} files during turn ${turn} diff; skipping workspace diff`,
           )
         }
       } else {
@@ -479,15 +509,16 @@ export function apply(ctx: Context, config: Config): void {
         const capturedAt = new Date().toISOString()
 
         for (const change of diff.changes) {
+          const key = normalizePathKey(change.path)
           // Preserve earlier fast-path pre-mutation snapshot if already recorded.
-          if (map.has(change.path)) continue
+          if (map.has(key)) continue
           if (change.kind === 'absent') {
-            map.set(change.path, { path: change.path, kind: 'absent', capturedAt })
+            map.set(key, { path: change.path, kind: 'absent', capturedAt })
             continue
           }
           try {
             const snapshotFile = await materializeSnapshotFromObject(objectsDir, change.sha1, snapDir, change.path)
-            map.set(change.path, {
+            map.set(key, {
               path: change.path,
               kind: 'file',
               snapshotFile,
@@ -514,10 +545,11 @@ export function apply(ctx: Context, config: Config): void {
 
   const enqueueCapture = (state: SessionState, turn: number, absPath: string): Promise<void> => {
     if (shouldExcludePath(absPath, state.cwd, rules)) return Promise.resolve()
+    const key = normalizePathKey(absPath)
     const task = state.pending.then(async () => {
       const map = getTurnMap(state, turn)
       // Keep the first pre-mutation snapshot for this path within the turn.
-      if (map.has(absPath)) return
+      if (map.has(key)) return
 
       const snapDir = snapDirFor(state, turn)
       const capturedAt = new Date().toISOString()
@@ -525,12 +557,12 @@ export function apply(ctx: Context, config: Config): void {
       try {
         const copied = await copyAndHashFile(absPath, snapDir, maxBytes)
         if (copied === undefined) {
-          map.set(absPath, { path: absPath, kind: 'absent', capturedAt })
+          map.set(key, { path: absPath, kind: 'absent', capturedAt })
         } else if ('skipped' in copied) {
           ctx.logger.info(`tpcowork-snapshots: skipped ${absPath} (> ${config.thresholdMb} MiB)`)
           return
         } else {
-          map.set(absPath, {
+          map.set(key, {
             path: absPath,
             kind: 'file',
             snapshotFile: copied.file,
