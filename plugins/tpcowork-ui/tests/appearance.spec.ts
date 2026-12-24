@@ -138,9 +138,22 @@ it('starts the Windows settings sidebar directly below the caption row', () => {
   expect(css).toMatch(new RegExp(`${windows.replace(/[[\]]/g, '\\$&')} \\.${maps.settings.nav}\\s*\\{\\s*padding-top: 60px;`))
 })
 
-it('starts the first-run guide below the Windows caption row', () => {
+it('renders the first-run guide and login gate full-screen immersive on Windows and Linux without caption offsets', () => {
   const css = readFileSync(resolve(import.meta.dirname, '../styles.css'), 'utf8')
-  expect(css).toContain('html[data-windows-titlebar] .tpcowork-guide { top:var(--dsh-frame-chrome-top, 0px); }')
+  expect(css).not.toContain('html[data-windows-titlebar] .tpcowork-guide { top:')
+  expect(css).not.toContain('html[data-windows-titlebar] body[data-tpcowork-ui] .tpcowork-guide-drag {\n  top:')
+  expect(css).not.toContain('html[data-windows-titlebar] body[data-tpcowork-ui] .tpcowork-pass-backdrop {\n  top:')
+  expect(css).not.toContain('inset-block-start: var(--dsh-frame-chrome-top')
+  expect(css).toMatch(/body\[data-tpcowork-ui\] \.tpcowork-guide\s*\{[\s\S]*?z-index:\s*1150;/u)
+  expect(css).toContain('body[data-tpcowork-ui] .tpcowork-guide[hidden] {\n  display: none;\n}')
+  expect(css).toMatch(/body\[data-tpcowork-ui\] \.tpcowork-guide-drag\s*\{[\s\S]*?-webkit-app-region:\s*drag;[\s\S]*?z-index:\s*3;/u)
+  expect(css).toMatch(/body\[data-tpcowork-ui\] \.tpcowork-pass-stage\s*\{[^}]*\}/u)
+  expect(css.match(/body\[data-tpcowork-ui\] \.tpcowork-pass-stage\s*\{[^}]*\}/u)?.[0]).not.toContain('-webkit-app-region: no-drag')
+  expect(css).toMatch(/body\[data-tpcowork-ui\] \.tpcowork-pass-actions\s*\{[\s\S]*?-webkit-app-region:\s*no-drag;/u)
+  expect(css).toContain('html[data-windows-titlebar]:not([data-fullscreen]) body[data-tpcowork-ui] .tpcowork-pass-header {\n  top: calc(var(--dsh-frame-chrome-top, var(--dsh-windows-titlebar-height, 40px)) + 12px);\n}')
+  expect(css).toContain('body[data-tpcowork-ui] [data-dsh-modal-part="overlay"]:has(> .tpcowork-login-modal) {\n  z-index: 1180;\n}')
+  expect(css).toContain('html[data-windows-titlebar][data-windows-titlebar-immersive] body[data-tpcowork-ui] > [data-windows-menu]')
+  expect(css).toContain('html[data-windows-titlebar][data-windows-titlebar-immersive] body[data-tpcowork-ui] .tpcowork-navigation')
 })
 
 it('shows the home skyline at full strength with a blue send button', () => {

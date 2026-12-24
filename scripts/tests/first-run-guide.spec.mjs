@@ -203,7 +203,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await assertStartButtonLayout('和 TP Cowork 开工')
   await shot('1-front-light-zh')
 
-  // Verify darwin -webkit-app-region: no-drag coverage, no native dragstart, and hit-testing across card, portrait, slot ring, and lanyard.
+  // Verify darwin -webkit-app-region drag/no-drag split, no native dragstart, and hit-testing across card, portrait, slot ring, and lanyard.
   await page.evaluate(() => {
     document.documentElement.setAttribute('data-platform', 'darwin')
     window.__passDragEvents = []
@@ -214,8 +214,12 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   const hitAudit = await guide.evaluate(el => {
     const front = el.querySelector('[data-testid="guide-card-front"]').getBoundingClientRect()
     const grip = el.querySelector('[data-testid="guide-grip"]').getBoundingClientRect()
-    const dragStrip = el.querySelector('.tpcowork-guide-drag').getBoundingClientRect()
+    const dragEl = el.querySelector('.tpcowork-guide-drag')
+    const dragStrip = dragEl.getBoundingClientRect()
     const stage = el.querySelector('[data-testid="guide-stage"]')
+    const actions = el.querySelector('.tpcowork-pass-actions')
+    const header = el.querySelector('.tpcowork-pass-header')
+    const intro = el.querySelector('.tpcowork-pass-intro')
     const check = (name, x, y) => {
       const hit = document.elementFromPoint(x, y)
       const cs = hit ? getComputedStyle(hit) : null
@@ -227,7 +231,15 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
       }
     }
     return {
+      portaledToBody: el.parentElement === document.body,
+      guideZIndex: Number(getComputedStyle(el).zIndex),
       stageNoDrag: getComputedStyle(stage).getPropertyValue('-webkit-app-region') === 'no-drag',
+      actionsNoDrag: getComputedStyle(actions).getPropertyValue('-webkit-app-region') === 'no-drag',
+      dragRegion: getComputedStyle(dragEl).getPropertyValue('-webkit-app-region'),
+      dragZIndex: Number(getComputedStyle(dragEl).zIndex),
+      introZIndex: Number(getComputedStyle(intro).zIndex),
+      headerZIndex: Number(getComputedStyle(header).zIndex),
+      headerTop: header.getBoundingClientRect().top,
       hwPointerNone: getComputedStyle(el.querySelector('[data-testid="guide-hardware"]')).pointerEvents === 'none',
       rimPointerNone: getComputedStyle(el.querySelector('[data-testid="guide-rim"]')).pointerEvents === 'none',
       dragStripTop: dragStrip.top,
@@ -239,7 +251,15 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
       ],
     }
   })
-  expect(hitAudit.stageNoDrag).toBe(true)
+  expect(hitAudit.portaledToBody).toBe(true)
+  expect(hitAudit.guideZIndex).toBe(1150)
+  expect(hitAudit.actionsNoDrag).toBe(true)
+  expect(hitAudit.dragRegion).toBe('drag')
+  expect(hitAudit.dragZIndex).toBe(3)
+  expect(hitAudit.introZIndex).toBe(2)
+  expect(hitAudit.headerZIndex).toBe(4)
+  expect(hitAudit.headerTop).toBe(16)
+  expect(hitAudit.dragStripTop).toBe(0)
   expect(hitAudit.hwPointerNone).toBe(true)
   expect(hitAudit.rimPointerNone).toBe(true)
   expect(hitAudit.checks).toEqual([
@@ -700,17 +720,58 @@ it('coexists with LoginGate, stops idle animation frames once settled, and dismi
     page.on('pageerror', error => errors.push(error.message))
     await page.goto(scaffold.authenticatedUrl)
 
-    // LoginGate blocks workspace and Partner Pass until authenticated.
+    // LoginGate blocks workspace and Partner Pass until authenticated, and activates immersive titlebar.
     await page.getByRole('dialog', { name: locale === 'en-US' ? 'Welcome to TP Cowork' : '欢迎来到 TP Cowork' }).waitFor()
     await finishFirstRunGuide(page)
     expect(await page.evaluate(() => Boolean(document.querySelector('#root')?.closest('[hidden][inert]')))).toBe(true)
 
-    // After sign-in, Partner Pass appears, settles, and stops scheduling rAF while idle.
+    // Enable Windows/Linux caption overlay and watch for any immersive attribute drop across login -> guide handoff.
+    await page.evaluate(() => {
+      document.documentElement.setAttribute('data-windows-titlebar', '')
+      document.documentElement.style.setProperty('--dsh-windows-titlebar-height', '40px')
+      document.documentElement.style.setProperty('--dsh-frame-chrome-top', '40px')
+      const menuHost = document.createElement('div')
+      menuHost.setAttribute('data-windows-menu', '')
+      const shadow = menuHost.attachShadow({ mode: 'open' })
+      const shadowStyle = document.createElement('style')
+      shadowStyle.textContent = ':host { position:fixed; top:0; left:48px; height:40px; z-index:1100; display:flex; align-items:center; }'
+      const btn = document.createElement('button')
+      btn.textContent = 'Application'
+      shadow.append(shadowStyle, btn)
+      document.body.append(menuHost)
+      window.__immersiveDropped = false
+      window.__immersiveObserver = new MutationObserver(() => {
+        if (!document.documentElement.hasAttribute('data-windows-titlebar-immersive')) {
+          window.__immersiveDropped = true
+        }
+      })
+      window.__immersiveObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-windows-titlebar-immersive'],
+      })
+    })
+    expect(await page.evaluate(() => ({
+      immersive: document.documentElement.getAttribute('data-windows-titlebar-immersive'),
+      bg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-bg'),
+      fg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-fg'),
+      menuHidden: getComputedStyle(document.querySelector('[data-windows-menu]')).display === 'none',
+    }))).toEqual({
+      immersive: '',
+      bg: 'rgba(0, 0, 0, 0)',
+      fg: '#1c2028',
+      menuHidden: true,
+    })
+
+    // After sign-in, Partner Pass appears seamlessly (zero immersive drop), settles, and stops scheduling rAF while idle.
     await page.evaluate(() => window.__signInForGuideTest())
     const guide = page.locator('.tpcowork-guide[role="dialog"]')
     await guide.waitFor()
     expect(await guide.getAttribute('aria-label')).toBe(locale === 'en-US' ? 'Set up TP Cowork' : '设置 TP Cowork')
     await waitForPassSettled(page)
+    expect(await page.evaluate(() => {
+      window.__immersiveObserver?.disconnect()
+      return window.__immersiveDropped
+    })).toBe(false)
 
     // Verify zero rAF spin after settling.
     const idleFrames = await page.evaluate(async () => {
@@ -726,21 +787,123 @@ it('coexists with LoginGate, stops idle animation frames once settled, and dismi
     })
     expect(idleFrames).toBe(0)
 
-    // Verify Windows titlebar offset leaves caption strip uncovered.
+    // Verify full-screen immersive Windows/Linux geometry: y === 0, menu & nav hidden, skip clears - □ × (y >= 48), #root locked,
+    // and narrowed no-drag regions let the top 40px drag strip coexist cleanly with 3D lanyard/card interactions.
+    const winGuideMetrics = await guide.evaluate(el => {
+      const guideRect = el.getBoundingClientRect()
+      const backdropRect = el.querySelector('[data-testid="guide-backdrop"]').getBoundingClientRect()
+      const dragEl = el.querySelector('.tpcowork-guide-drag')
+      const dragRect = dragEl.getBoundingClientRect()
+      const stageEl = el.querySelector('[data-testid="guide-stage"]')
+      const gripEl = el.querySelector('[data-testid="guide-grip"]')
+      const frontEl = el.querySelector('[data-testid="guide-card-front"]')
+      const actionsEl = el.querySelector('.tpcowork-pass-actions')
+      const skipEl = el.querySelector('[data-testid="guide-skip"]')
+      const skipRect = skipEl.getBoundingClientRect()
+      const menu = document.querySelector('[data-windows-menu]')
+      const nav = document.querySelector('.tpcowork-navigation')
+      const appRoot = document.getElementById('root')
+      return {
+        portaledToBody: el.parentElement === document.body,
+        zIndex: Number(getComputedStyle(el).zIndex),
+        guideY: guideRect.y,
+        backdropY: backdropRect.y,
+        dragY: dragRect.y,
+        dragHeight: dragRect.height,
+        dragZIndex: Number(getComputedStyle(dragEl).zIndex),
+        dragRegion: getComputedStyle(dragEl).getPropertyValue('-webkit-app-region'),
+        stageRegion: getComputedStyle(stageEl).getPropertyValue('-webkit-app-region'),
+        gripRegion: getComputedStyle(gripEl).getPropertyValue('-webkit-app-region'),
+        frontRegion: getComputedStyle(frontEl).getPropertyValue('-webkit-app-region'),
+        actionsRegion: getComputedStyle(actionsEl).getPropertyValue('-webkit-app-region'),
+        skipRegion: getComputedStyle(skipEl).getPropertyValue('-webkit-app-region'),
+        skipY: skipRect.y,
+        immersive: document.documentElement.getAttribute('data-windows-titlebar-immersive'),
+        overlayBg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-bg'),
+        overlayFg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-fg'),
+        menuDisplay: menu ? getComputedStyle(menu).display : null,
+        navDisplay: nav ? getComputedStyle(nav).display : null,
+        rootInert: Boolean(appRoot?.inert),
+        rootAriaHidden: appRoot?.getAttribute('aria-hidden') ?? null,
+      }
+    })
+    expect(winGuideMetrics).toMatchObject({
+      portaledToBody: true,
+      zIndex: 1150,
+      guideY: 0,
+      backdropY: 0,
+      dragY: 0,
+      dragHeight: 40,
+      dragZIndex: 3,
+      dragRegion: 'drag',
+      stageRegion: 'none',
+      gripRegion: 'no-drag',
+      frontRegion: 'no-drag',
+      actionsRegion: 'no-drag',
+      skipRegion: 'no-drag',
+      immersive: '',
+      overlayBg: 'rgba(0, 0, 0, 0)',
+      overlayFg: '#1c2028',
+      menuDisplay: 'none',
+      rootInert: true,
+      rootAriaHidden: 'true',
+    })
+    expect(winGuideMetrics.skipY).toBeGreaterThanOrEqual(48)
+    if (winGuideMetrics.navDisplay !== null) expect(winGuideMetrics.navDisplay).toBe('none')
+
+    // Native fullscreen returns Skip to top: 16px, exiting fullscreen restores y >= 48.
     await page.evaluate(() => {
-      document.documentElement.setAttribute('data-windows-titlebar', '')
+      document.documentElement.setAttribute('data-fullscreen', '')
+      document.documentElement.style.setProperty('--dsh-frame-chrome-top', '0px')
+    })
+    expect((await guide.getByTestId('guide-skip').boundingBox())?.y).toBe(16)
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute('data-fullscreen')
       document.documentElement.style.setProperty('--dsh-frame-chrome-top', '40px')
     })
-    expect((await guide.boundingBox())?.y).toBe(40)
-    await page.evaluate(() => {
-      document.documentElement.removeAttribute('data-windows-titlebar')
-      document.documentElement.style.removeProperty('--dsh-frame-chrome-top')
-    })
+    expect((await guide.getByTestId('guide-skip').boundingBox())?.y).toBeGreaterThanOrEqual(48)
 
-    // Dismiss via the shared installer helper and verify persistence across reload.
+    // Toggling theme on the back face updates --dsh-windows-titlebar-overlay-fg live.
+    await guide.getByTestId('guide-flip').click()
+    await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
+    await guide.locator('input[name="tpcowork-guide-theme"][value="dark"]').check()
+    await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-fg'))).toBe('#e6eefc')
+    await guide.locator('input[name="tpcowork-guide-theme"][value="light"]').check()
+    await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-fg'))).toBe('#1c2028')
+    await guide.getByTestId('guide-flip').click()
+    await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
+
+    // Dismiss via the shared installer helper and verify full workbench titlebar restoration.
     await finishFirstRunGuide(page)
     expect(await guide.count()).toBe(0)
     expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBe('skipped')
+    expect(await page.evaluate(() => {
+      const menu = document.querySelector('[data-windows-menu]')
+      const nav = document.querySelector('.tpcowork-navigation')
+      const appRoot = document.getElementById('root')
+      return {
+        immersive: document.documentElement.hasAttribute('data-windows-titlebar-immersive'),
+        overlayBg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-bg'),
+        overlayFg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-fg'),
+        menuDisplay: menu ? getComputedStyle(menu).display : null,
+        navDisplay: nav ? getComputedStyle(nav).display : null,
+        rootInert: Boolean(appRoot?.inert),
+        rootAriaHidden: appRoot?.getAttribute('aria-hidden') ?? null,
+      }
+    })).toMatchObject({
+      immersive: false,
+      overlayBg: '',
+      overlayFg: '',
+      menuDisplay: 'flex',
+      rootInert: false,
+      rootAriaHidden: null,
+    })
+    await page.evaluate(() => {
+      document.querySelector('[data-windows-menu]')?.remove()
+      document.documentElement.removeAttribute('data-windows-titlebar')
+      document.documentElement.style.removeProperty('--dsh-windows-titlebar-height')
+      document.documentElement.style.removeProperty('--dsh-frame-chrome-top')
+    })
     expect(errors).toEqual([])
     await context.close()
   }

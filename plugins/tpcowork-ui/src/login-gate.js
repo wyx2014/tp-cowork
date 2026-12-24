@@ -1,5 +1,5 @@
 /** Keep the workbench inaccessible until the shared native SkillHub account has been verified. */
-export function createLoginGate(React, primitives, brandIcon) {
+export function createLoginGate(React, primitives, brandIcon, immersiveTitlebar = null) {
   const h = React.createElement;
   const { acquireOverlayInert, Button, Modal, Tooltip } = primitives;
   const logo = h('div', { className: 'tpcowork-login-logo' },
@@ -39,42 +39,38 @@ export function createLoginGate(React, primitives, brandIcon) {
       const overlay = page.current?.closest('[data-dsh-modal-part="overlay"]');
       if (!overlay) return;
       const document = overlay.ownerDocument;
-      const root = document.documentElement;
-      const captionMenu = '[data-windows-menu]';
+      const immersiveHandle = immersiveTitlebar?.acquire?.(document, { source: 'login' }) ?? null;
       const blocked = new Map();
       const hideWorkbench = () => {
         for (const element of document.body.children) {
           if (element === overlay || element.matches('script, style, link') || blocked.has(element)) continue;
-          // Windows and Linux mount their desktop menus separately from the workbench.
-          if (root.hasAttribute('data-windows-titlebar') && element.matches(captionMenu)) continue;
-          blocked.set(element, { values: ['hidden', 'aria-hidden'].map(name => element.getAttribute(name)),
-            releaseInert: acquireOverlayInert(element) });
+          const previousHidden = element.getAttribute('hidden');
+          const releaseInert = acquireOverlayInert(element);
+          const releaseAriaHidden = typeof immersiveTitlebar?.acquireAriaHidden === 'function'
+            ? immersiveTitlebar.acquireAriaHidden(element)
+            : (() => {
+                const previousAriaHidden = element.getAttribute('aria-hidden');
+                element.setAttribute('aria-hidden', 'true');
+                return () => {
+                  if (previousAriaHidden === null) element.removeAttribute('aria-hidden');
+                  else element.setAttribute('aria-hidden', previousAriaHidden);
+                };
+              })();
+          blocked.set(element, { previousHidden, releaseInert, releaseAriaHidden });
           element.setAttribute('hidden', '');
-          element.setAttribute('aria-hidden', 'true');
         }
       };
       hideWorkbench();
       const observer = new MutationObserver(hideWorkbench);
       observer.observe(document.body, { childList: true });
-      // Use native Tab order between the login card and the visible caption menu.
-      // All other body surfaces stay inert while this dialog is open.
-      const allowCaptionTab = event => {
-        if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey
-          || !root.hasAttribute('data-windows-titlebar') || root.hasAttribute('data-fullscreen')) return;
-        const active = document.activeElement;
-        const menu = document.body.querySelector(`:scope > ${captionMenu}`);
-        if (menu && (overlay.contains(active) || active === menu)) event.stopPropagation();
-      };
-      document.body.addEventListener('keydown', allowCaptionTab);
       return () => {
         observer.disconnect();
-        document.body.removeEventListener('keydown', allowCaptionTab);
-        for (const [element, { values, releaseInert }] of blocked) {
+        immersiveHandle?.release();
+        for (const [element, { previousHidden, releaseInert, releaseAriaHidden }] of blocked) {
+          releaseAriaHidden();
           releaseInert();
-          ['hidden', 'aria-hidden'].forEach((name, index) => {
-            if (values[index] === null) element.removeAttribute(name);
-            else element.setAttribute(name, values[index]);
-          });
+          if (previousHidden === null) element.removeAttribute('hidden');
+          else element.setAttribute('hidden', previousHidden);
         }
       };
     }, [authenticated]);

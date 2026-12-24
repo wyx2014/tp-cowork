@@ -1,9 +1,18 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import React from 'react'
+import { createPortal } from 'react-dom'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as primitives from '../../../../deepseek-harness/packages/client/ui-primitives/src/index.ts'
+import {
+  IMMERSIVE_OVERLAY_BG,
+  IMMERSIVE_OVERLAY_BG_VAR,
+  IMMERSIVE_OVERLAY_FG,
+  IMMERSIVE_OVERLAY_FG_VAR,
+  IMMERSIVE_TITLEBAR_ATTR,
+  createImmersiveTitlebar,
+} from '../src/immersive-titlebar.js'
 import {
   FIRST_RUN_FONT_SIZES,
   FIRST_RUN_GUIDE_KEY,
@@ -17,9 +26,15 @@ import {
 const zh = JSON.parse(readFileSync(resolve(import.meta.dirname, '../locale/zh.json'), 'utf8')).ui
 const en = JSON.parse(readFileSync(resolve(import.meta.dirname, '../locale/en.json'), 'utf8')).ui
 const portraitFixture = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA='
-const FirstRunGuide = createFirstRunGuide(React, primitives, '0.1.0-rc.85', 'data:image/png;base64,', portraitFixture)
+const immersiveTitlebar = createImmersiveTitlebar()
+const FirstRunGuide = createFirstRunGuide(React, primitives, '0.1.0-rc.85', 'data:image/png;base64,', portraitFixture, createPortal, immersiveTitlebar)
 
-afterEach(() => { cleanup() })
+afterEach(() => {
+  cleanup()
+  immersiveTitlebar.dispose()
+  document.documentElement.removeAttribute('data-windows-titlebar')
+  document.documentElement.removeAttribute('data-fullscreen')
+})
 
 function createStore<T>(initial: T) {
   let state = initial
@@ -252,6 +267,69 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   fireEvent.click(screen.getByTestId('guide-skip'))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(fixture.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('skipped')
+})
+
+it('portals to document.body, locks only #root, syncs immersive titlebar colors with theme, and traps Tab on Windows/Linux', () => {
+  const inertDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'inert')
+  Object.defineProperty(HTMLElement.prototype, 'inert', {
+    configurable: true,
+    get(this: HTMLElement) { return this.hasAttribute('inert') },
+    set(this: HTMLElement, value: boolean) { this.toggleAttribute('inert', value) },
+  })
+  const html = document.documentElement
+  html.setAttribute('data-windows-titlebar', '')
+  const appRoot = document.createElement('div')
+  appRoot.id = 'root'
+  const siblingModal = document.createElement('div')
+  siblingModal.setAttribute('data-dsh-modal-part', 'overlay')
+  document.body.append(appRoot, siblingModal)
+
+  try {
+    mountGuide()
+    const dialog = screen.getByTestId('first-run-guide')
+    expect(dialog.parentElement).toBe(document.body)
+    expect(appRoot.hasAttribute('inert')).toBe(true)
+    expect(appRoot.getAttribute('aria-hidden')).toBe('true')
+    expect(appRoot.hasAttribute('hidden')).toBe(false)
+    // Sibling overlays such as LoginGate or ForceUpdateLockModal must never be inerted or hidden by FirstRunGuide.
+    expect(siblingModal.hasAttribute('inert')).toBe(false)
+    expect(siblingModal.hasAttribute('aria-hidden')).toBe(false)
+    expect(siblingModal.hasAttribute('hidden')).toBe(false)
+
+    // Immersive titlebar attribute and light overlay colors are active immediately.
+    expect(html.getAttribute(IMMERSIVE_TITLEBAR_ATTR)).toBe('')
+    expect(html.style.getPropertyValue(IMMERSIVE_OVERLAY_BG_VAR)).toBe(IMMERSIVE_OVERLAY_BG)
+    expect(html.style.getPropertyValue(IMMERSIVE_OVERLAY_FG_VAR)).toBe(IMMERSIVE_OVERLAY_FG.light)
+
+    // Tab wraps strictly inside the guide even under data-windows-titlebar (no caption menu bypass).
+    const skipBtn = screen.getByTestId('guide-skip')
+    const flipBtn = screen.getByTestId('guide-flip')
+    flipBtn.focus()
+    fireEvent.keyDown(dialog, { key: 'Tab' })
+    expect(document.activeElement).toBe(skipBtn)
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(flipBtn)
+
+    // Flipping to back and toggling dark/light theme syncs --dsh-windows-titlebar-overlay-fg live.
+    fireEvent.click(flipBtn)
+    fireEvent.click(screen.getByLabelText('深色'))
+    expect(html.style.getPropertyValue(IMMERSIVE_OVERLAY_FG_VAR)).toBe(IMMERSIVE_OVERLAY_FG.dark)
+    fireEvent.click(screen.getByLabelText('浅色'))
+    expect(html.style.getPropertyValue(IMMERSIVE_OVERLAY_FG_VAR)).toBe(IMMERSIVE_OVERLAY_FG.light)
+
+    // Finishing the guide unlocks #root and removes immersive titlebar state completely.
+    fireEvent.click(screen.getByTestId('guide-start'))
+    expect(appRoot.hasAttribute('inert')).toBe(false)
+    expect(appRoot.hasAttribute('aria-hidden')).toBe(false)
+    expect(html.hasAttribute(IMMERSIVE_TITLEBAR_ATTR)).toBe(false)
+    expect(html.style.getPropertyValue(IMMERSIVE_OVERLAY_BG_VAR)).toBe('')
+    expect(html.style.getPropertyValue(IMMERSIVE_OVERLAY_FG_VAR)).toBe('')
+  } finally {
+    appRoot.remove()
+    siblingModal.remove()
+    if (inertDescriptor) Object.defineProperty(HTMLElement.prototype, 'inert', inertDescriptor)
+    else Reflect.deleteProperty(HTMLElement.prototype, 'inert')
+  }
 })
 
 it('supports extra registered locales and non-preset Appearance font sizes cleanly', () => {

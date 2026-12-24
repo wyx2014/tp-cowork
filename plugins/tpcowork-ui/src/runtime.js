@@ -44,10 +44,11 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
     }, []);
     return h('span', { ref, hidden: true });
   };
+  const immersiveTitlebar = createImmersiveTitlebar();
   const TaskDock = createTaskDock(React, ReactDOM.createPortal);
   const SettingsLauncher = createSettingsLauncher(React, primitives);
-  const LoginGate = createLoginGate(React, primitives, brandIcon);
-  const FirstRunGuide = createFirstRunGuide(React, primitives, appVersion, brandIcon, partnerPortrait);
+  const LoginGate = createLoginGate(React, primitives, brandIcon, immersiveTitlebar);
+  const FirstRunGuide = createFirstRunGuide(React, primitives, appVersion, brandIcon, partnerPortrait, ReactDOM.createPortal, immersiveTitlebar);
   const SettingsSidebarChrome = createSettingsSidebarChrome(React, ReactDOM, primitives, SettingsLauncher, classes.settings);
   const generalPreferences = createGeneralPreferences();
   const ShortcutSettings = createShortcutSettings(React, primitives);
@@ -77,6 +78,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
   return {
     inject: ['theme', 'slots', 'locale', 'layout', 'configForms'],
     apply(ctx) {
+      ctx.effect(() => () => immersiveTitlebar.dispose(), 'tpcowork: immersive titlebar lifetime');
       ctx.effect(() => adaptSidebar(ctx.slots, 264, defaultSidebarWidth), 'tpcowork: sidebar width');
       ctx.effect(() => keepArchivedHidden(ctx.slots), 'tpcowork: archived sessions stay out of the sidebar');
       installComposerCommandMenuFilter(ctx);

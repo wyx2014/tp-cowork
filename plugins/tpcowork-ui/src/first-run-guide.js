@@ -711,15 +711,15 @@ const PASS_LOWER_WAVES_B = [
 ];
 
 /**
- * Interactive 3D lanyard Partner Pass onboarding experience rendered in `shell.overlay`.
+ * Interactive 3D lanyard Partner Pass onboarding experience, portaled to `document.body`.
  * Front: TP Cowork partner identity with waving pet portrait, holographic seal, barcode, serial,
  * woven twill lanyard, brushed steel clamp, and dual slot links.
  * Back: live preference controls for Language, Theme, and Text size wired directly to DSH stores.
  * Dragging swings and twists the badge; releasing settles back to rest and stops rAF cleanly.
  */
-export function createFirstRunGuide(React, _primitives, _appVersion = '', _brandIcon = '', partnerPortrait = '') {
+export function createFirstRunGuide(React, primitives, _appVersion = '', _brandIcon = '', partnerPortrait = '', createPortal = null, immersiveTitlebar = null) {
   const h = React.createElement;
-  const { useEffect, useRef, useState, useSyncExternalStore } = React;
+  const { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } = React;
 
   return function FirstRunGuide({ t, useGuide, finish, theme, preferences, locale }) {
     const open = useGuide(value => value);
@@ -738,6 +738,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
     const gripRef = useRef(null);
     const actionsRef = useRef(null);
     const controllerRef = useRef(null);
+    const immersiveHandleRef = useRef(null);
 
     const appearance = useSyncExternalStore(theme.subscribe, theme.get);
     const followSystem = useSyncExternalStore(preferences.subscribe, () => preferences.get().followSystemLanguage);
@@ -751,6 +752,44 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
 
     const latestRef = useRef({ t, isDark, reverse });
     latestRef.current = { t, isDark, reverse };
+
+    // Hold the shared Windows/Linux immersive titlebar state and lock only #root while open
+    // (never hiding or inerting sibling overlays such as LoginGate or ForceUpdateLockModal).
+    useLayoutEffect(() => {
+      if (!open) return undefined;
+      const doc = rootRef.current?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+      if (!doc) return undefined;
+      const immersiveHandle = immersiveTitlebar?.acquire?.(doc, { source: 'guide', dark: latestRef.current.isDark }) ?? null;
+      immersiveHandleRef.current = immersiveHandle;
+      const appRoot = doc.getElementById('root');
+      const shouldLockRoot = Boolean(appRoot && (!rootRef.current || !appRoot.contains(rootRef.current)));
+      const releaseInert = shouldLockRoot && typeof primitives?.acquireOverlayInert === 'function'
+        ? primitives.acquireOverlayInert(appRoot)
+        : null;
+      const releaseAriaHidden = shouldLockRoot
+        ? (typeof immersiveTitlebar?.acquireAriaHidden === 'function'
+          ? immersiveTitlebar.acquireAriaHidden(appRoot)
+          : (() => {
+              const previous = appRoot.getAttribute('aria-hidden');
+              appRoot.setAttribute('aria-hidden', 'true');
+              return () => {
+                if (previous === null) appRoot.removeAttribute('aria-hidden');
+                else appRoot.setAttribute('aria-hidden', previous);
+              };
+            })())
+        : null;
+      return () => {
+        if (immersiveHandleRef.current === immersiveHandle) immersiveHandleRef.current = null;
+        immersiveHandle?.release();
+        releaseAriaHidden?.();
+        releaseInert?.();
+      };
+    }, [open]);
+
+    useLayoutEffect(() => {
+      if (!open) return;
+      immersiveHandleRef.current?.update({ dark: isDark });
+    }, [open, isDark]);
 
     // Reset side state whenever the guide opens (first run or reopened from General settings).
     useEffect(() => {
@@ -1514,35 +1553,30 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       const onKeyDown = event => {
         if (hand || disposed || root.closest('[inert], [hidden]')) return;
         if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
-          // Keep Tab cycling inside the modal dialog without breaking native radio-group arrow navigation
-          // or Windows desktop caption menu accessibility.
-          const htmlRoot = doc.documentElement;
-          const allowCaption = htmlRoot.hasAttribute('data-windows-titlebar') && !htmlRoot.hasAttribute('data-fullscreen');
-          if (!allowCaption) {
-            const focusables = [...root.querySelectorAll('button:not([disabled]), input[type="radio"]:not([disabled])')]
-              .filter(el => !el.closest('[inert], [aria-hidden="true"]') && el.tabIndex >= 0);
-            const radioGroups = new Set();
-            const tabStops = focusables.filter(el => {
-              if (el.tagName !== 'INPUT' || el.type !== 'radio') return true;
-              if (radioGroups.has(el.name)) return false;
-              radioGroups.add(el.name);
-              const checked = focusables.find(candidate => candidate.tagName === 'INPUT' && candidate.name === el.name && candidate.checked);
-              return !checked || checked === el;
-            });
-            if (tabStops.length > 0) {
-              const first = tabStops[0];
-              const lastStop = tabStops[tabStops.length - 1];
-              const active = doc.activeElement;
-              if (event.shiftKey && (active === first || !root.contains(active))) {
-                event.preventDefault();
-                lastStop.focus();
-                return;
-              }
-              if (!event.shiftKey && (active === lastStop || !root.contains(active))) {
-                event.preventDefault();
-                first.focus();
-                return;
-              }
+          // Keep Tab cycling strictly inside the immersive modal dialog without breaking radio-group arrows.
+          const focusables = [...root.querySelectorAll('button:not([disabled]), input[type="radio"]:not([disabled])')]
+            .filter(el => !el.closest('[inert], [aria-hidden="true"]') && el.tabIndex >= 0);
+          const radioGroups = new Set();
+          const tabStops = focusables.filter(el => {
+            if (el.tagName !== 'INPUT' || el.type !== 'radio') return true;
+            if (radioGroups.has(el.name)) return false;
+            radioGroups.add(el.name);
+            const checked = focusables.find(candidate => candidate.tagName === 'INPUT' && candidate.name === el.name && candidate.checked);
+            return !checked || checked === el;
+          });
+          if (tabStops.length > 0) {
+            const first = tabStops[0];
+            const lastStop = tabStops[tabStops.length - 1];
+            const active = doc.activeElement;
+            if (event.shiftKey && (active === first || !root.contains(active))) {
+              event.preventDefault();
+              lastStop.focus();
+              return;
+            }
+            if (!event.shiftKey && (active === lastStop || !root.contains(active))) {
+              event.preventDefault();
+              first.focus();
+              return;
             }
           }
         }
@@ -1652,7 +1686,7 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
       }
     };
 
-    return h('div', {
+    const dialog = h('div', {
       ref: rootRef,
       className: 'tpcowork-guide',
       role: 'dialog',
@@ -1941,5 +1975,10 @@ export function createFirstRunGuide(React, _primitives, _appVersion = '', _brand
           h('use', { href: '#tpcowork-pass-rotate' })),
         h('span', null, t(reverse ? 'guideFlipToFront' : 'guideFlipHint'))))),
     h('div', { role: 'status', 'aria-live': 'polite', className: 'tpcowork-guide-sr' }, statusAnnouncement));
+
+    const portalHost = typeof document !== 'undefined' ? document.body : null;
+    return typeof createPortal === 'function' && portalHost
+      ? createPortal(dialog, portalHost)
+      : dialog;
   };
 }
