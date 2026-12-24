@@ -1767,7 +1767,7 @@ body[data-tpcowork-ui] .tpcowork-pass-actions {
 body[data-tpcowork-ui] .tpcowork-pass-start {
   min-height: 46px;
   width: auto;
-  min-width: min(100%, 204px);
+  min-width: min(100%, 236px);
   max-width: min(100%, 360px);
   padding: 11px 22px;
   gap: 12px;

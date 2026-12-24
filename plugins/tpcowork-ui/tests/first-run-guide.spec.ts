@@ -53,6 +53,7 @@ function mountGuide(
   initialStorage?: [string, string][],
   options?: {
     locales?: { id: string; label: string }[]
+    initialLocale?: string
     initialTheme?: 'light' | 'dark' | 'system'
     initialFontSize?: number
     followSystemLanguage?: boolean
@@ -72,7 +73,7 @@ function mountGuide(
   })
   const prefStore = createStore({ followSystemLanguage: options?.followSystemLanguage ?? false })
   const localeStore = createStore({
-    active: 'zh-CN',
+    active: options?.initialLocale ?? 'zh-CN',
     locales: options?.locales ?? [{ id: 'zh-CN', label: '中文' }, { id: 'en', label: 'English' }],
   })
   const chooseTheme = vi.fn((mode: string) => themeStore.set({
@@ -115,6 +116,10 @@ it('keeps guide constants and bilingual locale dictionaries aligned without remo
   expect(zhGuideKeys.filter(key => key.startsWith('guidePurpose') || key.startsWith('guideProcess'))).toEqual([])
   expect(zh.guideReopenDescription).not.toContain('工作过程')
   expect(en.guideReopenDescription).not.toMatch(/how much of TP Cowork/i)
+  expect(zh.guideCustomizeTp).toBe('配置 TP Cowork 偏好')
+  expect(en.guideCustomizeTp).toBe('Customize TP Cowork')
+  expect(zh.guideStartWithTp).toBe('和 TP Cowork 开工')
+  expect(en.guideStartWithTp).toBe('Start with TP Cowork')
 })
 
 it('handles fresh, done, skipped, legacy mid-flow states, and storage failures safely', () => {
@@ -137,7 +142,13 @@ it('handles fresh, done, skipped, legacy mid-flow states, and storage failures s
 
   cleanup()
   const legacyMidFlow = mountGuide([[FIRST_RUN_GUIDE_KEY, 'process']])
-  expect(screen.getByRole('dialog', { name: '设置 TP Cowork' })).toBeTruthy()
+  const legacyDialog = screen.getByRole('dialog', { name: '设置 TP Cowork' })
+  expect(legacyDialog).toBeTruthy()
+  expect(screen.getByTestId('guide-start').textContent).toBe('配置 TP Cowork 偏好')
+  fireEvent.click(screen.getByTestId('guide-start'))
+  expect(legacyDialog.getAttribute('data-guide-side')).toBe('back')
+  expect(legacyMidFlow.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('process')
+  expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
   fireEvent.click(screen.getByTestId('guide-start'))
   expect(legacyMidFlow.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('done')
 
@@ -175,12 +186,16 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(dialog.textContent).not.toContain('工作过程')
   expect(dialog.textContent).not.toMatch(/gemini/i)
   expect(screen.getByTestId('guide-watermark').textContent).toBe('TP Cowork')
-  expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+  expect(screen.getByTestId('guide-start').textContent).toBe('配置 TP Cowork 偏好')
+  expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('customize')
   expect(screen.getByTestId('guide-backdrop').getAttribute('aria-hidden')).toBe('true')
 
-  // Flip to back via flip button
-  fireEvent.click(screen.getByTestId('guide-flip'))
+  // First click on the primary CTA flips to back preferences instead of closing the guide
+  fireEvent.click(screen.getByTestId('guide-start'))
   expect(dialog.getAttribute('data-guide-side')).toBe('back')
+  expect(fixture.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBeUndefined()
+  expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+  expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('start')
   expect(screen.getByTestId('guide-flip').textContent).toContain('翻回正面')
   expect(screen.getByRole('heading', { name: '搭档偏好' })).toBeTruthy()
 
@@ -245,9 +260,11 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(screen.getByTestId('guide-card-back').textContent).not.toMatch(/\b\d+\s*px\b/i)
   expect(dialog.getAttribute('data-guide-side')).toBe('back')
 
-  // Escape on back flips back to front, preserving chosen values
+  // Escape on back flips back to front, preserving chosen values and keeping the Start CTA
   fireEvent.keyDown(dialog, { key: 'Escape' })
   expect(dialog.getAttribute('data-guide-side')).toBe('front')
+  expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+  expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('start')
 
   // Keyboard click (detail: 0) on front flips back to preferences and preserves selections
   fireEvent.click(screen.getByTestId('guide-card-front'))
@@ -260,13 +277,74 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(fixture.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('done')
 
-  // Reopen resets to front face, and Skip dismisses directly while preserving choices
+  // Reopen resets to front face and two-step customize CTA, and Skip dismisses directly in one step
   act(() => { fixture.guideState.show() })
   const reopened = screen.getByTestId('first-run-guide')
   expect(reopened.getAttribute('data-guide-side')).toBe('front')
+  expect(screen.getByTestId('guide-start').textContent).toBe('配置 TP Cowork 偏好')
+  expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('customize')
   fireEvent.click(screen.getByTestId('guide-skip'))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(fixture.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('skipped')
+})
+
+it('handles two-step primary CTA transitions across flip-back, direct card tap, English locale, skip, and reopen', () => {
+  // 1. Flip to back via primary CTA, flip back to front -> CTA stays "和 TP Cowork 开工" and finishes on click
+  const zhFixture = mountGuide()
+  const zhDialog = screen.getByTestId('first-run-guide')
+  expect(screen.getByTestId('guide-start').textContent).toBe('配置 TP Cowork 偏好')
+  fireEvent.click(screen.getByTestId('guide-start'))
+  expect(zhDialog.getAttribute('data-guide-side')).toBe('back')
+  expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+  fireEvent.click(screen.getByTestId('guide-flip'))
+  expect(zhDialog.getAttribute('data-guide-side')).toBe('front')
+  expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+  expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('start')
+  fireEvent.click(screen.getByTestId('guide-start'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(zhFixture.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('done')
+
+  // Reopening resets CTA back to "配置 TP Cowork 偏好"
+  act(() => { zhFixture.guideState.show() })
+  expect(screen.getByTestId('first-run-guide').getAttribute('data-guide-side')).toBe('front')
+  expect(screen.getByTestId('guide-start').textContent).toBe('配置 TP Cowork 偏好')
+  expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('customize')
+
+  // 2. Directly tapping the front badge flips to back and automatically switches CTA to "和 TP Cowork 开工"
+  const stage = screen.getByTestId('guide-stage')
+  const front = screen.getByTestId('guide-card-front')
+  vi.spyOn(front, 'getBoundingClientRect').mockReturnValue({
+    x: 490, y: 129, left: 490, top: 129, right: 790, bottom: 551, width: 300, height: 422, toJSON: () => ({}),
+  } as DOMRect)
+  fireEvent.pointerDown(front, { isPrimary: true, button: 0, pointerId: 7, clientX: 640, clientY: 320 })
+  fireEvent.pointerUp(stage, { isPrimary: true, button: 0, pointerId: 7, clientX: 640, clientY: 320 })
+  expect(screen.getByTestId('first-run-guide').getAttribute('data-guide-side')).toBe('back')
+  expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+  expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('start')
+
+  // 3. English locale shows "Customize TP Cowork" initially, then switches to "Start with TP Cowork" after flip
+  cleanup()
+  const enFixture = mountGuide(undefined, { initialLocale: 'en' })
+  const enDialog = screen.getByTestId('first-run-guide')
+  expect(enDialog.getAttribute('data-guide-side')).toBe('front')
+  expect(screen.getByTestId('guide-start').textContent).toBe('Customize TP Cowork')
+  expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('customize')
+  fireEvent.click(screen.getByTestId('guide-start'))
+  expect(enDialog.getAttribute('data-guide-side')).toBe('back')
+  expect(enFixture.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBeUndefined()
+  expect(screen.getByTestId('guide-start').textContent).toBe('Start with TP Cowork')
+  expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('start')
+  fireEvent.click(screen.getByTestId('guide-flip'))
+  expect(enDialog.getAttribute('data-guide-side')).toBe('front')
+  expect(screen.getByTestId('guide-start').textContent).toBe('Start with TP Cowork')
+
+  // 4. Top-right Skip dismisses immediately from initial front without flipping
+  cleanup()
+  const skipFixture = mountGuide(undefined, { initialLocale: 'en' })
+  expect(screen.getByTestId('guide-start').textContent).toBe('Customize TP Cowork')
+  fireEvent.click(screen.getByTestId('guide-skip'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(skipFixture.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe('skipped')
 })
 
 it('portals to document.body, locks only #root, syncs immersive titlebar colors with theme, and traps Tab on Windows/Linux', () => {
@@ -521,9 +599,15 @@ it('skips automatic entry motion under prefers-reduced-motion while preserving f
     expect(Number(stage.getAttribute('data-pass-hang-y'))).toBeCloseTo(116, 0)
     expect(pendingFrames.size).toBe(0)
 
-    // (c) Clicking flip runs the full 0°→90°→180° lanyard twist animation, settles on back (~180°), and stops rAF.
-    fireEvent.click(screen.getByTestId('guide-flip'))
+    // (c) Clicking primary "配置 TP Cowork 偏好" CTA runs the full 0°→90°→180° lanyard twist animation
+    // under prefers-reduced-motion, does not close the guide, switches CTA to "和 TP Cowork 开工", and stops rAF.
+    expect(screen.getByTestId('guide-start').textContent).toBe('配置 TP Cowork 偏好')
+    expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('customize')
+    fireEvent.click(screen.getByTestId('guide-start'))
+    expect(screen.queryByRole('dialog')).toBe(dialog)
     expect(dialog.getAttribute('data-guide-side')).toBe('back')
+    expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+    expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('start')
     expect(pendingFrames.size).toBeGreaterThan(0)
     let sawMidFlipToBack = false
     now = flushFrames(360, now, () => {
@@ -534,9 +618,11 @@ it('skips automatic entry motion under prefers-reduced-motion while preserving f
     expect(Math.abs(Number(stage.getAttribute('data-pass-twist-deg')))).toBeGreaterThan(175)
     expect(pendingFrames.size).toBe(0)
 
-    // (d) Flipping again unwinds through 65°–115° back to front (< 5°) and stops rAF.
+    // (d) Flipping again unwinds through 65°–115° back to front (< 5°), stops rAF, and keeps the Start CTA.
     fireEvent.click(screen.getByTestId('guide-flip'))
     expect(dialog.getAttribute('data-guide-side')).toBe('front')
+    expect(screen.getByTestId('guide-start').textContent).toBe('和 TP Cowork 开工')
+    expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('start')
     expect(pendingFrames.size).toBeGreaterThan(0)
     let sawMidFlipToFront = false
     flushFrames(360, now, () => {

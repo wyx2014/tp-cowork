@@ -7,7 +7,7 @@ export default {
     ...base.test,
     pool: 'forks',
     include: [fileURLToPath(new URL('./first-run-guide.spec.mjs', import.meta.url))],
-    testTimeout: 120000,
+    testTimeout: 180000,
     hookTimeout: 120000,
   },
 }

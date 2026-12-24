@@ -8,7 +8,7 @@ import { launchWebScaffold } from '../../../deepseek-harness/apps/web/tests/scaf
 import { finishFirstRunGuide } from '../installed-ui-checks.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
-const artifacts = join(root, 'artifacts/first-run-guide')
+const artifacts = process.env.TPCOWORK_GUIDE_SCREENSHOT_DIR || join(root, 'artifacts/first-run-guide')
 
 async function waitForPassSettled(page) {
   await page.waitForFunction(() => {
@@ -18,7 +18,7 @@ async function waitForPassSettled(page) {
     const prev = card.dataset.lastObservedTransform
     card.dataset.lastObservedTransform = current
     return Boolean(current) && current === prev
-  }, undefined, { polling: 180, timeout: 6000 })
+  }, undefined, { polling: 180, timeout: 10000 })
 }
 
 it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/persistence/reopen/legacy states, and captures screenshots', async () => {
@@ -54,8 +54,8 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await mkdir(artifacts, { recursive: true })
   await page.goto(scaffold.authenticatedUrl)
 
-  const assertStartButtonLayout = async (expectedLabel) => {
-    const metrics = await guide.evaluate((el, label) => {
+  const assertStartButtonLayout = async (expectedLabel, expectedCta, targetGuide = guide) => {
+    const metrics = await targetGuide.evaluate((el, args) => {
       const btn = el.querySelector('[data-testid="guide-start"]')
       const span = btn?.querySelector('span')
       if (!btn || !span) return null
@@ -66,16 +66,20 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
       const textRects = [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0)
       return {
         text: span.textContent?.trim(),
-        expectedLabel: label,
+        expectedLabel: args.label,
+        cta: btn.getAttribute('data-guide-cta'),
+        expectedCta: args.cta,
         singleLine: textRects.length === 1,
         noClip: btn.scrollWidth <= btn.clientWidth + 1 && span.scrollWidth <= span.clientWidth + 1,
         withinViewport: btnRect.left >= elRect.left - 1 && btnRect.right <= elRect.right + 1,
         centered: Math.abs((btnRect.left + btnRect.right) / 2 - (elRect.left + elRect.right) / 2) <= 2,
       }
-    }, expectedLabel)
+    }, { label: expectedLabel, cta: expectedCta })
     expect(metrics).toEqual({
       text: expectedLabel,
       expectedLabel,
+      cta: expectedCta,
+      expectedCta,
       singleLine: true,
       noClip: true,
       withinViewport: true,
@@ -193,15 +197,25 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
     await page.screenshot({ path: join(artifacts, `${name}.png`) })
   }
 
-  // Front face content check, offline backdrop verification, & light screenshot.
+  // Front face content check, offline backdrop verification, initial customize CTA, & light screenshots.
   expect(await guide.getByTestId('guide-card-front').innerText()).toContain('TP Cowork')
   expect(await guide.getByTestId('guide-card-front').innerText()).toContain('你的 AI 办公搭档')
   expect(await guide.getByTestId('guide-card-front').innerText()).not.toContain('工作过程')
   expect(await guide.locator('.tpcowork-pass-fluke, #tpcowork-pass-foil, #tpcowork-pass-foiledge').count()).toBe(0)
   expect(await guide.getByTestId('guide-watermark').innerText()).toBe('TP Cowork')
   expect(await guide.evaluate(el => el.textContent ?? '')).not.toMatch(/gemini/i)
-  await assertStartButtonLayout('和 TP Cowork 开工')
-  await shot('1-front-light-zh')
+  await assertStartButtonLayout('配置 TP Cowork 偏好', 'customize')
+  const initialBtnWidth = (await guide.getByTestId('guide-start').boundingBox())?.width ?? 0
+  await shot('1-front-light-zh-initial')
+
+  // Verify narrow viewport (420x680) on initial front keeps "配置 TP Cowork 偏好" single-line, centered, unclipped.
+  await page.setViewportSize({ width: 420, height: 680 })
+  await waitForPassSettled(page)
+  expect(await guide.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await assertStartButtonLayout('配置 TP Cowork 偏好', 'customize')
+  await shot('narrow-420x680-front-light-zh-initial')
+  await page.setViewportSize({ width: 1280, height: 820 })
+  await waitForPassSettled(page)
 
   // Verify darwin -webkit-app-region drag/no-drag split, no native dragstart, and hit-testing across card, portrait, slot ring, and lanyard.
   await page.evaluate(() => {
@@ -353,7 +367,8 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await waitForPassSettled(page)
   expect(await guide.getAttribute('data-guide-side')).toBe('front')
 
-  // Click flip injects torque & twists the lanyard through 65°-115° with visible strap width change, settling near 180°.
+  // Clicking primary "配置 TP Cowork 偏好" CTA does NOT close guide, injects torque & twists the lanyard
+  // through 65°-115° with visible strap width pinch, settles near 180° on back, and switches CTA to "和 TP Cowork 开工".
   const measureStrapMidWidth = async () => guide.evaluate(el => {
     const canvas = el.querySelector('[data-testid="guide-hardware"]')
     const ctx = canvas?.getContext('2d')
@@ -372,7 +387,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   })
   const restStrapWidth = await measureStrapMidWidth()
   expect(restStrapWidth).toBeGreaterThan(36)
-  await guide.getByTestId('guide-flip').click()
+  await guide.getByTestId('guide-start').click()
   const flipSample = await page.evaluate(async () => {
     const stageEl = document.querySelector('[data-testid="guide-stage"]')
     const canvas = document.querySelector('[data-testid="guide-hardware"]')
@@ -410,14 +425,24 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   })
   expect(flipSample.sawMid).toBe(true)
   expect(flipSample.minWidthAtMid).toBeLessThan(restStrapWidth * 0.65)
+  expect(await guide.isVisible()).toBe(true)
+  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBeNull()
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
   await waitForPassSettled(page)
   expect(Math.abs(Number(await stage.getAttribute('data-pass-twist-deg')))).toBeGreaterThan(175)
-  // Flip back to front before testing edge-drag flip.
+  await assertStartButtonLayout('和 TP Cowork 开工', 'start')
+  const flippedBtnWidth = (await guide.getByTestId('guide-start').boundingBox())?.width ?? 0
+  expect(Math.abs(flippedBtnWidth - initialBtnWidth)).toBeLessThanOrEqual(16)
+  await shot('2-back-light-zh-flipped')
+
+  // Flip back to front: primary CTA MUST stay "和 TP Cowork 开工" (never reverts to customize).
   await guide.getByTestId('guide-flip').click()
+  await page.mouse.move(10, 10)
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
   await waitForPassSettled(page)
   expect(Math.abs(Number(await stage.getAttribute('data-pass-twist-deg')))).toBeLessThan(5)
+  await assertStartButtonLayout('和 TP Cowork 开工', 'start')
+  await shot('2b-front-light-zh-return')
 
   // Edge drag across center flips the badge to the back face.
   const postDragBox = await guide.getByTestId('guide-card-front').boundingBox()
@@ -466,7 +491,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await guide.getByTestId('guide-flip').click()
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
   expect(await guide.getByTestId('guide-card-front').innerText()).toContain('Your AI coworker')
-  await assertStartButtonLayout('Start with TP Cowork')
+  await assertStartButtonLayout('Start with TP Cowork', 'start')
   await shot('4-front-light-en')
 
   // Flip to back via keyboard on the front card button.
@@ -502,7 +527,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   // Flip to front via Escape key in dark 16px mode.
   await page.keyboard.press('Escape')
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
-  await assertStartButtonLayout('和 TP Cowork 开工')
+  await assertStartButtonLayout('和 TP Cowork 开工', 'start')
   await shot('6-front-dark-zh-16px')
 
   // Also verify English at max 16px text size on both back and front without clipping.
@@ -514,7 +539,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await shot('6b-back-dark-en-16px')
   await guide.getByTestId('guide-flip').click()
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
-  await assertStartButtonLayout('Start with TP Cowork')
+  await assertStartButtonLayout('Start with TP Cowork', 'start')
   await shot('6c-front-dark-en-16px')
   await guide.getByTestId('guide-flip').click()
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
@@ -536,7 +561,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
     }
   })
   expect(smallMetrics).toEqual({ noHorizontalOverflow: true, startVisible: true, flipVisible: true })
-  await assertStartButtonLayout('和 TP Cowork 开工')
+  await assertStartButtonLayout('和 TP Cowork 开工', 'start')
   await shot('7-front-dark-small-720x600')
   await guide.getByTestId('guide-flip').click()
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
@@ -548,15 +573,18 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await page.setViewportSize({ width: 420, height: 680 })
   await waitForPassSettled(page)
   expect(await guide.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
-  await assertStartButtonLayout('和 TP Cowork 开工')
+  await assertStartButtonLayout('和 TP Cowork 开工', 'start')
   await shot('8a-front-dark-narrow-420x680')
   await guide.getByTestId('guide-flip').click()
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
   await assertBackLayout('AI 办公搭档')
   await shot('8-back-dark-narrow-420x680')
 
-  // Restore standard viewport, ensure work process & developer mode were untouched, then finish.
+  // Restore standard viewport, ensure work process & developer mode were untouched, then finish from front.
   await page.setViewportSize({ width: 1280, height: 820 })
+  await guide.getByTestId('guide-flip').click()
+  await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
+  await assertStartButtonLayout('和 TP Cowork 开工', 'start')
   expect(saved('ui-chat').transcriptView).toBe(initialTranscriptView)
   expect(saved('ui-settings').enabled).toBe(false)
   await guide.getByTestId('guide-start').click()
@@ -572,15 +600,24 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
     document.body.style.getPropertyValue('--dsh-content-font-size'),
   ])).toEqual([true, '16px'])
 
-  // Reopen from General settings, verify front face resets and saved choices remain on back, then Skip.
+  // Reopen from General settings: verify front face & primary CTA reset to "配置 TP Cowork 偏好" in dark mode,
+  // then directly tap the 3D badge to flip to back and verify CTA automatically switches to "和 TP Cowork 开工".
   await page.getByRole('button', { name: '设置', exact: true }).click()
   const settings = page.getByRole('dialog', { name: '设置', exact: true })
   await settings.getByRole('button', { name: '通用设置', exact: true }).click()
   await settings.getByRole('button', { name: '重新打开', exact: true }).click()
   await guide.waitFor()
   expect(await guide.getAttribute('data-guide-side')).toBe('front')
-  await guide.getByTestId('guide-flip').click()
+  expect(await guide.getAttribute('data-theme-resolved')).toBe('dark')
+  await assertStartButtonLayout('配置 TP Cowork 偏好', 'customize')
+  await shot('9-front-dark-zh-initial')
+  const darkFrontBox = await guide.getByTestId('guide-card-front').boundingBox()
+  expect(darkFrontBox).toBeTruthy()
+  await page.mouse.click(darkFrontBox.x + darkFrontBox.width * 0.5, darkFrontBox.y + darkFrontBox.height * 0.5)
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
+  await waitForPassSettled(page)
+  await assertStartButtonLayout('和 TP Cowork 开工', 'start')
+  await shot('10-back-dark-zh-flipped')
   expect(await guide.locator('input[name="tpcowork-guide-theme"][value="dark"]').isChecked()).toBe(true)
   expect(await guide.locator('input[name="tpcowork-guide-font"][value="16"]').isChecked()).toBe(true)
   // Switch language to follow system and verify it persists after Skip.
@@ -595,8 +632,8 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
 
   // Under reduced motion: (a) initial open skips automatic entry drop with zero rAF,
   // (b) drag-down release rebounds past rest then settles with zero rAF,
-  // (c) flip twists through 65°-115° to back (~180°) and stops rAF,
-  // (d) flipping back unwinds to front (< 5°) and stops rAF.
+  // (c) clicking primary "配置 TP Cowork 偏好" CTA twists through 65°-115° to back (~180°), switches CTA, and stops rAF,
+  // (d) flipping back unwinds to front (< 5°), stops rAF, and keeps "和 TP Cowork 开工".
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.evaluate(() => localStorage.setItem('tpcowork.first-run-guide.v1', 'purpose'))
   await page.reload()
@@ -613,6 +650,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   const rmRestY = Number(await rmStage.getAttribute('data-pass-hang-y'))
   expect(rmRestY).toBeCloseTo(116, 0)
   expect(await countIdleFrames(300)).toBe(0)
+  await assertStartButtonLayout('配置 TP Cowork 偏好', 'customize')
 
   const rmFrontBox = await guide.getByTestId('guide-card-front').boundingBox()
   await page.mouse.move(rmFrontBox.x + rmFrontBox.width * 0.5, rmFrontBox.y + rmFrontBox.height * 0.36)
@@ -638,7 +676,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   expect(Number(await rmStage.getAttribute('data-pass-hang-y'))).toBeCloseTo(116, 0)
   expect(await countIdleFrames(300)).toBe(0)
 
-  await guide.getByTestId('guide-flip').click()
+  await guide.getByTestId('guide-start').click()
   const rmFlipToBackMid = await page.evaluate(async () => {
     const stageEl = document.querySelector('[data-testid="guide-stage"]')
     const start = performance.now()
@@ -651,9 +689,11 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
     return sawMid
   })
   expect(rmFlipToBackMid).toBe(true)
+  expect(await guide.isVisible()).toBe(true)
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
   await waitForPassSettled(page)
   expect(Math.abs(Number(await rmStage.getAttribute('data-pass-twist-deg')))).toBeGreaterThan(175)
+  await assertStartButtonLayout('和 TP Cowork 开工', 'start')
   expect(await countIdleFrames(300)).toBe(0)
 
   await guide.getByTestId('guide-flip').click()
@@ -672,6 +712,7 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
   await waitForPassSettled(page)
   expect(Math.abs(Number(await rmStage.getAttribute('data-pass-twist-deg')))).toBeLessThan(5)
+  await assertStartButtonLayout('和 TP Cowork 开工', 'start')
   expect(await countIdleFrames(300)).toBe(0)
 
   await guide.getByTestId('guide-start').click()
@@ -679,6 +720,100 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBe('done')
 
   expect(externalRequests).toEqual([])
+  expect(errors).toEqual([])
+})
+
+it('verifies English two-step primary CTA flow and one-step Skip dismissal from initial front', async () => {
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    return next(specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier, context)
+  } })
+  onTestFinished(() => hooks.deregister())
+  const scaffold = await launchWebScaffold({
+    profile: { hmr: false, packages: [{ dir: join(root, 'plugins/tpcowork-ui'), enabled: true }] },
+  })
+  onTestFinished(() => scaffold.close())
+  const browser = await chromium.launch({ executablePath: process.env.TPCOWORK_TEST_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' })
+  onTestFinished(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, locale: 'en-US' })
+  onTestFinished(() => context.close())
+  await context.addInitScript(() => {
+    window.dshDesktop = { tpcoworkHub: {
+      state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'setup-fixture-en', username: 'fixture-en' } }),
+      subscribe: () => () => {},
+    } }
+  })
+  const page = await context.newPage()
+  page.setDefaultTimeout(20000)
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await mkdir(artifacts, { recursive: true })
+  await page.goto(scaffold.authenticatedUrl)
+
+  const guide = page.locator('.tpcowork-guide[role="dialog"]')
+  await guide.waitFor()
+  await waitForPassSettled(page)
+  const assertCta = async (expectedLabel, expectedCta) => {
+    const metrics = await guide.evaluate((el, args) => {
+      const btn = el.querySelector('[data-testid="guide-start"]')
+      const span = btn?.querySelector('span')
+      if (!btn || !span) return null
+      const btnRect = btn.getBoundingClientRect()
+      const elRect = el.getBoundingClientRect()
+      const range = document.createRange()
+      range.selectNodeContents(span)
+      const textRects = [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0)
+      return {
+        text: span.textContent?.trim(),
+        expectedLabel: args.label,
+        cta: btn.getAttribute('data-guide-cta'),
+        expectedCta: args.cta,
+        singleLine: textRects.length === 1,
+        noClip: btn.scrollWidth <= btn.clientWidth + 1 && span.scrollWidth <= span.clientWidth + 1,
+        withinViewport: btnRect.left >= elRect.left - 1 && btnRect.right <= elRect.right + 1,
+        centered: Math.abs((btnRect.left + btnRect.right) / 2 - (elRect.left + elRect.right) / 2) <= 2,
+      }
+    }, { label: expectedLabel, cta: expectedCta })
+    expect(metrics).toEqual({
+      text: expectedLabel,
+      expectedLabel,
+      cta: expectedCta,
+      expectedCta,
+      singleLine: true,
+      noClip: true,
+      withinViewport: true,
+      centered: true,
+    })
+  }
+
+  expect(await guide.getAttribute('data-guide-side')).toBe('front')
+  expect(await guide.getAttribute('data-theme-resolved')).toBe('light')
+  await assertCta('Customize TP Cowork', 'customize')
+  await page.screenshot({ path: join(artifacts, '11-front-light-en-initial.png') })
+
+  // Click "Customize TP Cowork" -> flips to back without closing and switches CTA to "Start with TP Cowork".
+  await guide.getByTestId('guide-start').click()
+  await page.mouse.move(10, 10)
+  await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
+  await waitForPassSettled(page)
+  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBeNull()
+  await assertCta('Start with TP Cowork', 'start')
+  await page.screenshot({ path: join(artifacts, '12-back-light-en-flipped.png') })
+
+  // Flip back to front -> CTA stays "Start with TP Cowork".
+  await guide.getByTestId('guide-flip').click()
+  await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('front')
+  await waitForPassSettled(page)
+  await assertCta('Start with TP Cowork', 'start')
+
+  // Fresh reload -> top-right Skip closes in one step directly from initial front.
+  await page.evaluate(() => localStorage.removeItem('tpcowork.first-run-guide.v1'))
+  await page.reload()
+  await guide.waitFor()
+  await waitForPassSettled(page)
+  await assertCta('Customize TP Cowork', 'customize')
+  await guide.getByTestId('guide-skip').click()
+  await guide.waitFor({ state: 'detached' })
+  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v1'))).toBe('skipped')
   expect(errors).toEqual([])
 })
 
