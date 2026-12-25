@@ -7,6 +7,13 @@ import { buildClientHeaders, type ClientMetadata } from './client-metadata.ts'
 import { TpcoworkHubError } from './errors.ts'
 import { hubApiUrl } from './hub-url.ts'
 import { remoteCount } from './protocol.ts'
+import {
+  extractServerErrorSummary,
+  readBoundedErrorSummary,
+  REQUEST_ID_HEADER,
+  resolveClientRequestId,
+  resolveResponseRequestId,
+} from './request-trace.ts'
 import { isNewerVersion, tryCompareSemVer } from './semver.ts'
 import {
   buildInstallerFileName,
@@ -87,6 +94,7 @@ export interface UpdateLogger {
 
 export interface ClientUpdateManagerOptions {
   readonly getSession: () => Promise<UpdateSession | undefined>
+  readonly getSecrets?: () => readonly string[]
   readonly onUnauthorized: (token: string, endpoint: string) => Promise<void>
   readonly clientMetadata: ClientMetadata
   readonly pendingDir: () => string
@@ -233,6 +241,15 @@ export class ClientUpdateManager {
       pendingForceOnNextOpen: false,
       forceWarningAcknowledged: false,
     }
+  }
+
+  private collectSecrets(token?: string): string[] {
+    const secrets = new Set<string>()
+    for (const value of this.options.getSecrets?.() ?? []) {
+      if (value) secrets.add(value)
+    }
+    if (token) secrets.add(token)
+    return [...secrets]
   }
 
   private isNewCalendarDay(timestampMs = this.now()): boolean {
@@ -643,6 +660,13 @@ export class ClientUpdateManager {
       this.checkAbort = controller
       const timeout = AbortSignal.timeout(this.checkTimeoutMs)
       const active = AbortSignal.any([controller.signal, timeout, ...(signal ? [signal] : [])])
+      const checkStartedAt = this.now()
+      const clientReqId = resolveClientRequestId()
+      let effectiveReqId = clientReqId
+      let lastTraceId: string | undefined
+      let lastHttpStatus: number | undefined
+      let lastServerCode: string | undefined
+      let lastServerMsg: string | undefined
 
       try {
         const query = new URLSearchParams({ platform, arch, currentVersion })
@@ -654,24 +678,72 @@ export class ClientUpdateManager {
           headers: {
             Accept: 'application/json',
             ...buildClientHeaders(this.options.clientMetadata),
+            [REQUEST_ID_HEADER]: clientReqId,
             Authorization: `Bearer ${session.token}`,
           },
         })
+        const secrets = this.collectSecrets(session.token)
+        const trace = resolveResponseRequestId(response, clientReqId, secrets)
+        effectiveReqId = trace.effectiveReqId
+        lastTraceId = trace.headerTraceId
+        lastHttpStatus = response.status
         if (response.status === 401) {
-          await response.body?.cancel()
+          const durationMs = Math.max(0, this.now() - checkStartedAt)
+          const summary = await readBoundedErrorSummary(response, secrets)
+          effectiveReqId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+          lastTraceId = summary.serverTraceId ?? trace.headerTraceId
+          const details = [
+            ...(summary.serverCode ? [`serverCode=${summary.serverCode}`] : []),
+            ...(summary.serverMsg ? [`serverMsg=${JSON.stringify(summary.serverMsg)}`] : []),
+          ]
+          this.options.log?.(
+            'warn',
+            'update.check.http_failed',
+            `Client release check failed with HTTP 401 requestId=${effectiveReqId} durationMs=${String(durationMs)}${details.length ? ` ${details.join(' ')}` : ''}`,
+            {
+              httpStatus: 401,
+              manual: holder.manual,
+              errorCode: 'session-expired',
+              requestId: effectiveReqId,
+              ...(effectiveReqId !== clientReqId ? { clientRequestId: clientReqId } : {}),
+              ...(lastTraceId !== undefined ? { traceId: lastTraceId } : {}),
+              durationMs,
+              ...(summary.serverCode !== undefined ? { serverCode: summary.serverCode } : {}),
+              ...(summary.serverMsg !== undefined ? { serverMsg: summary.serverMsg } : {}),
+            },
+          )
           await this.options.onUnauthorized(session.token, session.endpoint)
           this.syncSignedIn(false)
           return this.getState()
         }
         if (!response.ok) {
-          await response.body?.cancel()
+          const durationMs = Math.max(0, this.now() - checkStartedAt)
           const errorCode = mapHttpErrorCode(response.status)
           const silent404 = response.status === 404 || response.status === 405
+          const summary = !holder.manual && silent404
+            ? (await response.body?.cancel(), {})
+            : await readBoundedErrorSummary(response, secrets)
+          effectiveReqId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+          lastTraceId = summary.serverTraceId ?? trace.headerTraceId
+          const details = [
+            ...(summary.serverCode ? [`serverCode=${summary.serverCode}`] : []),
+            ...(summary.serverMsg ? [`serverMsg=${JSON.stringify(summary.serverMsg)}`] : []),
+          ]
           this.options.log?.(
             !holder.manual && silent404 ? 'debug' : 'warn',
             'update.check.http_failed',
-            `Client release check failed with HTTP ${String(response.status)}`,
-            { httpStatus: response.status, manual: holder.manual, errorCode },
+            `Client release check failed with HTTP ${String(response.status)} requestId=${effectiveReqId} durationMs=${String(durationMs)}${details.length ? ` ${details.join(' ')}` : ''}`,
+            {
+              httpStatus: response.status,
+              manual: holder.manual,
+              errorCode,
+              requestId: effectiveReqId,
+              ...(effectiveReqId !== clientReqId ? { clientRequestId: clientReqId } : {}),
+              ...(lastTraceId !== undefined ? { traceId: lastTraceId } : {}),
+              durationMs,
+              ...(summary.serverCode !== undefined ? { serverCode: summary.serverCode } : {}),
+              ...(summary.serverMsg !== undefined ? { serverMsg: summary.serverMsg } : {}),
+            },
           )
           if (!holder.manual) {
             return this.getState()
@@ -696,6 +768,11 @@ export class ClientUpdateManager {
             return this.getState()
           }
           if (envelope.code !== undefined && envelope.code !== 200) {
+            const summary = extractServerErrorSummary(raw, secrets)
+            effectiveReqId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+            lastTraceId = summary.serverTraceId ?? trace.headerTraceId
+            lastServerCode = summary.serverCode
+            lastServerMsg = summary.serverMsg
             throw new TpcoworkHubError('remote-rejected')
           }
         }
@@ -704,10 +781,19 @@ export class ClientUpdateManager {
           : raw
         const parsed = checkResponseSchema.safeParse(unwrapped)
         if (!parsed.success) {
-          this.options.log?.('warn', 'update.check.invalid_payload', 'Client release check returned invalid payload', {
-            manual: holder.manual,
-            issue: parsed.error.issues[0]?.path.join('.') ?? 'root',
-          })
+          const durationMs = Math.max(0, this.now() - checkStartedAt)
+          this.options.log?.(
+            'warn',
+            'update.check.invalid_payload',
+            `Client release check returned invalid payload requestId=${effectiveReqId} durationMs=${String(durationMs)}`,
+            {
+              manual: holder.manual,
+              issue: parsed.error.issues[0]?.path.join('.') ?? 'root',
+              requestId: effectiveReqId,
+              ...(lastTraceId !== undefined ? { traceId: lastTraceId } : {}),
+              durationMs,
+            },
+          )
           if (!holder.manual) return this.getState()
           return this.publish({
             phase: 'error',
@@ -867,16 +953,30 @@ export class ClientUpdateManager {
         if (this.disposed || controller.signal.aborted) {
           return this.getState()
         }
+        const durationMs = Math.max(0, this.now() - checkStartedAt)
         const errorCode = timeout.aborted
           ? 'timeout'
           : error instanceof TpcoworkHubError
             ? error.code.replace(/^tpcoworkhub\//u, '')
             : 'network'
+        const details = [
+          ...(lastServerCode ? [`serverCode=${lastServerCode}`] : []),
+          ...(lastServerMsg ? [`serverMsg=${JSON.stringify(lastServerMsg)}`] : []),
+        ]
         this.options.log?.(
           holder.manual ? 'warn' : 'debug',
           'update.check.failed',
-          `Client release check failed (${errorCode})`,
-          { manual: holder.manual, errorCode },
+          `Client release check failed (${errorCode}) requestId=${effectiveReqId} durationMs=${String(durationMs)}${details.length ? ` ${details.join(' ')}` : ''}`,
+          {
+            manual: holder.manual,
+            errorCode,
+            requestId: effectiveReqId,
+            ...(lastTraceId !== undefined ? { traceId: lastTraceId } : {}),
+            ...(lastHttpStatus !== undefined ? { httpStatus: lastHttpStatus } : {}),
+            durationMs,
+            ...(lastServerCode !== undefined ? { serverCode: lastServerCode } : {}),
+            ...(lastServerMsg !== undefined ? { serverMsg: lastServerMsg } : {}),
+          },
           error,
         )
         if (!holder.manual) {
@@ -1041,6 +1141,13 @@ export class ClientUpdateManager {
     const { release, session, finalName, finalPath, partPath, generation, signal } = params
     let offset = params.initialOffset
     const downloadUrl = hubApiUrl(`${session.endpoint}/tpcoworkapi/client-releases/${encodeURIComponent(release.id)}/download`)
+    const downloadStartedAt = this.now()
+    let lastRequestId = resolveClientRequestId()
+    let lastClientReqId = lastRequestId
+    let lastTraceId: string | undefined
+    let lastHttpStatus: number | undefined
+    let lastServerCode: string | undefined
+    let lastServerMsg: string | undefined
 
     const isStale = () => this.disposed || generation !== this.downloadGeneration || signal.aborted
 
@@ -1050,6 +1157,13 @@ export class ClientUpdateManager {
 
       for (let attempt = 0; attempt < 2 && !finishedTransfer; attempt++) {
         if (isStale()) return
+        const clientReqId = attempt === 0 ? lastRequestId : resolveClientRequestId()
+        lastClientReqId = clientReqId
+        lastRequestId = clientReqId
+        lastTraceId = undefined
+        lastHttpStatus = undefined
+        lastServerCode = undefined
+        lastServerMsg = undefined
 
         const requestController = new AbortController()
         let timedOut = false
@@ -1077,6 +1191,7 @@ export class ClientUpdateManager {
           resetIdleTimer()
           const headers: Record<string, string> = {
             ...buildClientHeaders(this.options.clientMetadata),
+            [REQUEST_ID_HEADER]: clientReqId,
             Authorization: `Bearer ${session.token}`,
             ...(offset > 0 ? { Range: `bytes=${String(offset)}-` } : {}),
           }
@@ -1087,9 +1202,38 @@ export class ClientUpdateManager {
             headers,
           })
           resetIdleTimer()
+          const secrets = this.collectSecrets(session.token)
+          const trace = resolveResponseRequestId(response, clientReqId, secrets)
+          lastRequestId = trace.effectiveReqId
+          lastTraceId = trace.headerTraceId
+          lastHttpStatus = response.status
 
           if (response.status === 401) {
-            await response.body?.cancel()
+            const summary = await readBoundedErrorSummary(response, secrets)
+            lastRequestId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+            lastTraceId = summary.serverTraceId ?? trace.headerTraceId
+            const durationMs = Math.max(0, this.now() - downloadStartedAt)
+            const details = [
+              ...(summary.serverCode ? [`serverCode=${summary.serverCode}`] : []),
+              ...(summary.serverMsg ? [`serverMsg=${JSON.stringify(summary.serverMsg)}`] : []),
+            ]
+            this.options.log?.(
+              'warn',
+              'update.download.failed',
+              `Client update download failed (session-expired) status=401 requestId=${lastRequestId} durationMs=${String(durationMs)}${details.length ? ` ${details.join(' ')}` : ''}`,
+              {
+                releaseId: release.id,
+                version: release.version,
+                errorCode: 'session-expired',
+                httpStatus: 401,
+                requestId: lastRequestId,
+                ...(lastRequestId !== clientReqId ? { clientRequestId: clientReqId } : {}),
+                ...(lastTraceId !== undefined ? { traceId: lastTraceId } : {}),
+                durationMs,
+                ...(summary.serverCode !== undefined ? { serverCode: summary.serverCode } : {}),
+                ...(summary.serverMsg !== undefined ? { serverMsg: summary.serverMsg } : {}),
+              },
+            )
             await this.options.onUnauthorized(session.token, session.endpoint)
             this.syncSignedIn(false)
             return
@@ -1130,6 +1274,11 @@ export class ClientUpdateManager {
                   this.syncSignedIn(false)
                   return
                 }
+                const summary = extractServerErrorSummary(parsed, secrets)
+                lastRequestId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+                lastTraceId = summary.serverTraceId ?? trace.headerTraceId
+                lastServerCode = summary.serverCode
+                lastServerMsg = summary.serverMsg
               } catch { /* Non-JSON or unrelated payload. */ }
               throw new Error('protocol')
             }
@@ -1138,7 +1287,11 @@ export class ClientUpdateManager {
             openFlags = 'w'
             this.publishProgress(0, release.fileSize)
           } else {
-            await response.body?.cancel()
+            const summary = await readBoundedErrorSummary(response, secrets)
+            lastRequestId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+            lastTraceId = summary.serverTraceId ?? trace.headerTraceId
+            lastServerCode = summary.serverCode
+            lastServerMsg = summary.serverMsg
             throw new Error(mapHttpErrorCode(response.status))
           }
 
@@ -1241,11 +1394,26 @@ export class ClientUpdateManager {
         const partStat = await lstat(partPath)
         if (!partStat.isSymbolicLink() && partStat.isFile()) retainedBytes = partStat.size
       } catch { /* No retained partial file. */ }
-      this.options.log?.('warn', 'update.download.failed', `Client update download failed (${code})`, {
+      const durationMs = Math.max(0, this.now() - downloadStartedAt)
+      const details = [
+        ...(lastHttpStatus !== undefined ? [`status=${String(lastHttpStatus)}`] : []),
+        `requestId=${lastRequestId}`,
+        `durationMs=${String(durationMs)}`,
+        ...(lastServerCode ? [`serverCode=${lastServerCode}`] : []),
+        ...(lastServerMsg ? [`serverMsg=${JSON.stringify(lastServerMsg)}`] : []),
+      ]
+      this.options.log?.('warn', 'update.download.failed', `Client update download failed (${code}) ${details.join(' ')}`, {
         releaseId: release.id,
         version: release.version,
         errorCode: code,
         retainedBytes,
+        requestId: lastRequestId,
+        ...(lastRequestId !== lastClientReqId ? { clientRequestId: lastClientReqId } : {}),
+        ...(lastTraceId !== undefined ? { traceId: lastTraceId } : {}),
+        ...(lastHttpStatus !== undefined ? { httpStatus: lastHttpStatus } : {}),
+        durationMs,
+        ...(lastServerCode !== undefined ? { serverCode: lastServerCode } : {}),
+        ...(lastServerMsg !== undefined ? { serverMsg: lastServerMsg } : {}),
       }, error)
       this.publish({
         phase: 'error',

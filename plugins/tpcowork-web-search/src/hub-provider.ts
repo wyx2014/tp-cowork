@@ -13,6 +13,12 @@ import {
 } from '@deepseek-ai/dsh-web'
 import { allowedHubUrl, hubApiUrl } from '../../tpcowork-toolbox/src/host/tpcoworkhub/hub-url.ts'
 import {
+  readBoundedErrorSummary,
+  REQUEST_ID_HEADER,
+  resolveClientRequestId,
+  resolveResponseRequestId,
+} from '../../tpcowork-toolbox/src/host/tpcoworkhub/request-trace.ts'
+import {
   DEFAULT_HUB_SEARCH_MAX_RESULTS,
   DEFAULT_PROVIDER_SEARCH_TIMEOUT_MS,
   DirectProviderError,
@@ -84,6 +90,10 @@ export interface HubSearchDiagnosticEvent {
   readonly stage: 'config_fetch' | 'provider_search'
   readonly provider?: DirectSearchProviderId
   readonly reason: string
+  readonly requestId?: string
+  readonly traceId?: string
+  readonly serverCode?: string
+  readonly serverMsg?: string
   readonly durationMs: number
   readonly failingOver: boolean
 }
@@ -155,8 +165,12 @@ export function formatDiagnosticLogMessage(event: HubSearchDiagnosticEvent): str
     `stage=${event.stage}`,
     ...(event.provider !== undefined ? [`provider=${event.provider}`] : []),
     `reason=${event.reason}`,
+    ...(event.requestId !== undefined ? [`requestId=${event.requestId}`] : []),
+    ...(event.traceId !== undefined && event.traceId !== event.requestId ? [`traceId=${event.traceId}`] : []),
     `durationMs=${String(Math.max(0, Math.round(event.durationMs)))}`,
     `failingOver=${String(event.failingOver)}`,
+    ...(event.serverCode !== undefined ? [`serverCode=${event.serverCode}`] : []),
+    ...(event.serverMsg !== undefined ? [`serverMsg=${JSON.stringify(event.serverMsg)}`] : []),
   ]
   return parts.join(' ')
 }
@@ -244,6 +258,7 @@ export class HubWebSearchProvider implements WebSearchProvider {
   ): Promise<CachedHubConfig> {
     const url = resolveHubConfigUrl(session.endpoint)
     const startedAt = this.now()
+    const clientReqId = resolveClientRequestId()
     const timeoutController = new AbortController()
     let timedOut = false
     const timer = setTimeout(() => {
@@ -260,6 +275,7 @@ export class HubWebSearchProvider implements WebSearchProvider {
           authorization: `Bearer ${session.token}`,
           accept: 'application/json',
           'user-agent': this.userAgent,
+          [REQUEST_ID_HEADER]: clientReqId,
         },
         redirect: 'error',
         signal: combinedSignal,
@@ -272,6 +288,7 @@ export class HubWebSearchProvider implements WebSearchProvider {
       this.emitWarn({
         stage: 'config_fetch',
         reason: formatTransportFailureReason(error, timedOut),
+        requestId: clientReqId,
         durationMs: Math.max(0, this.now() - startedAt),
         failingOver: false,
       })
@@ -279,12 +296,19 @@ export class HubWebSearchProvider implements WebSearchProvider {
     }
 
     try {
+      const trace = resolveResponseRequestId(response, clientReqId, [session.token])
       if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined)
         const status = response.status
+        const summary = await readBoundedErrorSummary(response, [session.token])
+        const effectiveReqId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+        const traceId = summary.serverTraceId ?? trace.headerTraceId
         this.emitWarn({
           stage: 'config_fetch',
           reason: `http_${String(status)}`,
+          requestId: effectiveReqId,
+          ...(traceId !== undefined ? { traceId } : {}),
+          ...(summary.serverCode !== undefined ? { serverCode: summary.serverCode } : {}),
+          ...(summary.serverMsg !== undefined ? { serverMsg: summary.serverMsg } : {}),
           durationMs: Math.max(0, this.now() - startedAt),
           failingOver: false,
         })
@@ -311,6 +335,8 @@ export class HubWebSearchProvider implements WebSearchProvider {
         this.emitWarn({
           stage: 'config_fetch',
           reason: timedOut ? 'timeout' : 'invalid_json',
+          requestId: trace.effectiveReqId,
+          ...(trace.headerTraceId !== undefined ? { traceId: trace.headerTraceId } : {}),
           durationMs: Math.max(0, this.now() - startedAt),
           failingOver: false,
         })
@@ -325,6 +351,8 @@ export class HubWebSearchProvider implements WebSearchProvider {
         this.emitWarn({
           stage: 'config_fetch',
           reason,
+          requestId: trace.effectiveReqId,
+          ...(trace.headerTraceId !== undefined ? { traceId: trace.headerTraceId } : {}),
           durationMs: Math.max(0, this.now() - startedAt),
           failingOver: false,
         })

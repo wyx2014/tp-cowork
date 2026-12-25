@@ -1292,13 +1292,123 @@ describe('ClientUpdateManager', () => {
     expect(await readdir(outsideDir)).toEqual(['rel-89-outside.exe'])
   })
 
-  it('includes appVersion, platform, and arch in ToolboxTpcoworkHub diagnosticSnapshot', async () => {
+  it('includes deviceId, appVersion, platform, and arch in ToolboxTpcoworkHub diagnosticSnapshot', async () => {
     const { service } = await hubFixture()
     const snapshot = service.diagnosticSnapshot()
+    expect(snapshot).toHaveProperty('deviceId')
+    expect(typeof snapshot.deviceId).toBe('string')
+    expect((snapshot.deviceId as string).length).toBeGreaterThan(0)
     expect(snapshot).toHaveProperty('appVersion')
     expect(snapshot).toHaveProperty('platform')
     expect(snapshot).toHaveProperty('arch')
     expect(typeof snapshot.platform).toBe('string')
     expect(typeof snapshot.arch).toBe('string')
+  })
+
+  it('sends X-Request-Id and logs server X-Request-Id, durationMs, httpStatus, and bounded redacted error summaries on check and download failures', async () => {
+    const dir = await makeTempDir()
+    const payload = Buffer.from('installer-payload-trace')
+    const release = {
+      id: 'rel-trace',
+      version: '0.1.0-rc.99',
+      platform: 'windows' as const,
+      arch: 'x64',
+      fileName: 'tpcowork-0.1.0-rc.99-win-x64.exe',
+      fileSize: payload.byteLength,
+      sha256: sha256Hex(payload),
+      releaseNotes: 'Trace test',
+      publishedAt: '2026-12-25T00:00:00Z',
+      isGray: false,
+    }
+
+    let checkFail = true
+    const seenHeaders: Array<{ path: string; reqId: string | string[] | undefined }> = []
+    const token = 'eyJhbGciOiJIUzI1NiJ9.updater-secret-token-123456'
+    const endpoint = await startMockUpdateServer((req, res) => {
+      seenHeaders.push({ path: req.url ?? '', reqId: req.headers['x-request-id'] })
+      if (req.url?.startsWith('/tpcoworkapi/client-releases/check')) {
+        if (checkFail) {
+          res.writeHead(502, {
+            'Content-Type': 'application/json',
+            'X-Request-Id': 'srv-upd-check-502',
+          })
+          res.end(JSON.stringify({
+            code: 'RELEASE_UPSTREAM_502',
+            message: `Mirror error with Bearer ${token}`,
+            traceId: 'trace-upd-check',
+            extraRaw: 'SHOULD_NOT_LOG_EXTRA',
+          }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ code: 200, data: { hasUpdate: true, release } }))
+        return
+      }
+      if (req.url === `/tpcoworkapi/client-releases/${release.id}/download`) {
+        res.writeHead(500, {
+          'Content-Type': 'application/json',
+          'X-Request-Id': 'srv-upd-dl-500',
+        })
+        res.end(JSON.stringify({
+          code: 'STORAGE_ERR',
+          message: `Object store failed sk-secret1234567890123456`,
+          ignoredBody: 'SHOULD_NOT_LOG_DL_EXTRA',
+        }))
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const updateLogs: Array<{ level: string; event: string; msg: string; data?: Record<string, unknown> }> = []
+    const manager = new ClientUpdateManager({
+      getSession: async () => ({ endpoint, token }),
+      onUnauthorized: async () => {},
+      clientMetadata: { deviceId: 'dev-trace', appVersion: '0.1.0-rc.96', platform: 'windows', arch: 'x64' },
+      pendingDir: () => dir,
+      log: (level, event, msg, data) => { updateLogs.push({ level, event, msg, ...(data ? { data } : {}) }) },
+    })
+    managers.push(manager)
+
+    // 1. /check HTTP 502
+    const failedCheck = await manager.checkForUpdates({ manual: true })
+    expect(failedCheck.phase).toBe('error')
+    expect(failedCheck.error).toBe('server-error')
+    expect(seenHeaders[0]?.reqId).toMatch(/^[A-Za-z0-9._-]{8,64}$/)
+    const checkLog = updateLogs.find(item => item.event === 'update.check.http_failed')
+    expect(checkLog).toBeDefined()
+    expect(checkLog?.msg).toContain('requestId=srv-upd-check-502')
+    expect(checkLog?.msg).toContain('durationMs=')
+    expect(checkLog?.msg).toContain('serverCode=RELEASE_UPSTREAM_502')
+    expect(checkLog?.msg).not.toContain(token)
+    expect(checkLog?.msg).not.toContain('SHOULD_NOT_LOG_EXTRA')
+    expect(checkLog?.data).toMatchObject({
+      httpStatus: 502,
+      requestId: 'srv-upd-check-502',
+      traceId: 'trace-upd-check',
+      serverCode: 'RELEASE_UPSTREAM_502',
+    })
+    expect(typeof checkLog?.data?.durationMs).toBe('number')
+
+    // 2. /check succeeds -> /download HTTP 500
+    checkFail = false
+    expect((await manager.checkForUpdates({ manual: true })).phase).toBe('available')
+    await manager.startUpdateDownload()
+    await vi.waitFor(() => expect(manager.getState().phase).toBe('error'))
+    expect(seenHeaders.at(-1)?.reqId).toMatch(/^[A-Za-z0-9._-]{8,64}$/)
+    const dlLog = updateLogs.find(item => item.event === 'update.download.failed')
+    expect(dlLog).toBeDefined()
+    expect(dlLog?.msg).toContain('requestId=srv-upd-dl-500')
+    expect(dlLog?.msg).toContain('status=500')
+    expect(dlLog?.msg).toContain('durationMs=')
+    expect(dlLog?.msg).toContain('serverCode=STORAGE_ERR')
+    expect(dlLog?.msg).not.toContain('sk-secret1234567890123456')
+    expect(dlLog?.msg).not.toContain('SHOULD_NOT_LOG_DL_EXTRA')
+    expect(dlLog?.data).toMatchObject({
+      httpStatus: 500,
+      requestId: 'srv-upd-dl-500',
+      serverCode: 'STORAGE_ERR',
+    })
+    expect(typeof dlLog?.data?.durationMs).toBe('number')
   })
 })

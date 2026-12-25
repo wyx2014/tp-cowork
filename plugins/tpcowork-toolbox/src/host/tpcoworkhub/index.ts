@@ -51,6 +51,13 @@ import {
   RAW_TOKEN_PLACEHOLDER,
   type ExecutedAuthResponse,
 } from './auth-injector.ts'
+import {
+  extractServerErrorSummary,
+  readBoundedErrorSummary,
+  REQUEST_ID_HEADER,
+  resolveClientRequestId,
+  resolveResponseRequestId,
+} from './request-trace.ts'
 
 export const name = 'toolbox-tpcoworkhub'
 export const inject = ['credentials', 'skills', 'profileContext', 'typert', 'toolboxInstaller']
@@ -263,6 +270,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   private readonly popularCache = new Map<string, { items: TpcoworkHubSkill[]; updatedAt: number; expires: number }>()
   private readonly popularInFlight = new Map<string, Promise<{ items: TpcoworkHubSkill[]; updatedAt: number }>>()
   private readonly rejected = new Set<string>()
+  private readonly knownTokens = new Set<string>()
   private readonly expiring = new Map<string, Promise<void>>()
   private expiringCredentials = false
   /** Tokens the Hub accepted recently (hash → check time), and checks in flight, so account reads stay cheap. */
@@ -340,6 +348,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           const record = await this.stored()
           if (!record?.token || record.expired || record.endpoint !== expected) return undefined
           if (this.rejected.has(sha256(record.endpoint + '\0' + record.token))) return undefined
+          this.rememberToken(record.token)
           return {
             endpoint: record.endpoint,
             token: record.token,
@@ -349,19 +358,25 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           return undefined
         }
       },
+      getSecrets: () => this.activeSecrets(),
       onUnauthorized: (token, endpoint) => this.expire(token, endpoint),
       clientMetadata: this.clientMetadata,
       pendingDir: () => join(this.resolveDshHome(), PENDING_UPDATES_DIRNAME),
       warningStatePath: () => join(this.resolveDshHome(), CLIENT_UPDATE_WARNING_FILENAME),
       log: (level, event, msg, data, error) => {
+        const requestId = typeof data?.requestId === 'string' && data.requestId ? data.requestId : undefined
+        const traceId = typeof data?.traceId === 'string' && data.traceId ? data.traceId : undefined
         emitDiagnosticLog(this.ctx, {
           level,
           module: 'update',
           event,
           msg,
+          ...(requestId !== undefined ? { requestId } : {}),
+          ...(traceId !== undefined ? { traceId } : {}),
+          ...(typeof data?.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
           ...(data !== undefined ? { data } : {}),
           ...(error !== undefined ? { error } : {}),
-        })
+        }, this.activeSecrets())
       },
     })
     ctx.on('credentials/record-updated', key => {
@@ -404,6 +419,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         await Promise.allSettled([...this.pending])
         this.pages.clear()
         this.clearPopularCache()
+        this.knownTokens.clear()
       }
     })
     ctx.inject(['tpcoworkDiagnostics' as never], scope => {
@@ -697,11 +713,13 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           timeoutMs: config.requestTimeoutMs,
           maxBytes: config.maxResponseBytes,
           log: (level, event, msg, data, error) => {
+            const requestId = typeof data?.requestId === 'string' && data.requestId ? data.requestId : undefined
             emitDiagnosticLog(this.ctx, {
               level,
               module: 'skillhub',
               event,
               msg,
+              ...(requestId !== undefined ? { requestId } : {}),
               ...(typeof data?.durationMs === 'number' ? { durationMs: data.durationMs } : {}),
               ...(data !== undefined ? { data } : {}),
               ...(error !== undefined ? { error } : {}),
@@ -1014,15 +1032,16 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
   async executeSkillAuthRequest(input: SkillAuthExecuteInput): Promise<ExecutedAuthResponse> {
     const startedAt = Date.now()
     const method = input.method.toUpperCase()
-    const logAudit = (level: 'info' | 'warn', event: string, msg: string, data: Record<string, unknown>) => {
+    const logAudit = (level: 'info' | 'warn', event: string, msg: string, data: Record<string, unknown>, requestId?: string) => {
       emitDiagnosticLog(this.ctx, {
         level,
         module: 'skill-auth',
         event,
         msg,
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ...(requestId ? { requestId } : {}),
         durationMs: Date.now() - startedAt,
-        data: { source: input.source, method, ...data },
+        data: { source: input.source, method, ...(requestId ? { requestId } : {}), ...data },
       })
     }
 
@@ -1087,16 +1106,22 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       await this.expire(token, activeHubEndpoint)
     }
 
-    logAudit('info', 'skill-auth.allow', `Skill auth forwarded ${method} to ${enterpriseMatch.rule.id} (HTTP ${String(executed.status)}).`, {
-      targetRuleId: enterpriseMatch.rule.id,
-      targetOrigin: safeOrigin(enterpriseMatch.normalizedUrl),
-      injectModes: executed.injectModes,
-      tokenForms: executed.tokenForms,
-      httpStatus: executed.status,
-      redacted: executed.redacted,
-      passthroughAuthorization: executed.passthroughAuthorization,
-      strippedInboundAuthorization: executed.strippedInboundAuthorization,
-    })
+    logAudit(
+      'info',
+      'skill-auth.allow',
+      `Skill auth forwarded ${method} to ${enterpriseMatch.rule.id} (HTTP ${String(executed.status)})${executed.requestId ? ` requestId=${executed.requestId}` : ''}.`,
+      {
+        targetRuleId: enterpriseMatch.rule.id,
+        targetOrigin: safeOrigin(enterpriseMatch.normalizedUrl),
+        injectModes: executed.injectModes,
+        tokenForms: executed.tokenForms,
+        httpStatus: executed.status,
+        redacted: executed.redacted,
+        passthroughAuthorization: executed.passthroughAuthorization,
+        strippedInboundAuthorization: executed.strippedInboundAuthorization,
+      },
+      executed.requestId,
+    )
 
     return executed
   }
@@ -1151,6 +1176,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     let hubOrigin = 'unconfigured'
     try { hubOrigin = safeOrigin(this.endpoint()) } catch { /* unconfigured */ }
     return {
+      deviceId: this.clientMetadata.deviceId,
       appVersion: this.clientMetadata.appVersion ?? null,
       platform: this.clientMetadata.platform,
       arch: this.clientMetadata.arch,
@@ -1166,11 +1192,28 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       skillAuthTargetCount: this.skillAuthPolicy.current()?.targets.filter(t => t.enabled).length ?? 0,
     }
   }
+  private rememberToken(token: string | undefined): void {
+    if (!token || token.length < 4) return
+    if (this.knownTokens.has(token)) return
+    if (this.knownTokens.size >= 8) {
+      const oldest = this.knownTokens.values().next().value
+      if (oldest !== undefined) this.knownTokens.delete(oldest)
+    }
+    this.knownTokens.add(token)
+  }
+  private activeSecrets(extra: readonly string[] = []): string[] {
+    const out = new Set<string>(this.knownTokens)
+    for (const item of extra) {
+      if (item && item.length >= 4) out.add(item)
+    }
+    return [...out]
+  }
   private async stored(): Promise<Session | undefined> {
     try {
       const expected = this.endpoint()
       const record = session(await this.ctx.credentials.readRecord(sessionKey))
       this.lifetime.signal.throwIfAborted()
+      if (record?.token) this.rememberToken(record.token)
       if (!record || record.endpoint !== expected) {
         return record
       }
@@ -2205,26 +2248,77 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     const startedAt = Date.now()
     const timeout = AbortSignal.timeout(this.config.requestTimeoutMs)
     const active = AbortSignal.any([signal, timeout])
+    const clientReqId = resolveClientRequestId()
+    this.rememberToken(token)
+    const zipSecrets = this.activeSecrets([token])
     const headers: Record<string, string> = {
       ...buildClientHeaders(this.clientMetadata),
+      [REQUEST_ID_HEADER]: clientReqId,
       Authorization: `Bearer ${token}`,
     }
     try {
       const response = await fetch(hubApiUrl(base + route), { method: 'GET', redirect: 'error', signal: active, headers })
       const durationMs = Date.now() - startedAt
+      const trace = resolveResponseRequestId(response, clientReqId, zipSecrets)
       if (response.status === 401) {
-        await response.body?.cancel()
+        const summary = await readBoundedErrorSummary(response, zipSecrets)
+        const effectiveReqId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+        const traceId = summary.serverTraceId ?? trace.headerTraceId
+        if (!signal.aborted) {
+          emitDiagnosticLog(this.ctx, {
+            level: 'warn',
+            module: 'skillhub',
+            event: 'hub-download.http.failed',
+            msg: scrubSecrets([
+              '[hub-download] http-failed',
+              `op=${opId}`,
+              'stage=zip',
+              'method=GET',
+              'route=/tpcoworkapi/convex/skill-version-download',
+              'status=401',
+              `requestId=${effectiveReqId}`,
+              ...(traceId && traceId !== effectiveReqId ? [`traceId=${traceId}`] : []),
+              `durationMs=${durationMs}`,
+              'errCode=tpcoworkhub/session-expired',
+              ...(summary.serverCode ? [`serverCode=${summary.serverCode}`] : []),
+              ...(summary.serverMsg ? [`serverMsg=${JSON.stringify(summary.serverMsg)}`] : []),
+            ].join(' '), zipSecrets),
+            requestId: effectiveReqId,
+            ...(traceId !== undefined ? { traceId } : {}),
+            durationMs,
+            data: {
+              op: opId,
+              stage: 'zip',
+              method: 'GET',
+              route: '/tpcoworkapi/convex/skill-version-download',
+              httpStatus: 401,
+              requestId: effectiveReqId,
+              ...(effectiveReqId !== clientReqId ? { clientRequestId: clientReqId } : {}),
+              ...(traceId !== undefined ? { traceId } : {}),
+              errCode: 'tpcoworkhub/session-expired',
+              ...(summary.serverCode !== undefined ? { serverCode: summary.serverCode } : {}),
+              ...(summary.serverMsg !== undefined ? { serverMsg: summary.serverMsg } : {}),
+            },
+          }, zipSecrets)
+        }
         await this.expire(token, base)
         throw withHttpStatus(new TpcoworkHubError('session-expired'), 401)
       }
       if (!response.ok) {
-        await response.body?.cancel()
-        this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} durationMs=${durationMs} reason=http-status`)
+        const summary = await readBoundedErrorSummary(response, zipSecrets)
+        const effectiveReqId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+        const details = [
+          ...(summary.serverCode ? [`serverCode=${summary.serverCode}`] : []),
+          ...(summary.serverMsg ? [`serverMsg=${JSON.stringify(summary.serverMsg)}`] : []),
+        ]
+        this.ctx.logger.warn(
+          `[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} requestId=${effectiveReqId} durationMs=${durationMs} reason=http-status${details.length ? ` ${details.join(' ')}` : ''}`,
+        )
         return undefined
       }
       const reader = response.body?.getReader()
       if (!reader) {
-        this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} durationMs=${durationMs} reason=empty-body`)
+        this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} requestId=${trace.effectiveReqId} durationMs=${durationMs} reason=empty-body`)
         return undefined
       }
       const chunks: Uint8Array[] = []
@@ -2235,7 +2329,7 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           if (done) break
           size += value.byteLength
           if (size > this.config.maxResponseBytes) {
-            this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} durationMs=${Date.now() - startedAt} reason=response-too-large`)
+            this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} requestId=${trace.effectiveReqId} durationMs=${Date.now() - startedAt} reason=response-too-large`)
             return undefined
           }
           chunks.push(value)
@@ -2255,21 +2349,21 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
             if (err instanceof TpcoworkHubError) throw err
           }
         }
-        this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} durationMs=${Date.now() - startedAt} reason=non-zip-payload`)
+        this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} requestId=${trace.effectiveReqId} durationMs=${Date.now() - startedAt} reason=non-zip-payload`)
         return undefined
       }
       try {
         return extractZipEntries(bytes, this.installer.options.maxBytes, this.installer.options.maxFiles)
       } catch (error) {
         const code = error instanceof SkillError ? error.code : 'zip-error'
-        this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} durationMs=${Date.now() - startedAt} reason=zip-parse-error errCode=${code}`)
+        this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download status=${response.status} requestId=${trace.effectiveReqId} durationMs=${Date.now() - startedAt} reason=zip-parse-error errCode=${code}`)
         return undefined
       }
     } catch (error) {
       if (error instanceof TpcoworkHubError) throw error
       if (signal.aborted) throw new TpcoworkHubError('cancelled')
       const reason = timeout.aborted ? 'timeout' : 'network'
-      this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download durationMs=${Date.now() - startedAt} reason=${reason} cause=${sanitizeErrorCause(error)}`)
+      this.ctx.logger.warn(`[hub-download] fallback op=${opId} route=/tpcoworkapi/convex/skill-version-download requestId=${clientReqId} durationMs=${Date.now() - startedAt} reason=${reason} cause=${sanitizeErrorCause(error)}`)
       return undefined
     }
   }
@@ -2417,27 +2511,52 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     options?: { timeoutMs?: number; expireOn401?: boolean; silentStatuses?: readonly number[]; secrets?: readonly string[]; log?: { op?: string; stage?: string; file?: string } },
   ): Promise<unknown> {
     const startedAt = Date.now()
+    const method = (init.method ?? 'GET').toUpperCase()
     const route = safeRoute(path)
     const logMeta = options?.log
     const classification = classifyHubRoute(route, Boolean(logMeta?.op), init.body)
-    const requestSecrets = [
+    if (token) this.rememberToken(token)
+    const requestSecrets = this.activeSecrets([
       ...(token ? [token] : []),
       ...(options?.secrets ?? []),
-    ]
-    const logHttpFailure = (errCode: string, extra: { status?: number; envelopeCode?: unknown; cause?: string }) => {
+    ])
+    const callerHeaders = init.headers ? Object.fromEntries(new Headers(init.headers).entries()) : {}
+    const clientReqId = resolveClientRequestId(callerHeaders['x-request-id'])
+    delete callerHeaders['x-request-id']
+    const logHttpFailure = (
+      errCode: string,
+      extra: {
+        status?: number | undefined
+        envelopeCode?: unknown
+        cause?: string | undefined
+        requestId?: string | undefined
+        serverReqId?: string | undefined
+        traceId?: string | undefined
+        serverCode?: string | undefined
+        serverMsg?: string | undefined
+      },
+    ) => {
       if (signal.aborted) return
       const durationMs = Date.now() - startedAt
+      const effectiveReqId = extra.requestId ?? clientReqId
       const safeCause = extra.cause ? scrubSecrets(extra.cause, requestSecrets) : undefined
+      const envelopeCodeStr = extra.envelopeCode !== undefined ? String(extra.envelopeCode).slice(0, 32) : undefined
+      const showServerCodeInMsg = extra.serverCode !== undefined && extra.serverCode !== envelopeCodeStr
       const parts = [
         `[${classification.tag}] http-failed`,
         ...(logMeta?.op ? [`op=${logMeta.op}`] : []),
         `stage=${logMeta?.stage ?? 'request'}`,
+        `method=${method}`,
         `route=${route}`,
         ...(logMeta?.file ? [`file=${logMeta.file}`] : []),
         ...(extra.status !== undefined ? [`status=${extra.status}`] : []),
-        ...(extra.envelopeCode !== undefined ? [`envelopeCode=${String(extra.envelopeCode).slice(0, 32)}`] : []),
+        ...(envelopeCodeStr !== undefined ? [`envelopeCode=${envelopeCodeStr}`] : []),
+        `requestId=${effectiveReqId}`,
+        ...(extra.traceId && extra.traceId !== effectiveReqId ? [`traceId=${extra.traceId}`] : []),
         `durationMs=${durationMs}`,
         `errCode=${errCode}`,
+        ...(showServerCodeInMsg ? [`serverCode=${extra.serverCode}`] : []),
+        ...(extra.serverMsg ? [`serverMsg=${JSON.stringify(extra.serverMsg)}`] : []),
         ...(safeCause ? [`cause=${safeCause}`] : []),
       ]
       emitDiagnosticLog(this.ctx, {
@@ -2445,14 +2564,22 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
         module: classification.module,
         event: `${classification.tag}.http.failed`,
         msg: scrubSecrets(parts.join(' '), requestSecrets),
+        requestId: effectiveReqId,
+        ...(extra.traceId !== undefined ? { traceId: extra.traceId } : {}),
         durationMs,
         data: {
+          method,
           route,
           stage: logMeta?.stage ?? 'request',
+          requestId: effectiveReqId,
+          ...(effectiveReqId !== clientReqId ? { clientRequestId: clientReqId } : {}),
+          ...(extra.traceId !== undefined ? { traceId: extra.traceId } : {}),
           ...(logMeta?.op ? { op: logMeta.op } : {}),
           ...(logMeta?.file ? { file: logMeta.file } : {}),
           ...(extra.status !== undefined ? { httpStatus: extra.status } : {}),
-          ...(extra.envelopeCode !== undefined ? { envelopeCode: String(extra.envelopeCode).slice(0, 32) } : {}),
+          ...(envelopeCodeStr !== undefined ? { envelopeCode: envelopeCodeStr } : {}),
+          ...(extra.serverCode !== undefined ? { serverCode: extra.serverCode } : {}),
+          ...(extra.serverMsg !== undefined ? { serverMsg: extra.serverMsg } : {}),
           errCode,
           ...(safeCause ? { cause: safeCause } : {}),
         },
@@ -2461,27 +2588,47 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
     const timeout = AbortSignal.timeout(options?.timeoutMs ?? this.config.requestTimeoutMs)
     const active = AbortSignal.any([signal, timeout])
     const publishing = path === '/tpcoworkapi/skills/publish'
-    const callerHeaders = init.headers ? Object.fromEntries(new Headers(init.headers).entries()) : {}
     const headers: Record<string, string> = {
       ...(init.body instanceof FormData || 'content-type' in callerHeaders ? {} : { 'Content-Type': 'application/json' }),
       ...callerHeaders,
       ...buildClientHeaders(this.clientMetadata),
+      [REQUEST_ID_HEADER]: clientReqId,
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     }
     try {
       const response = await fetch(hubApiUrl(base + path), { ...init, redirect: 'error', signal: active, headers })
+      const trace = resolveResponseRequestId(response, clientReqId, requestSecrets)
       if (response.status === 401) {
-        await response.body?.cancel()
+        const summary = await readBoundedErrorSummary(response, requestSecrets)
+        const effectiveReqId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+        const traceId = summary.serverTraceId ?? trace.headerTraceId
         if (!token) {
-          logHttpFailure('tpcoworkhub/login-failed', { status: 401 })
+          logHttpFailure('tpcoworkhub/login-failed', {
+            status: 401,
+            requestId: effectiveReqId,
+            serverReqId: trace.serverReqId,
+            traceId,
+            serverCode: summary.serverCode,
+            serverMsg: summary.serverMsg,
+          })
           throw withHttpStatus(new TpcoworkHubError('login-failed'), 401)
         }
+        logHttpFailure('tpcoworkhub/session-expired', {
+          status: 401,
+          requestId: effectiveReqId,
+          serverReqId: trace.serverReqId,
+          traceId,
+          serverCode: summary.serverCode,
+          serverMsg: summary.serverMsg,
+        })
         if (options?.expireOn401 !== false) await this.expire(token, base)
-        logHttpFailure('tpcoworkhub/session-expired', { status: 401 })
         throw withHttpStatus(new TpcoworkHubError('session-expired'), 401)
       }
       if (!response.ok) {
-        await response.body?.cancel()
+        const silent = options?.silentStatuses?.includes(response.status) === true
+        const summary = silent
+          ? (await response.body?.cancel(), {})
+          : await readBoundedErrorSummary(response, requestSecrets)
         const code = publishing
           ? (response.status >= 500 ? 'publish-uncertain' : 'publish-rejected')
           : response.status === 413
@@ -2493,8 +2640,17 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
                 : response.status === 408
                   ? 'timeout'
                   : 'remote-rejected'
-        if (!options?.silentStatuses?.includes(response.status)) {
-          logHttpFailure(`tpcoworkhub/${code}`, { status: response.status })
+        if (!silent) {
+          const effectiveReqId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+          const traceId = summary.serverTraceId ?? trace.headerTraceId
+          logHttpFailure(`tpcoworkhub/${code}`, {
+            status: response.status,
+            requestId: effectiveReqId,
+            serverReqId: trace.serverReqId,
+            traceId,
+            serverCode: summary.serverCode,
+            serverMsg: summary.serverMsg,
+          })
         }
         const error = withHttpStatus(new TpcoworkHubError(code), response.status)
         if (!publishing && (response.status >= 500 || response.status === 408 || response.status === 429)) {
@@ -2504,7 +2660,13 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       }
       const reader = response.body?.getReader()
       if (!reader) {
-        logHttpFailure('tpcoworkhub/protocol', { status: response.status, cause: 'empty-body' })
+        logHttpFailure('tpcoworkhub/protocol', {
+          status: response.status,
+          cause: 'empty-body',
+          requestId: trace.effectiveReqId,
+          serverReqId: trace.serverReqId,
+          traceId: trace.headerTraceId,
+        })
         throw new TpcoworkHubError('protocol')
       }
       const chunks: Uint8Array[] = []
@@ -2515,7 +2677,13 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
           if (done) break
           size += value.byteLength
           if (size > this.config.maxResponseBytes) {
-            logHttpFailure('tpcoworkhub/protocol', { status: response.status, cause: 'response-too-large' })
+            logHttpFailure('tpcoworkhub/protocol', {
+              status: response.status,
+              cause: 'response-too-large',
+              requestId: trace.effectiveReqId,
+              serverReqId: trace.serverReqId,
+              traceId: trace.headerTraceId,
+            })
             throw new TpcoworkHubError('protocol')
           }
           chunks.push(value)
@@ -2524,28 +2692,70 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       let payload: unknown
       try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) }
       catch {
-        logHttpFailure('tpcoworkhub/protocol', { status: response.status, cause: 'invalid-json' })
+        logHttpFailure('tpcoworkhub/protocol', {
+          status: response.status,
+          cause: 'invalid-json',
+          requestId: trace.effectiveReqId,
+          serverReqId: trace.serverReqId,
+          traceId: trace.headerTraceId,
+        })
         throw new TpcoworkHubError('protocol', { field: 'json' })
       }
       // Intercept HTTP 200 with a plain-object { code: 401 } payload uniformly across both enveloped and non-enveloped routes.
       if (payload && typeof payload === 'object' && !Array.isArray(payload) && (payload as { code?: unknown }).code === 401) {
+        const summary = extractServerErrorSummary(payload, requestSecrets)
+        const effectiveReqId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+        const traceId = summary.serverTraceId ?? trace.headerTraceId
         if (!token) {
-          logHttpFailure('tpcoworkhub/login-failed', { status: response.status, envelopeCode: 401 })
+          logHttpFailure('tpcoworkhub/login-failed', {
+            status: response.status,
+            envelopeCode: 401,
+            requestId: effectiveReqId,
+            serverReqId: trace.serverReqId,
+            traceId,
+            serverCode: summary.serverCode,
+            serverMsg: summary.serverMsg,
+          })
           throw withHttpStatus(new TpcoworkHubError('login-failed'), 401)
         }
+        logHttpFailure('tpcoworkhub/session-expired', {
+          status: response.status,
+          envelopeCode: 401,
+          requestId: effectiveReqId,
+          serverReqId: trace.serverReqId,
+          traceId,
+          serverCode: summary.serverCode,
+          serverMsg: summary.serverMsg,
+        })
         if (options?.expireOn401 !== false) await this.expire(token, base)
-        logHttpFailure('tpcoworkhub/session-expired', { status: response.status, envelopeCode: 401 })
         throw withHttpStatus(new TpcoworkHubError('session-expired'), 401)
       }
       if (!enveloped) return payload
       if (!payload || typeof payload !== 'object' || !('code' in payload)) {
-        logHttpFailure('tpcoworkhub/protocol', { status: response.status, cause: 'missing-envelope' })
+        logHttpFailure('tpcoworkhub/protocol', {
+          status: response.status,
+          cause: 'missing-envelope',
+          requestId: trace.effectiveReqId,
+          serverReqId: trace.serverReqId,
+          traceId: trace.headerTraceId,
+        })
         throw new TpcoworkHubError('protocol', { field: 'envelope' })
       }
       const envelope = payload as { code: unknown; data?: unknown }
       if (envelope.code !== 200) {
+        const summary = extractServerErrorSummary(payload, requestSecrets)
+        const effectiveReqId = trace.serverReqId ?? summary.serverBodyRequestId ?? clientReqId
+        const traceId = summary.serverTraceId ?? trace.headerTraceId
         const code = publishing ? 'publish-rejected' : token ? 'remote-rejected' : 'login-failed'
-        logHttpFailure(`tpcoworkhub/${code}`, { status: response.status, envelopeCode: envelope.code })
+        logHttpFailure(`tpcoworkhub/${code}`, {
+          status: response.status,
+          envelopeCode: envelope.code,
+          requestId: effectiveReqId,
+          serverReqId: trace.serverReqId,
+          traceId,
+          serverCode: summary.serverCode,
+          serverMsg: summary.serverMsg,
+        })
         throw new TpcoworkHubError(code)
       }
       return envelope.data
@@ -2553,10 +2763,10 @@ export class ToolboxTpcoworkHub extends TypertRemoteService implements TpcoworkH
       if (error instanceof TpcoworkHubError) throw error
       if (signal.aborted) throw new TpcoworkHubError('cancelled')
       if (timeout.aborted) {
-        logHttpFailure('tpcoworkhub/timeout', { cause: 'timeout' })
+        logHttpFailure('tpcoworkhub/timeout', { cause: 'timeout', requestId: clientReqId })
         throw markRetryable(new TpcoworkHubError('timeout'))
       }
-      logHttpFailure('tpcoworkhub/network', { cause: sanitizeErrorCause(error, requestSecrets) })
+      logHttpFailure('tpcoworkhub/network', { cause: sanitizeErrorCause(error, requestSecrets), requestId: clientReqId })
       throw markRetryable(new TpcoworkHubError('network'))
     }
   }
