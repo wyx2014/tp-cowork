@@ -10,6 +10,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { hubApiUrl } from './hub-url.ts'
+import { REQUEST_ID_HEADER, resolveClientRequestId, resolveResponseRequestId, sanitizeTraceId } from './request-trace.ts'
 import {
   AuthInjectionError,
   DEFAULT_AUTH_PLACEHOLDERS,
@@ -273,9 +274,17 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
         signal: disconnectController.signal,
       })
       if (executed.status >= 400) {
-        options.log?.('warn', 'skillhub.relay.forward_upstream_error', `Skill API relay /forward upstream returned HTTP ${String(executed.status)}.`, {
-          method, upstreamStatus: executed.status, durationMs: Date.now() - startedAt,
-        })
+        options.log?.(
+          'warn',
+          'skillhub.relay.forward_upstream_error',
+          `Skill API relay /forward upstream returned HTTP ${String(executed.status)}${executed.requestId ? ` requestId=${executed.requestId}` : ''}`,
+          {
+            method,
+            upstreamStatus: executed.status,
+            durationMs: Date.now() - startedAt,
+            ...(executed.requestId ? { requestId: executed.requestId } : {}),
+          },
+        )
       }
       if (!response.writableEnded && !response.destroyed) {
         response.writeHead(executed.status, executed.headers)
@@ -333,19 +342,38 @@ export async function startRelay(options: RelayOptions): Promise<RelayHandle> {
         headers.set(name, Array.isArray(value) ? value.join(', ') : value)
       }
       headers.set('authorization', `Bearer ${token}`)
+      let reqId = sanitizeTraceId(headers.get('x-request-id'), [token])
+      if (target.api === HUB_API && !reqId) {
+        reqId = resolveClientRequestId()
+        headers.set(REQUEST_ID_HEADER, reqId)
+      }
       let upstream: Response
       try {
         // Redirects are returned to the script, never followed with the user's login attached.
         upstream = await fetch(target.url, { method, headers, ...(body?.length ? { body: new Uint8Array(body) } : {}), redirect: 'manual', signal: AbortSignal.timeout(options.timeoutMs) })
       } catch (error) { failAndLog('upstream-unreachable', { api: target.api, error }); return }
+      const effectiveReqId = reqId
+        ? resolveResponseRequestId(upstream, reqId, [token]).effectiveReqId
+        : (sanitizeTraceId(upstream.headers.get('x-request-id'), [token])
+          ?? sanitizeTraceId(upstream.headers.get('x-trace-id'), [token]))
       if (upstream.status === 401 && target.api === HUB_API) await options.unauthorized(target.api, token)
       const rawPayload = Buffer.from(await upstream.arrayBuffer())
       if (rawPayload.length > options.maxBytes) { failAndLog('too-large', { api: target.api, upstreamStatus: upstream.status }); return }
       const { bytes: payload } = redactTokenFromBuffer(rawPayload, token)
       if (upstream.status >= 400) {
-        options.log?.('warn', 'skillhub.relay.upstream_error', `Skill API relay upstream returned HTTP ${String(upstream.status)}.`, {
-          api: target.api, method, path: safePath, upstreamStatus: upstream.status, durationMs: Date.now() - startedAt,
-        })
+        options.log?.(
+          'warn',
+          'skillhub.relay.upstream_error',
+          `Skill API relay upstream returned HTTP ${String(upstream.status)}${effectiveReqId ? ` requestId=${effectiveReqId}` : ''}`,
+          {
+            api: target.api,
+            method,
+            path: safePath,
+            upstreamStatus: upstream.status,
+            durationMs: Date.now() - startedAt,
+            ...(effectiveReqId ? { requestId: effectiveReqId } : {}),
+          },
+        )
       }
       const out: Record<string, string> = {}
       upstream.headers.forEach((value, name) => { if (!DROPPED_RESPONSE.has(name)) out[name] = value })

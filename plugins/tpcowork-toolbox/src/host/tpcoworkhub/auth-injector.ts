@@ -15,6 +15,7 @@
  *    silently overwriting the business header or acting as an open proxy.
  */
 import type { SkillAuthInjectMode, SkillAuthTokenForm } from './skill-auth-policy.ts'
+import { REQUEST_ID_HEADER, resolveClientRequestId, resolveResponseRequestId, sanitizeTraceId } from './request-trace.ts'
 
 export const RAW_TOKEN_PLACEHOLDER = '{{RAW_TOKEN}}'
 export const BEARER_TOKEN_PLACEHOLDER = '{{BEARER_TOKEN}}'
@@ -128,6 +129,8 @@ export interface PreparedAuthRequest {
   passthroughAuthorization: boolean
   /** True when a non-placeholder inbound Authorization header was stripped by Host (e.g. Hub target). */
   strippedInboundAuthorization: boolean
+  /** Resolved request ID sent on Hub targets (or preserved from caller `X-Request-Id`). */
+  requestId?: string
 }
 
 export interface ExecuteAuthRequestInput extends PrepareAuthRequestInput {
@@ -148,6 +151,7 @@ export interface ExecutedAuthResponse {
   redacted: boolean
   passthroughAuthorization: boolean
   strippedInboundAuthorization: boolean
+  requestId?: string
 }
 
 function isJsonContentType(contentType: string | undefined): boolean {
@@ -381,6 +385,12 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
     usedForms.add('bearer')
   }
 
+  let requestId = sanitizeTraceId(headers.get('x-request-id'), [input.token])
+  if (input.isHubTarget && !requestId) {
+    requestId = resolveClientRequestId()
+    headers.set(REQUEST_ID_HEADER, requestId)
+  }
+
   return {
     url: parsedUrl.href,
     method,
@@ -390,6 +400,7 @@ export function prepareAuthenticatedRequest(input: PrepareAuthRequestInput): Pre
     tokenForms: [...usedForms],
     passthroughAuthorization,
     strippedInboundAuthorization,
+    ...(requestId !== undefined ? { requestId } : {}),
   }
 }
 
@@ -492,6 +503,11 @@ export async function executeAuthenticatedRequest(input: ExecuteAuthRequestInput
     headers[lower] = scrubbed.text
   })
 
+  const resolvedReqId = prepared.requestId
+    ? resolveResponseRequestId(upstream, prepared.requestId, [input.token]).effectiveReqId
+    : (sanitizeTraceId(upstream.headers.get('x-request-id'), [input.token])
+      ?? sanitizeTraceId(upstream.headers.get('x-trace-id'), [input.token]))
+
   const bodyRedacted = redactTokenFromBuffer(rawBytes, input.token)
   return {
     status: upstream.status,
@@ -504,5 +520,6 @@ export async function executeAuthenticatedRequest(input: ExecuteAuthRequestInput
     redacted: headerRedacted || bodyRedacted.redacted,
     passthroughAuthorization: prepared.passthroughAuthorization,
     strippedInboundAuthorization: prepared.strippedInboundAuthorization,
+    ...(resolvedReqId !== undefined ? { requestId: resolvedReqId } : {}),
   }
 }

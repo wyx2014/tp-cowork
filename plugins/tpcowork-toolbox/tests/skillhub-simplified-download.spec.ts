@@ -471,13 +471,13 @@ describe('simplified SkillHub download architecture (Issue #16)', () => {
       }
       expect((await service.install({ requestId: 'diag-ok-1', source: { kind: 'tpcoworkhub', skillId: 'store-1' }, scope: { kind: 'user' }, conflict: 'reject' })).state).toBe('installed')
 
-      // 2. Trigger a remote-rejected failure (HTTP 200 with envelope code 403 and sensitive remote message).
+      // 2. Trigger a remote-rejected failure (HTTP 200 with envelope code 403, allowlisted message with token, and non-allowlisted body field).
       state.override = (req, res) => {
         const url = new URL(req.url ?? '/', 'http://127.0.0.1')
         if (url.pathname === '/tpcoworkapi/skills/store-1') {
           res.statusCode = 200
           res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ code: 403, message: `${remoteBodySecret} Bearer ${secret}` }))
+          res.end(JSON.stringify({ code: 403, message: `Skill access denied Bearer ${secret}`, rawPayload: remoteBodySecret }))
           return true
         }
         return false
@@ -499,10 +499,12 @@ describe('simplified SkillHub download architecture (Issue #16)', () => {
       expect(hostLog).toContain('[skill-installer] install-ok')
       expect(hostLog).toContain('[hub-download] http-failed')
       expect(hostLog).toContain('envelopeCode=403')
+      expect(hostLog).toContain('requestId=')
+      expect(hostLog).toContain('Skill access denied')
       expect(records.some(r => (r.level === 'warn' || r.level === 'error') && r.msg.includes('[skill-installer] install-failed') && r.msg.includes('errCode=skills/tpcoworkhub-remote-rejected'))).toBe(true)
       expect(hostLog).toContain('errCode=tpcoworkhub/remote-rejected')
 
-      // Verify strict secret hygiene: zero bearer token, Authorization header, or remote response body in any log file.
+      // Verify strict secret hygiene: zero bearer token, Authorization header, plain-text body, or non-allowlisted JSON body in any log file.
       expect(hostLog).not.toContain(secret)
       expect(hostLog).not.toContain(remoteBodySecret)
       expect(hostLog).not.toMatch(/Authorization:/i)

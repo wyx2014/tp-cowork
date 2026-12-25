@@ -315,6 +315,7 @@ describe('HubWebSearchProvider config fetch, caching, deduplication, and isolati
           authorization: `Bearer ${FAKE_TOKEN}`,
           accept: 'application/json',
           'user-agent': 'tpcowork-web-search/0.1.0',
+          'X-Request-Id': expect.stringMatching(/^[A-Za-z0-9._-]{8,64}$/),
         },
       }),
     )
@@ -809,8 +810,60 @@ describe('HubWebSearchProvider direct failover, self-healing, errors, and saniti
     expect(logs[0]).toMatchObject({
       stage: 'config_fetch',
       reason: 'timeout',
+      requestId: expect.stringMatching(/^[A-Za-z0-9._-]{8,64}$/),
       failingOver: false,
     })
+  })
+
+  it('sends X-Request-Id on config fetch, prefers server X-Request-Id response header, and logs redacted bounded JSON error summaries without leaking to WebError', async () => {
+    const logged: Array<{ message: string; event: HubSearchDiagnosticEvent }> = []
+    let sentRequestId: string | null = null
+    const leakedApiKey = 'sk-web-search-upstream-secret-999999'
+
+    vi.stubGlobal('fetch', vi.fn(async (_input: string, init?: RequestInit) => {
+      sentRequestId = new Headers(init?.headers).get('x-request-id')
+      return new Response(JSON.stringify({
+        code: 'SEARCH_CFG_500',
+        message: `Hub config failed for Bearer ${FAKE_TOKEN} key=${leakedApiKey} ${'x'.repeat(220)}`,
+        traceId: 'trace-ws-500',
+        secretDump: 'MUST_NOT_APPEAR_IN_LOGS',
+      }), {
+        status: 500,
+        headers: {
+          'content-type': 'application/json',
+          'x-request-id': 'srv-ws-req-0001',
+        },
+      })
+    }))
+
+    const provider = new HubWebSearchProvider({
+      resolveSession: async () => ({ endpoint: 'https://isp.tpasset.com', token: FAKE_TOKEN }),
+      logWarn: (message, event) => { logged.push({ message, event }) },
+    })
+
+    const err = await provider.search({ query: 'trace-test' }).catch(e => e)
+    expect(err).toMatchObject({ code: 'WEB_PROVIDER_ERROR', message: HUB_SEARCH_ERROR_MESSAGES.generic })
+    expect(JSON.stringify(err)).not.toContain('SEARCH_CFG_500')
+    expect(JSON.stringify(err)).not.toContain('MUST_NOT_APPEAR_IN_LOGS')
+    expect(JSON.stringify(err)).not.toContain(FAKE_TOKEN)
+    expect(sentRequestId).toMatch(/^[A-Za-z0-9._-]{8,64}$/)
+
+    expect(logged).toHaveLength(1)
+    expect(logged[0]?.event).toMatchObject({
+      stage: 'config_fetch',
+      reason: 'http_500',
+      requestId: 'srv-ws-req-0001',
+      traceId: 'trace-ws-500',
+      serverCode: 'SEARCH_CFG_500',
+      failingOver: false,
+    })
+    expect(logged[0]!.event.serverMsg!.length).toBeLessThanOrEqual(160)
+    expect(logged[0]!.message).toContain('requestId=srv-ws-req-0001')
+    expect(logged[0]!.message).toContain('traceId=trace-ws-500')
+    expect(logged[0]!.message).toContain('serverCode=SEARCH_CFG_500')
+    expect(logged[0]!.message).not.toContain(FAKE_TOKEN)
+    expect(logged[0]!.message).not.toContain(leakedApiKey)
+    expect(logged[0]!.message).not.toContain('MUST_NOT_APPEAR_IN_LOGS')
   })
 
   it('honors AbortSignal cancellation during config fetch and provider calls without failing over', async () => {
