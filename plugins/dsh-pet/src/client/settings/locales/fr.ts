@@ -80,8 +80,8 @@ export const fr: Record<Key, string> = {
   fixedEnabledHint:
     "Une fois activé, la chaîne aléatoire ne fait plus se retourner ni s'éloigner le compagnon — seules les actions sur place sont jouées. Les déclenchements par menu contextuel et par API, ainsi que les animations solde / murmure / état de travail, ne sont pas affectés.",
   displayLabel: 'Affichage',
-  displayHint: 'web = navigateur seul / desktop = bureau seul / both = les deux / none = aucun',
-  'display.web': 'Navigateur seul',
+  displayHint: 'web = application seule / desktop = bureau seul / both = les deux / none = aucun',
+  'display.web': 'Application seule',
   'display.desktop': 'Bureau seul',
   'display.both': 'Les deux',
   'display.none': 'Aucun',

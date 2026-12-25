@@ -51,4 +51,13 @@ describe('设置页字典', () => {
       }
     }
   });
+
+  test('display.web 中英文文案与提示统一为「仅软件 / App only」', () => {
+    assert.equal(dicts.zh['display.web'], '仅软件');
+    assert.match(dicts.zh.displayHint, /仅软件/);
+    assert.doesNotMatch(dicts.zh.displayHint, /仅浏览器|仅网页/);
+    assert.equal(dicts.en['display.web'], 'App only');
+    assert.match(dicts.en.displayHint, /app only/i);
+    assert.doesNotMatch(dicts.en.displayHint, /browser only|web only/i);
+  });
 });

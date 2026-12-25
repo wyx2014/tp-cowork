@@ -218,15 +218,15 @@ describe('createChatMemory —— 指定配图的碎碎念', () => {
     }
   });
 
-  test('voiceTo：传了就用传的，没传按 display 推导（默认宠物 display=web）', async () => {
+  test('voiceTo：传了就用传的，没传按 display 推导（默认宠物 display=desktop）', async () => {
     const ws = poolWorkspace({ voiceEnabled: true });
     const records: Array<{ petId: string; leaf: string; data: Record<string, unknown> }> = [];
     try {
-      await createMemory('随便一句', ws, ws.memeDir, { records }).publishWhisper('main', undefined, 'desktop');
-      assert.equal(records[0]?.data.voiceTo, 'desktop', '显式传入优先于 display');
+      await createMemory('随便一句', ws, ws.memeDir, { records }).publishWhisper('main', undefined, 'web');
+      assert.equal(records[0]?.data.voiceTo, 'web', '显式传入优先于 display');
 
       await createMemory('纯文本一句', ws, ws.memeDir, { records }).publishWhisper('main');
-      assert.equal(records[1]?.data.voiceTo, 'web', '没传时按默认 display 推导');
+      assert.equal(records[1]?.data.voiceTo, 'desktop', '没传时按默认 display 推导');
     } finally {
       rmSync(ws.dir, { recursive: true, force: true });
     }
@@ -258,10 +258,10 @@ describe('createChatMemory —— 指定配图的碎碎念', () => {
         undefined,
         'whisper',
       );
-      assert.equal(onRecords[0]?.data.voiceTo, 'web', '开关打开后周期碎碎念照常带 voiceTo');
+      assert.equal(onRecords[0]?.data.voiceTo, 'desktop', '开关打开后周期碎碎念照常带 voiceTo');
 
       await createMemory('一句', on, undefined, { records: onRecords }).publishWhisper('main');
-      assert.equal(onRecords[1]?.data.voiceTo, 'web', '开关打开后手动触发照常带 voiceTo');
+      assert.equal(onRecords[1]?.data.voiceTo, 'desktop', '开关打开后手动触发照常带 voiceTo');
     } finally {
       rmSync(on.dir, { recursive: true, force: true });
     }
@@ -275,7 +275,7 @@ describe('createChatMemory —— 对话回复的 voiceTo', () => {
     try {
       const r = await createMemory('在的', ws, undefined, { records }).chatWithPet('main', '在吗');
       assert.equal(r.ok, true);
-      assert.equal(records[0]?.data.voiceTo, 'web', '默认宠物显示在应用内');
+      assert.equal(records[0]?.data.voiceTo, 'desktop', '默认宠物显示在桌面');
     } finally {
       rmSync(ws.dir, { recursive: true, force: true });
     }

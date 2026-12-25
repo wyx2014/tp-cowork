@@ -79,8 +79,8 @@ export const pt: Record<Key, string> = {
   fixedEnabledHint:
     'Quando ativado, a cadeia aleatória não gira nem afasta mais este pet — só tocam as ações de espera no lugar. Escolhas pelo menu de contexto, gatilhos da API e animações de saldo / sussurro / status de trabalho não são afetadas.',
   displayLabel: 'Exibição',
-  displayHint: 'web = só no navegador / desktop = só no desktop / both = nos dois / none = em nenhum',
-  'display.web': 'Só no navegador',
+  displayHint: 'web = só no app / desktop = só no desktop / both = nos dois / none = em nenhum',
+  'display.web': 'Só no app',
   'display.desktop': 'Só no desktop',
   'display.both': 'Nos dois',
   'display.none': 'Em nenhum',

@@ -79,8 +79,8 @@ export const en: Record<Key, string> = {
   fixedEnabledHint:
     'When enabled, the random chain no longer turns this pet or walks it away — only idle and in-place actions play. Right-click picks, API triggers and balance / whisper / work-status animations are unaffected.',
   displayLabel: 'Display',
-  displayHint: 'web = browser only / desktop = desktop only / both = both / none = neither',
-  'display.web': 'Browser only',
+  displayHint: 'web = app only / desktop = desktop only / both = both / none = neither',
+  'display.web': 'App only',
   'display.desktop': 'Desktop only',
   'display.both': 'Both',
   'display.none': 'Neither',
