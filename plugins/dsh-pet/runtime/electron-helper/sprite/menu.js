@@ -38,7 +38,7 @@ Object.assign(PetSprite.prototype, {
     }
     // 动作树之后是维护类：显示位置 → 重载配置。
     const tail = [
-      // 显示位置（仅网页/仅桌面/两者/都不）：改这只宠物的 display 配置，由宿主重载生效。
+      // 显示位置（仅软件/仅桌面/两者/都不）：改这只宠物的 display 配置，由宿主重载生效。
       // 与浏览器端注入同一份子菜单，两端文案与取值不会漂移。不就地开关窗：窗口是进程启动时按
       // DSH_PET_PETS 一次性建的，就地增删既改不了磁盘配置也改不了窗口数量。
       S.displayMenuBranch(),
@@ -344,7 +344,7 @@ Object.assign(PetSprite.prototype, {
 
   // 「显示位置」菜单：改这一只宠物的 display，写它自己的配置，再由宿主重载生效。取值直接来自菜单项，
   // 渲染端不做推导（当前状态以配置为准）。不就地开关窗：窗口是进程启动时按 DSH_PET_PETS 一次性建的。
-  // 与 reloadDesktop 同一处境：选「仅网页/都不」时本进程会在重载中被换掉，故不 await、不重试。
+  // 与 reloadDesktop 同一处境：选「仅软件/都不」时本进程会在重载中被换掉，故不 await、不重试。
   setPetDisplay(display) {
     if (!display) return;
     fetch(BASE + '/pet-display', {

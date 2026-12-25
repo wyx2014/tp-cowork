@@ -297,6 +297,8 @@ test('settings shell is accessible, self contained, and never saves browser secr
   assert.doesNotMatch(settingsScript, /localStorage|sessionStorage|document\.cookie|innerHTML/);
   assert.doesNotMatch(settingsPage, /https?:\/\/(?!example)/);
   assert.match(settingsStyle, /focus-visible/);
+  assert.match(settingsScript, /仅软件/);
+  assert.doesNotMatch(settingsScript, /仅浏览器|仅网页/);
 });
 
 test('启动：地址片段被清掉，密钥框清空并显示已保存', async () => {

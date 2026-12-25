@@ -64,7 +64,7 @@ Windows 顶栏“应用”菜单不显示“检查更新”和“管理 dsh 命�
 
 `npm run dev:rebuild` 统一完成底座和插件构建。单独管理已初始化桌面的插件可使用 `node scripts/desktop-plugin.mjs install all`。检查源码和依赖链接使用 `node scripts/check-worktree.mjs`。
 
-桌宠源码在 [plugins/dsh-pet](plugins/dsh-pet)。`npm run dev` 编译并链接该目录，Windows 和 Linux 标准安装包从同一份源码构建。桌宠默认显示在 TP Cowork 窗口内，可在「设置 → 桌宠配置」调整显示位置。
+桌宠源码在 [plugins/dsh-pet](plugins/dsh-pet)。`npm run dev` 编译并链接该目录，Windows 和 Linux 标准安装包从同一份源码构建。桌宠默认以「仅桌面」模式显示在桌面上，可在「设置 → 桌宠配置」调整显示位置。
 
 模型配置默认由 SkillHub 登录账号下发。登录或重启恢复账号后，Host 请求 `/tpcoworkapi/client-config`，加载该账号的 New API 网关和模型列表。模型请求直接发往 New API。退出、账号切换或配置失效后移除托管模型，模型请求需重新获得网关授权。模型密钥保存在 Host 内存，用户可在「设置 → 模型 → 太资模型网关」点击 API Key 旁的图标临时查看。登录凭证仍由 DSH 凭证服务管理。
 

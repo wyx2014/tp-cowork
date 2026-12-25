@@ -79,8 +79,8 @@ export const ja: Record<Key, string> = {
   fixedEnabledHint:
     '有効にすると、ランダムアニメーションでペットが方向転換したり歩き去ったりしなくなり、その場の待機とランダムな小さな動作だけを再生します。右クリックメニューからの再生、API トリガー、残高 / ひとりごと / 作業状態のアニメーションには影響しません。',
   displayLabel: '表示位置',
-  displayHint: 'web=ブラウザのみ / desktop=デスクトップのみ / both=両方 / none=どちらも非表示',
-  'display.web': 'ブラウザのみ',
+  displayHint: 'web=アプリ内のみ / desktop=デスクトップのみ / both=両方 / none=どちらも非表示',
+  'display.web': 'アプリ内のみ',
   'display.desktop': 'デスクトップのみ',
   'display.both': '両方に表示',
   'display.none': 'どちらも非表示',

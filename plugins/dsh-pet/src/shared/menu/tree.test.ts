@@ -8,7 +8,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildMoreBranch, closePetMenuLeaf, isSleepAllowedAction, readMenuItems } from './tree.ts';
+import { buildMoreBranch, closePetMenuLeaf, displayMenuBranch, isSleepAllowedAction, readMenuItems } from './tree.ts';
 
 describe('isSleepAllowedAction —— 睡着时仍然放行的动作', () => {
   test('睡觉 / 起来 / 维护类 / 第三方菜单项放行', () => {
@@ -29,6 +29,18 @@ describe('isSleepAllowedAction —— 睡着时仍然放行的动作', () => {
     const leaf = closePetMenuLeaf();
     assert.deepEqual(leaf, { label: '关闭桌宠', action: 'set-display', display: 'none' });
     assert.equal(isSleepAllowedAction(leaf.action), true);
+  });
+
+  test('显示位置子菜单文案统一使用「仅软件」，保留 web/desktop/both/none 枚举与数字快捷键', () => {
+    assert.deepEqual(displayMenuBranch(), {
+      label: '显示位置',
+      children: [
+        { label: '仅软件', action: 'set-display', display: 'web', hint: '1 键' },
+        { label: '仅桌面', action: 'set-display', display: 'desktop', hint: '2 键' },
+        { label: '两者', action: 'set-display', display: 'both', hint: '3 键' },
+        { label: '都不', action: 'set-display', display: 'none', hint: '4 键' },
+      ],
+    });
   });
 });
 

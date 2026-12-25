@@ -75,8 +75,8 @@ export const zh = {
   fixedEnabledHint:
     '启用后随机动画不再让宠物自己转向或走开，只播原地待机与随机小动作；右键菜单点播、接口触发、余额/碎碎念/工作状态动画不受影响。',
   displayLabel: '显示位置',
-  displayHint: 'web=仅浏览器 / desktop=仅桌面 / both=两者都显示 / none=都不显示',
-  'display.web': '仅浏览器',
+  displayHint: 'web=仅软件 / desktop=仅桌面 / both=两者都显示 / none=都不显示',
+  'display.web': '仅软件',
   'display.desktop': '仅桌面',
   'display.both': '两者都显示',
   'display.none': '都不显示',

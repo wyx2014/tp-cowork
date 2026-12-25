@@ -2173,7 +2173,7 @@ paths:
                   type: string
                   enum: [web, desktop, both, none]
                   description: |
-                    目标显示位置：`web` 仅网页 / `desktop` 仅桌面 / `both` 两者 / `none` 都不显示。
+                    目标显示位置：`web` 仅软件 / `desktop` 仅桌面 / `both` 两者 / `none` 都不显示。
                     选 `none` 后这只宠物两端都不可见，恢复入口是设置页的「显示位置」下拉框。
             examples:
               toWeb:
@@ -4635,7 +4635,7 @@ components:
         display:
           type: string
           enum: [web, desktop, both, none]
-          description: 显示在哪：仅浏览器 / 仅桌面 / 两者 / 都不显示
+          description: 显示在哪：仅软件 / 仅桌面 / 两者 / 都不显示
         position:
           $ref: '#/components/schemas/Position'
 

@@ -27,7 +27,7 @@ export const isSleepAllowedAction = (action: string | undefined): boolean =>
 
 /** 四个显示位置的菜单文案；键是 {@link DISPLAY_ORDER} 的元素，顺序以那边为准。 */
 const DISPLAY_LABELS: Readonly<Record<PetDisplay, string>> = {
-  web: '仅网页',
+  web: '仅软件',
   desktop: '仅桌面',
   both: '两者',
   none: '都不',

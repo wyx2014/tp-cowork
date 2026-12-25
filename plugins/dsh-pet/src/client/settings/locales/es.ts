@@ -81,8 +81,8 @@ export const es: Record<Key, string> = {
   fixedEnabledHint:
     'Cuando está activado, la cadena aleatoria ya no gira ni aleja a esta mascota: solo se reproducen acciones de reposo y en el sitio. Las selecciones con clic derecho, los disparos por API y las animaciones de saldo / susurro / estado de trabajo no se ven afectados.',
   displayLabel: 'Visualización',
-  displayHint: 'web = solo navegador / desktop = solo escritorio / both = ambos / none = ninguno',
-  'display.web': 'Solo navegador',
+  displayHint: 'web = solo en la app / desktop = solo escritorio / both = ambos / none = ninguno',
+  'display.web': 'Solo en la app',
   'display.desktop': 'Solo escritorio',
   'display.both': 'Ambos',
   'display.none': 'Ninguno',

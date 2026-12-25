@@ -79,8 +79,8 @@ export const de: Record<Key, string> = {
   fixedEnabledHint:
     'Wenn aktiv, dreht sich das Pet bei Zufallsanimationen nicht mehr selbst um und läuft nicht weg – es spielt nur Leerlauf und kleine Aktionen am Platz. Rechtsklick-Auswahl, API-Auslöser sowie Guthaben-/Flüstern-/Arbeitsstatus-Animationen sind nicht betroffen.',
   displayLabel: 'Anzeige',
-  displayHint: 'web = nur Browser / desktop = nur Desktop / both = beides / none = nichts',
-  'display.web': 'Nur Browser',
+  displayHint: 'web = nur App / desktop = nur Desktop / both = beides / none = nichts',
+  'display.web': 'Nur App',
   'display.desktop': 'Nur Desktop',
   'display.both': 'Beides',
   'display.none': 'Nichts',

@@ -1622,7 +1622,9 @@ test('TPCowork 的默认动作只引用实际打包的八段视频，并配置�
   const defaultFile = fileURLToPath(new URL('../../assets/config.jsonc', import.meta.url));
   const config = readAllConfig({ defaultFile, userFile: defaultFile + '.missing', petDir: defaultFile + '.missing' });
   const animations = config.main.animations as Animations;
-  assert.equal((config.main.pets as Record<string, unknown>[])[0].name, 'TPCowork');
+  const mainPet = (config.main.pets as Record<string, unknown>[])[0];
+  assert.equal(mainPet.name, 'TPCowork');
+  assert.equal(mainPet.display, 'desktop', '全新安装默认显示位置应为仅桌面（desktop）');
   const names = [
     '工作_招手打招呼',
     '工作_敲打键盘',
@@ -1645,6 +1647,33 @@ test('TPCowork 的默认动作只引用实际打包的八段视频，并配置�
       children: names.map((name) => ({ label: name, anim: name })),
     },
   ]);
+});
+
+test('内置默认主宠为 desktop，老用户显式保存的 display 原样保留，缺省 display 回落为 desktop', () => {
+  const { paths, dir } = pathsWithUser(null);
+  paths.defaultFile = fileURLToPath(new URL('../../assets/config.jsonc', import.meta.url));
+  try {
+    // 无用户主配置：新用户默认 desktop
+    const freshPets = readAllConfig(paths).main.pets as Record<string, unknown>[];
+    assert.equal(freshPets[0].display, 'desktop');
+
+    // 老用户显式保存 web / both / none：必须保留不覆写
+    for (const savedDisplay of ['web', 'both', 'none']) {
+      writeFileSync(
+        paths.userFile,
+        JSON.stringify({ pets: [{ id: 'main', name: 'TPCowork', display: savedDisplay }] }),
+      );
+      const pets = readAllConfig(paths).main.pets as Record<string, unknown>[];
+      assert.equal(pets[0].display, savedDisplay, `已有配置 display=${savedDisplay} 应原样保留`);
+    }
+
+    // 用户配置中宠物缺省 display：回落到内置默认 desktop
+    writeFileSync(paths.userFile, JSON.stringify({ pets: [{ id: 'main', name: 'TPCowork' }] }));
+    const fallbackPets = readAllConfig(paths).main.pets as Record<string, unknown>[];
+    assert.equal(fallbackPets[0].display, 'desktop');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('主宠旧默认名升级为 TPCowork，保留主宠自定义名称和其他宠物的同名配置', () => {
