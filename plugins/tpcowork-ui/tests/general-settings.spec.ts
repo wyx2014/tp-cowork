@@ -1,9 +1,12 @@
+import React from 'react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import * as primitives from '../../../../deepseek-harness/packages/client/ui-primitives/src/index.ts'
 import {
-  ASK_AUTO_CONTINUE_NOTE, GENERAL_CARDS, createGeneralPreferences, generalLayout, markLaterReasoning, systemLocale, watchQuestionAutoContinue,
+  ASK_AUTO_CONTINUE_NOTE, GENERAL_CARDS, createGeneralPreferences, generalLayout, installGeneralSettings, markLaterReasoning, watchQuestionAutoContinue,
 } from '../src/general-settings.js'
 
-afterEach(() => { vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.useRealTimers() })
 
 it('orders rows card by card with one break between cards and omits developer-tools and current-version from General', () => {
   const { rows, breaks } = generalLayout([['a'], ['b', 'c'], ['d']])
@@ -19,23 +22,16 @@ it('orders rows card by card with one break between cards and omits developer-to
   expect(generalLayout().rows['tpcowork-notification-sound']).toBeUndefined()
 })
 
-it('keeps the switches in storage with the reference defaults', () => {
+it('keeps the switches in storage with the reference defaults without a separate followSystemLanguage key', () => {
   const storage = new Map<string, string>([['tpcowork-ask-auto-continue', 'false']])
   const preferences = createGeneralPreferences({ getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => { storage.set(key, value) } })
-  expect(preferences.get()).toEqual({ askAutoContinue: false, showReasoning: true, showTodos: false, followSystemLanguage: false })
+  expect(preferences.get()).toEqual({ askAutoContinue: false, showReasoning: true, showTodos: false })
   const listener = vi.fn()
   preferences.subscribe(listener)
   preferences.set('showTodos', true)
   expect(listener).toHaveBeenCalledOnce()
   expect(storage.get('tpcowork-show-todos')).toBe('true')
   expect(preferences.get().showTodos).toBe(true)
-})
-
-it('matches the system language exactly first, then by primary language', () => {
-  const locales = [{ id: 'en' }, { id: 'zh-CN' }]
-  expect(systemLocale(locales, ['zh-TW', 'en-US'])).toBe('zh-CN')
-  expect(systemLocale(locales, ['fr', 'en-GB'])).toBe('en')
-  expect(systemLocale(locales, ['fr'])).toBeUndefined()
 })
 
 function questionCard(key: string) {
@@ -113,4 +109,58 @@ it('marks each reasoning row after the first of its Turn', () => {
   document.querySelector('#a')!.remove()
   markLaterReasoning(document)
   expect([...document.querySelectorAll('[data-tpcowork-later-reasoning]')].map(row => row.id)).toEqual(['d'])
+})
+
+it('unsets locale.preference when selecting System default in General settings and syncs the language summary pill', () => {
+  const formListeners = new Set<() => void>()
+  let formSnap: { value: { preference?: string } } = { value: { preference: 'en' } }
+  const unset = vi.fn(async () => {
+    formSnap = { value: {} }
+    act(() => { for (const fn of formListeners) fn() })
+    return true
+  })
+  const localeForm = {
+    getSnapshot: () => formSnap,
+    subscribe: (fn: () => void) => { formListeners.add(fn); return () => formListeners.delete(fn) },
+    unset,
+  }
+  const localeSnap = { active: 'en', locales: [{ id: 'zh', label: '中文' }, { id: 'en', label: 'English' }] }
+  const nativeRows: { options: { id: string; priority?: number }; component: React.FunctionComponent<Record<string, unknown>>; inject?: () => Record<string, unknown> }[] = []
+  const registered: typeof nativeRows = []
+  const NativeLanguageRow = ({ useStore, setLocale }: { useStore: (sel: (s: { active: string; options: { id: string; label: string }[] }) => unknown) => { active: string; options: { id: string; label: string }[] }; setLocale: (id: string) => void }) => {
+    const state = useStore(s => s)
+    return React.createElement('div', { 'data-active': state.active },
+      ...state.options.map(opt => React.createElement('button', { key: opt.id, type: 'button', onClick: () => setLocale(opt.id) }, opt.label)))
+  }
+  nativeRows.push({ options: { id: 'language', priority: 0 }, component: NativeLanguageRow })
+  const ctx = {
+    locale: { bind: () => (k: string) => ({ languageSystem: '系统默认', languageTitle: '界面语言', languageDescription: 'desc' }[k] ?? k), subscribe: () => () => {}, getSnapshot: () => localeSnap },
+    configForms: { get: () => localeForm },
+    effect: (fn: () => () => void) => { fn() },
+    inject: () => {},
+    slots: {
+      entries: () => nativeRows,
+      subscribe: () => () => {},
+      inject: (_name: string, fn: () => () => void) => fn(),
+      register: (options: { id: string; priority?: number }, component: React.FunctionComponent<Record<string, unknown>>) => {
+        registered.push({ options, component })
+        return () => {}
+      },
+    },
+  }
+  const prefs = createGeneralPreferences({ getItem: () => null, setItem: () => {} })
+  installGeneralSettings(ctx, React, primitives, prefs)
+  const summary = registered.find(r => r.options.id === 'tpcowork-general-summary')!.component
+  const langRow = registered.find(r => r.options.id === 'language')!.component
+  const nativeSetLocale = vi.fn()
+  const baseState = { active: 'en', options: localeSnap.locales }
+  render(React.createElement(React.Fragment, null,
+    React.createElement(summary, { t: (k: string) => ({ languageSystem: '系统默认' }[k] ?? k) }),
+    React.createElement(langRow, { t: (k: string) => k, useStore: (sel: (s: typeof baseState) => unknown) => sel(baseState), setLocale: nativeSetLocale }),
+  ))
+  expect(document.querySelector('.tpcowork-general-pill')?.textContent).toBe('English')
+  fireEvent.click(screen.getByRole('button', { name: '系统默认' }))
+  expect(unset).toHaveBeenCalledWith('preference')
+  expect(nativeSetLocale).not.toHaveBeenCalled()
+  expect(document.querySelector('.tpcowork-general-pill')?.textContent).toBe('系统默认')
 })

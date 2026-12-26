@@ -8,7 +8,6 @@ const GENERAL_PREFERENCES = {
   askAutoContinue: ['tpcowork-ask-auto-continue', true],
   showReasoning: ['tpcowork-show-reasoning', true],
   showTodos: ['tpcowork-show-todos', false],
-  followSystemLanguage: ['tpcowork-locale-system', false],
 };
 
 /** How long an unanswered question waits before it continues, as in the reference product. */
@@ -69,23 +68,6 @@ export function createGeneralPreferences(storage = globalThis.localStorage) {
       for (const listener of listeners) listener();
     },
   };
-}
-
-/**
- * The first registered locale the system asks for, matched like the native browser detection.
- * @param locales - Registered `{ id }` definitions.
- * @param languages - System language tags in preference order.
- * @returns A locale id, or undefined when none matches.
- */
-export function systemLocale(locales, languages) {
-  const key = tag => tag.toLowerCase().replace('_', '-');
-  for (const tag of languages) {
-    const exact = locales.find(locale => key(locale.id) === key(tag));
-    if (exact) return exact.id;
-    const primary = locales.find(locale => key(locale.id).split('-')[0] === key(tag).split('-')[0]);
-    if (primary) return primary.id;
-  }
-  return undefined;
 }
 
 /**
@@ -205,12 +187,15 @@ export function installGeneralSettings(ctx, React, primitives, preferences) {
   for (const [id, Row] of Object.entries(own)) ctx.slots.inject('settings.general.item', () => ctx.slots.register({
     name: 'settings.general.item', id, order: order[id], locale: 'tpcowork',
   }, Row));
-  // The reference page opens with the language preference as a pill under the title.
+  // The reference page opens with the language preference as a pill under the title, synced with the native locale form.
+  const localeForm = ctx.configForms?.get?.('locale');
   const subscribeLocale = listener => ctx.locale.subscribe(listener);
+  const subscribeLocalePreference = listener => localeForm?.subscribe?.(listener) ?? (() => {});
+  const readLocalePreference = () => localeForm?.getSnapshot?.().value?.preference ?? 'system';
   const Summary = ({ t }) => {
-    const follow = usePreferences().followSystemLanguage;
+    const preference = React.useSyncExternalStore(subscribeLocalePreference, readLocalePreference);
     const locale = React.useSyncExternalStore(subscribeLocale, () => ctx.locale.getSnapshot());
-    const label = follow ? t('languageSystem') : locale.locales.find(row => row.id === locale.active)?.label ?? locale.active;
+    const label = preference === 'system' ? t('languageSystem') : locale.locales.find(row => row.id === preference)?.label ?? locale.locales.find(row => row.id === locale.active)?.label ?? locale.active;
     return h('div', { className: 'tpcowork-general-summary' }, h('span', { className: 'tpcowork-general-pill' }, label));
   };
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({
@@ -230,21 +215,8 @@ export function installGeneralSettings(ctx, React, primitives, preferences) {
   };
   for (const id of ['language', 'permission', 'link-opening', 'composer-enter', 'transcript-view', 'performance-usage']) {
     adaptNativeGeneralRow(ctx, React, id, { order: order[id], wording: wording[id] ?? {},
-      adapt: id === 'language' ? languageAdapter(ctx, React, preferences, tp) : undefined });
+      adapt: id === 'language' ? languageAdapter(React, localeForm, tp) : undefined });
   }
-
-  // Follow the system language at each start while "System default" is chosen.
-  ctx.effect(() => {
-    const apply = () => {
-      if (!preferences.get().followSystemLanguage) return;
-      const snapshot = ctx.locale.getSnapshot();
-      const languages = [...(globalThis.navigator?.languages ?? []), globalThis.navigator?.language].filter(Boolean);
-      const id = systemLocale(snapshot.locales, languages);
-      if (id && id !== snapshot.active) ctx.locale.setLocale(id);
-    };
-    apply();
-    return preferences.subscribe(apply);
-  }, 'tpcowork: system language');
 
   // Reasoning and todo visibility are stylesheet switches on the body; later reasoning rows are marked as they render.
   ctx.effect(() => {
@@ -280,24 +252,27 @@ export function installGeneralSettings(ctx, React, primitives, preferences) {
 
 /**
  * The native Language row with "System default" first, as in the reference product.
- * The native store stays the source of the list and the active id; the choice is mirrored into the preference.
+ * The native `locale` config form stays the single source of truth: selecting "system" unsets `preference`
+ * so LocaleRuntime adopts the system/browser language and stays synchronized with the account menu and guide.
  */
-function languageAdapter(ctx, React, preferences, tp) {
+function languageAdapter(React, localeForm, tp) {
+  const subscribePref = listener => localeForm?.subscribe?.(listener) ?? (() => {});
+  const readPref = () => localeForm?.getSnapshot?.().value?.preference ?? 'system';
   return (props, entry) => {
-    const follow = React.useSyncExternalStore(preferences.subscribe, () => preferences.get().followSystemLanguage);
+    const preference = React.useSyncExternalStore(subscribePref, readPref);
     const cache = React.useRef({});
     const useStore = React.useCallback(selector => props.useStore(state => {
       const memo = cache.current;
-      if (memo.options !== state.options || memo.follow !== follow) {
+      if (memo.options !== state.options || memo.preference !== preference) {
         memo.options = state.options;
-        memo.follow = follow;
+        memo.preference = preference;
         memo.value = { ...state, options: [{ id: 'system', label: tp('languageSystem') }, ...state.options] };
       }
-      return selector({ ...memo.value, active: follow ? 'system' : state.active });
-    }), [props.useStore, follow]);
+      return selector({ ...memo.value, active: preference === 'system' ? 'system' : state.active });
+    }), [props.useStore, preference]);
     const setLocale = id => {
-      preferences.set('followSystemLanguage', id === 'system');
-      if (id !== 'system') props.setLocale(id);
+      if (id === 'system') void localeForm?.unset?.('preference');
+      else props.setLocale(id);
     };
     return React.createElement(entry.component, { ...props, useStore, setLocale });
   };

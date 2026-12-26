@@ -220,7 +220,11 @@ html[data-windows-titlebar]:has(body[data-tpcowork-ui] [data-sidebar-collapsed='
 .tpcowork-settings-menu[role='menu'] { min-width: 208px; max-width: min(280px, calc(100vw - 24px)); padding: 4px; }
 .tpcowork-settings-menu [role='menuitem'] { min-height: 36px; gap: 8px; padding: 7px 10px; border-radius: var(--dsw-radius-md, 8px); font-size: 13px; line-height: 20px; }
 .tpcowork-profile-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.tpcowork-profile-choice { display: inline-flex; align-items: baseline; gap: 6px; }
+.tpcowork-profile-percent { color: var(--dsw-alias-label-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
 .tpcowork-profile-detail { display: flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+body[data-tpcowork-ui] [role='menu'] > [role='menuitem']:has([data-zoom-divider]) { position: relative; margin-top: 9px; }
+body[data-tpcowork-ui] [role='menu'] > [role='menuitem']:has([data-zoom-divider])::before { content: ''; position: absolute; left: 6px; right: 6px; top: -5px; height: 1px; background: var(--dsw-alias-border-l3); pointer-events: none; }
 .tpcowork-profile-header { display: flex; align-items: center; gap: 8px; padding: 6px 2px; color: var(--dsw-alias-label-primary); }
 .tpcowork-profile-identity { flex: 1; min-width: 0; }
 .tpcowork-profile-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
@@ -849,8 +853,8 @@ html body[data-tpcowork-ui] .tpcowork-provider-model-actions .tpcowork-provider-
 
 /* First-run guide: interactive 3D lanyard Partner Pass with live back-face preferences. */
 body[data-tpcowork-ui] .tpcowork-guide {
-  --tpcowork-pass-fz: var(--dsh-content-font-size, 14px);
-  --tpcowork-pass-card-fz: clamp(12px, var(--dsh-content-font-size, 14px), 16px);
+  --tpcowork-pass-fz: 14px;
+  --tpcowork-pass-card-fz: 14px;
   --tpcowork-pass-mono: "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
   position: fixed;
   inset: 0;
@@ -1602,6 +1606,13 @@ body[data-tpcowork-ui] .tpcowork-pass-prefs legend svg {
   width: 15px;
   height: 15px;
   color: var(--tpcowork-pass-textblue, #29466f);
+}
+body[data-tpcowork-ui] .tpcowork-pass-zoom-value {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--tpcowork-pass-back-muted, #5673a0);
 }
 body[data-tpcowork-ui] .tpcowork-pass-options {
   display: grid;

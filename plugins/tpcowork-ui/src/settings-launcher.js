@@ -17,6 +17,13 @@ export function createSettingsLauncher(React, primitives) {
     reset: () => referenceIcon('maximize', ['M8 3H5a2 2 0 0 0-2 2v3', 'M21 8V5a2 2 0 0 0-2-2h-3', 'M3 16v3a2 2 0 0 0 2 2h3', 'M16 21h3a2 2 0 0 0 2-2v-3']),
   };
   const noZoom = selector => selector({ available: false, level: 0, min: -3, max: 5 });
+  const zoomPresets = [[-1, 'zoomPreset_small'], [0, 'zoomPreset_standard'], [1, 'zoomPreset_large']];
+  const percentOf = level => `${Math.round((1.1 ** level) * 100)}%`;
+  const summarizeZoom = (level, t) => {
+    const pct = percentOf(level);
+    const preset = zoomPresets.find(([value]) => value === level);
+    return preset ? `${t(preset[1])} · ${pct}` : pct;
+  };
   return function SettingsLauncher({ wide, settingsShortcut, openSettings, useTpcoworkHub, useInterfacePreferences,
     setInterfacePreference, refreshPreferences, startSignIn, cancelSignIn, signOut, refreshAccount, openUsage, usageAvailable = () => false, subscribeUsage,
     useWindowZoom = noZoom, runZoom, zoomKeys, onCheckUpdates, t }) {
@@ -40,15 +47,19 @@ export function createSettingsLauncher(React, primitives) {
       : account.error === 'timeout' ? t('authTimeout')
       : account.phase === 'committing' ? t('authCommitting')
       : account.status === 'expired' ? t('authExpired') : null;
-    const selectedLabel = (label, selected) => h('span', { className: 'tpcowork-profile-option', 'data-selected': selected },
-      label, selected ? h(IconCheckOutlineRegular, { size: 16, 'aria-hidden': true }) : null);
-    const submenuLabel = label => h('span', { className: 'tpcowork-profile-option' }, label,
-      h('span', { className: 'tpcowork-profile-detail', 'aria-hidden': true }, h(IconChevronRightOutlineMedium, { size: 14 })));
+    const selectedLabel = (label, selected, detail) => h('span', { className: 'tpcowork-profile-option', 'data-selected': selected },
+      detail ? h('span', { className: 'tpcowork-profile-choice' }, label, h('span', { className: 'tpcowork-profile-percent' }, detail)) : label,
+      selected ? h(IconCheckOutlineRegular, { size: 16, 'aria-hidden': true }) : null);
+    const submenuLabel = (label, detail, detailProps) => h('span', { className: 'tpcowork-profile-option' }, label,
+      h('span', { className: 'tpcowork-profile-detail', 'aria-hidden': detail ? undefined : true },
+        detail ? h('span', detailProps ?? null, detail) : null,
+        h(IconChevronRightOutlineMedium, { size: 14, 'aria-hidden': true })));
     const select = id => {
       trigger.current?.focus();
       setOpen(false);
       setPreferenceError(false); setUsageError(false);
-      if (id.startsWith('zoom:')) void runZoom?.(id.slice(5));
+      if (id.startsWith('zoom:set:')) void runZoom?.('set', Number(id.slice(9)));
+      else if (id.startsWith('zoom:')) void runZoom?.(id.slice(5));
       else if (id === 'usage') { if (openUsage?.() === false) { setUsageError(true); setOpen(true); } }
       else if (id === 'check-updates') void onCheckUpdates?.();
       else if (id === 'signin') void startSignIn().then(state => { if (state.error) setOpen(true); });
@@ -87,12 +98,24 @@ export function createSettingsLauncher(React, primitives) {
           { id: 'theme', label: submenuLabel(t('interfaceTheme')), disabled: saving,
             icon: glyph('M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.4-3.4 1.5 1.5 0 0 1 1.1-2.6H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9ZM7.5 10h.01M10 6.5h.01M15 6.5h.01M18 10h.01'),
             submenu: ['system', 'dark', 'light'].map(theme => ({ id: `theme:${theme}`, label: selectedLabel(t(theme === 'system' ? 'systemDefault' : `theme_${theme}`), preferences.themePreference === theme) })) },
-          ...(zoom.available ? [{ id: 'zoom', label: submenuLabel(t('interfaceZoom')), icon: zoomIcons.in(),
-            submenu: [['in', 'zoomIn', zoom.level >= zoom.max], ['out', 'zoomOut', zoom.level <= zoom.min], ['reset', 'zoomReset', zoom.level === 0]]
-              .map(([action, label, disabled]) => {
-                const keys = zoomKeys?.(action);
-                return { id: `zoom:${action}`, label: t(label), disabled, icon: zoomIcons[action](), ...(keys ? { shortcut: { keys } } : {}) };
-              }) }] : []),
+          ...(zoom.available ? [{ id: 'zoom', label: submenuLabel(t('interfaceZoom'), summarizeZoom(zoom.level, t), { 'data-testid': 'account-zoom-summary', 'data-zoom-level': String(zoom.level) }), icon: zoomIcons.in(),
+            submenu: [
+              ...zoomPresets.map(([level, key]) => ({
+                id: `zoom:set:${level}`,
+                label: selectedLabel(t(key), zoom.level === level, percentOf(level)),
+              })),
+              ...[['in', 'zoomIn', zoom.level >= zoom.max], ['out', 'zoomOut', zoom.level <= zoom.min], ['reset', 'zoomReset', zoom.level === 0]]
+                .map(([action, label, disabled], index) => {
+                  const keys = zoomKeys?.(action);
+                  return {
+                    id: `zoom:${action}`,
+                    label: index === 0 ? h('span', { 'data-zoom-divider': '' }, t(label)) : t(label),
+                    disabled,
+                    icon: zoomIcons[action](),
+                    ...(keys ? { shortcut: { keys } } : {}),
+                  };
+                }),
+            ] }] : []),
           ...((hasUsage || (signedIn && typeof onCheckUpdates === 'function')) ? [{ type: 'separator', id: 'usage-separator' }] : []),
           ...(hasUsage ? [{ id: 'usage', label: t('usageStats'), icon: referenceIcon('chart-column', ['M3 3v16a2 2 0 0 0 2 2h16', 'M18 17V9', 'M13 17V5', 'M8 17v-3']) }] : []),
           ...(signedIn && typeof onCheckUpdates === 'function' ? [{ id: 'check-updates', label: t('checkForUpdates'), icon: referenceIcon('refresh-cw', ['M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8', 'M21 3v5h-5', 'M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16', 'M8 16H3v5']) }] : []),

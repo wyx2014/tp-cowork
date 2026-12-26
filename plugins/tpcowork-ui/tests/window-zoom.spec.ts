@@ -1,9 +1,29 @@
 import { describe, expect, it } from 'vitest'
-import { createWindowZoom, zoomAction } from '../src/window-zoom.js'
+import { ZOOM_PRESETS, createWindowZoom, formatZoomSummary, zoomAction, zoomPercent, zoomPresetForLevel } from '../src/window-zoom.js'
 
 const key = (code: string, modifiers: Partial<KeyboardEvent> = {}) => ({ code, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false, keyCode: 0, ...modifiers }) as KeyboardEvent
 
 describe('interface zoom', () => {
+  it('exposes named presets aligned to integer windowZoom levels and exact rounded percentages', () => {
+    expect(ZOOM_PRESETS.map(p => [p.id, p.level])).toEqual([['small', -1], ['standard', 0], ['large', 1]])
+    expect(zoomPercent(-2)).toBe(83)
+    expect(zoomPercent(-1)).toBe(91)
+    expect(zoomPercent(0)).toBe(100)
+    expect(zoomPercent(1)).toBe(110)
+    expect(zoomPercent(2)).toBe(121)
+    expect(zoomPresetForLevel(-1)?.id).toBe('small')
+    expect(zoomPresetForLevel(0)?.id).toBe('standard')
+    expect(zoomPresetForLevel(1)?.id).toBe('large')
+    expect(zoomPresetForLevel(-2)).toBeUndefined()
+    expect(zoomPresetForLevel(2)).toBeUndefined()
+    const t = (k: string) => ({ zoomPreset_small: '小', zoomPreset_standard: '标准', zoomPreset_large: '大' }[k] ?? k)
+    expect(formatZoomSummary(-1, t)).toBe('小 · 91%')
+    expect(formatZoomSummary(0, t)).toBe('标准 · 100%')
+    expect(formatZoomSummary(1, t)).toBe('大 · 110%')
+    expect(formatZoomSummary(-2, t)).toBe('83%')
+    expect(formatZoomSummary(2, t)).toBe('121%')
+  })
+
   it('takes Command +, - and 0 on macOS and Control on other systems', () => {
     expect(zoomAction(key('Equal', { metaKey: true }), true)).toBe('in')
     expect(zoomAction(key('Equal', { metaKey: true, shiftKey: true }), true)).toBe('in')
@@ -19,12 +39,14 @@ describe('interface zoom', () => {
     expect(zoomAction(key('Equal', { metaKey: true, isComposing: true }), true)).toBeNull()
   })
 
-  it('applies steps in order through the desktop bridge, publishes the factor, and consumes the keys', async () => {
+  it('applies steps and direct set levels in order through the desktop bridge, publishes the factor, and consumes the keys', async () => {
     let level = 1
     const calls: string[] = []
-    const bridge = { request: async (op: string, payload: { action: string }) => {
-      calls.push(`${op}:${payload.action}`)
-      level = payload.action === 'reset' ? 0 : Math.min(5, level + (payload.action === 'in' ? 1 : payload.action === 'out' ? -1 : 0))
+    const bridge = { request: async (op: string, payload: { action: string; level?: number }) => {
+      calls.push(payload.action === 'set' ? `${op}:set:${payload.level}` : `${op}:${payload.action}`)
+      if (payload.action === 'reset') level = 0
+      else if (payload.action === 'set') level = Math.max(-3, Math.min(5, Math.round(payload.level ?? 0)))
+      else level = Math.max(-3, Math.min(5, level + (payload.action === 'in' ? 1 : payload.action === 'out' ? -1 : 0)))
       return { level, min: -3, max: 5 }
     } }
     const root = document.createElement('div')
@@ -32,6 +54,10 @@ describe('interface zoom', () => {
     await zoom.run('in')
     expect(zoom.source.getSnapshot()).toEqual({ available: true, level: 2, min: -3, max: 5 })
     expect(Number(root.style.getPropertyValue('--tpcowork-zoom'))).toBeCloseTo(1.21)
+
+    await zoom.set(-1)
+    expect(zoom.source.getSnapshot()).toEqual({ available: true, level: -1, min: -3, max: 5 })
+    expect(Number(root.style.getPropertyValue('--tpcowork-zoom'))).toBeCloseTo(1.1 ** -1)
 
     const target = new EventTarget()
     const off = zoom.listen(target, true)
@@ -45,13 +71,14 @@ describe('interface zoom', () => {
     expect(recorded.defaultPrevented).toBe(false)
     off()
     await zoom.run('get')
-    expect(calls).toEqual(['windowZoom:get', 'windowZoom:in', 'windowZoom:out', 'windowZoom:get'])
-    expect(zoom.source.getSnapshot().level).toBe(1)
+    expect(calls).toEqual(['windowZoom:get', 'windowZoom:in', 'windowZoom:set:-1', 'windowZoom:out', 'windowZoom:get'])
+    expect(zoom.source.getSnapshot().level).toBe(-2)
   })
 
   it('stays unavailable without the desktop bridge', async () => {
     const zoom = createWindowZoom(undefined, document.createElement('div'))
     expect((await zoom.run('in')).available).toBe(false)
+    expect((await zoom.set(-1)).available).toBe(false)
     expect(zoom.listen(new EventTarget(), true)).toBeTypeOf('function')
   })
 })

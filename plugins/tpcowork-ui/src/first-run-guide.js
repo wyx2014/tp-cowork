@@ -1,7 +1,11 @@
 /** Saved once the 3D Partner Pass guide is finished or skipped (`v2` rolls out once to all new and upgraded installs without reading legacy `v1`). */
 export const FIRST_RUN_GUIDE_KEY = 'tpcowork.first-run-guide.v2';
-/** 界面字号 choices within the reference product's 12–20px range; 14px is the default. */
-export const FIRST_RUN_FONT_SIZES = Object.freeze([13, 14, 16]);
+/** Whole-window zoom presets presented on the back of the partner pass (native windowZoom integer levels). */
+export const FIRST_RUN_ZOOM_LEVELS = Object.freeze([-1, 0, 1]);
+const FIRST_RUN_ZOOM_KEYS = Object.freeze({ '-1': 'zoomPreset_small', 0: 'zoomPreset_standard', 1: 'zoomPreset_large' });
+const DEFAULT_GUIDE_ZOOM_SNAPSHOT = Object.freeze({ available: false, level: 0, min: -3, max: 5 });
+const DEFAULT_GUIDE_ZOOM = Object.freeze({ subscribe: () => () => {}, get: () => DEFAULT_GUIDE_ZOOM_SNAPSHOT, choose: () => {} });
+const guideZoomPercent = level => Math.round((1.1 ** level) * 100);
 /** Supported interface theme modes presented on the back of the partner pass. */
 export const FIRST_RUN_THEMES = Object.freeze(['light', 'dark', 'system']);
 
@@ -716,14 +720,14 @@ const PASS_LOWER_WAVES_B = [
  * Interactive 3D lanyard Partner Pass onboarding experience, portaled to `document.body`.
  * Front: TP Cowork partner identity with waving pet portrait, holographic seal, barcode, serial,
  * woven twill lanyard, brushed steel clamp, and dual slot links.
- * Back: live preference controls for Language, Theme, and Text size wired directly to DSH stores.
+ * Back: live preference controls for Language, Theme, and whole-window Interface zoom wired directly to DSH & desktop stores.
  * Dragging swings and twists the badge; releasing settles back to rest and stops rAF cleanly.
  */
 export function createFirstRunGuide(React, primitives, _appVersion = '', _brandIcon = '', partnerPortrait = '', createPortal = null, immersiveTitlebar = null) {
   const h = React.createElement;
   const { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } = React;
 
-  return function FirstRunGuide({ t, useGuide, finish, theme, preferences, locale }) {
+  return function FirstRunGuide({ t, useGuide, finish, theme, locale, zoom = DEFAULT_GUIDE_ZOOM }) {
     const open = useGuide(value => value);
     const [reverse, setReverse] = useState(false);
     const [hasVisitedBack, setHasVisitedBack] = useState(false);
@@ -744,8 +748,8 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
     const immersiveHandleRef = useRef(null);
 
     const appearance = useSyncExternalStore(theme.subscribe, theme.get);
-    const followSystem = useSyncExternalStore(preferences.subscribe, () => preferences.get().followSystemLanguage);
     const language = useSyncExternalStore(locale.subscribe, locale.get);
+    const zoomState = useSyncExternalStore(zoom.subscribe, zoom.get);
 
     const resolvedScheme = appearance?.active?.colorScheme;
     const isDark = resolvedScheme
@@ -1730,17 +1734,19 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
       };
     }, [open]);
 
-    // Redraw edge wall, optical sheen, and scale smoothly when theme or font size changes.
+    // Redraw edge wall, optical sheen, and scale smoothly when theme, zoom, or locale changes.
     useEffect(() => {
       if (!open) return;
       controllerRef.current?.syncTheme(isDark);
-    }, [open, isDark, appearance?.fontSizes?.text, language?.active]);
+    }, [open, isDark, zoomState?.level, language?.active]);
 
     if (!open) return null;
 
-    const selectedLanguage = followSystem ? 'system' : language.active;
+    const selectedLanguage = language.preference ?? language.active;
     const activeTheme = appearance.preference ?? 'system';
-    const activeFontSize = appearance.fontSizes?.text ?? 14;
+    const zoomAvailable = zoomState?.available === true;
+    const activeZoomLevel = Number.isFinite(zoomState?.level) ? zoomState.level : 0;
+    const activeZoomPercent = guideZoomPercent(activeZoomLevel);
     const localeRows = Array.isArray(language.locales) ? language.locales : [];
     const languageOptions = [
       ...localeRows.map(row => ({ id: row.id, label: row.label, lang: row.id })),
@@ -1797,15 +1803,9 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
       h('g', { id: 'tpcowork-pass-theme' },
         h('circle', { cx: 12, cy: 12, r: 9.5, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8 }),
         h('path', { d: 'M12 2.5a9.5 9.5 0 0 1 0 19Z', fill: 'currentColor' })),
-      h('path', {
-        id: 'tpcowork-pass-type',
-        d: 'M3 7V4h12v3M9 4v16m-3 0h6m3-8v-2h7v2m-3.5-2v10m-1.8 0h3.6',
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.8,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-      }),
+      h('g', { id: 'tpcowork-pass-zoom', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
+        h('circle', { cx: 11, cy: 11, r: 7.5 }),
+        h('path', { d: 'm20.5 20.5-4.2-4.2M11 8v6M8 11h6' })),
       h('linearGradient', { id: 'tpcowork-pass-logo-g', x1: 0, y1: 0, x2: 0.85, y2: 1 },
         h('stop', { stopColor: '#86f6fd' }),
         h('stop', { offset: '0.32', stopColor: '#45cafe' }),
@@ -2000,23 +2000,28 @@ export function createFirstRunGuide(React, primitives, _appVersion = '', _brandI
                         onChange: () => handlePreferenceChange(() => theme.choose(mode)),
                       }),
                       h('span', null, t(`appearanceTheme_${mode}`)))))),
-                h('fieldset', null,
+                zoomAvailable ? h('fieldset', null,
                   h('legend', null,
                     h('svg', { viewBox: '0 0 24 24', 'aria-hidden': true },
-                      h('use', { href: '#tpcowork-pass-type' })),
-                    h('span', null, t('guidePrefFont'))),
+                      h('use', { href: '#tpcowork-pass-zoom' })),
+                    h('span', null, t('guidePrefZoom')),
+                    h('span', { className: 'tpcowork-pass-zoom-value', 'data-testid': 'guide-zoom-value' }, `${activeZoomPercent}%`)),
                   h('div', { className: 'tpcowork-pass-options' },
-                    FIRST_RUN_FONT_SIZES.map(px => h('label', { key: px },
-                      h('input', {
-                        type: 'radio',
-                        name: 'tpcowork-guide-font',
-                        value: String(px),
-                        checked: activeFontSize === px,
-                        'aria-label': `${t(`guideFont_${px}`)} · ${px} px`,
-                        tabIndex: reverse ? undefined : -1,
-                        onChange: () => handlePreferenceChange(() => theme.chooseFontSize(px)),
-                      }),
-                      h('span', null, t(`guideFont_${px}`))))))),
+                    FIRST_RUN_ZOOM_LEVELS.map(level => {
+                      const label = t(FIRST_RUN_ZOOM_KEYS[String(level)]);
+                      const pct = guideZoomPercent(level);
+                      return h('label', { key: level },
+                        h('input', {
+                          type: 'radio',
+                          name: 'tpcowork-guide-zoom',
+                          value: String(level),
+                          checked: activeZoomLevel === level,
+                          'aria-label': `${label} · ${pct}%`,
+                          tabIndex: reverse ? undefined : -1,
+                          onChange: () => handlePreferenceChange(() => zoom.choose(level)),
+                        }),
+                        h('span', null, label));
+                    }))) : null),
                 h('div', { className: 'tpcowork-pass-back-footer', 'aria-hidden': true },
                   h('div', { className: 'tpcowork-pass-back-code' },
                     h('svg', { className: 'tpcowork-pass-back-barcode', viewBox: '0 0 73 18', preserveAspectRatio: 'none', fill: 'currentColor' },

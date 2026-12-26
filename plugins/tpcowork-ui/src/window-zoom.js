@@ -4,8 +4,31 @@ export const ZOOM_BINDINGS = {
   out: [{ code: 'Minus', modifiers: ['primary'] }],
   reset: [{ code: 'Digit0', modifiers: ['primary'] }],
 };
+/** Named whole-window zoom presets shared by onboarding, the account menu, and Appearance settings. */
+export const ZOOM_PRESETS = Object.freeze([
+  Object.freeze({ id: 'small', level: -1, key: 'zoomPreset_small' }),
+  Object.freeze({ id: 'standard', level: 0, key: 'zoomPreset_standard' }),
+  Object.freeze({ id: 'large', level: 1, key: 'zoomPreset_large' }),
+]);
 /** The numeric keypad's keys work too; DSH's shortcut list has no keypad codes, so they are matched here only. */
 const KEYPAD = { NumpadAdd: 'in', NumpadSubtract: 'out', Numpad0: 'reset' };
+
+/** Rounded display percentage for a whole-window zoom level (1.1^level). */
+export function zoomPercent(level) {
+  return Math.round((1.1 ** level) * 100);
+}
+
+/** Named preset matching an exact zoom level, or undefined for custom step levels (e.g. -2, +2). */
+export function zoomPresetForLevel(level) {
+  return ZOOM_PRESETS.find(preset => preset.level === level);
+}
+
+/** Concise label summarizing the current zoom level (e.g. "小 · 91%" or "121%"). */
+export function formatZoomSummary(level, t) {
+  const pct = `${zoomPercent(level)}%`;
+  const preset = zoomPresetForLevel(level);
+  return preset ? `${t(preset.key)} · ${pct}` : pct;
+}
 
 /**
  * Match one keydown to a zoom step. Primary is Command on macOS and Control elsewhere; any other modifier, apart
@@ -37,19 +60,35 @@ export function createWindowZoom(bridge, root = document.documentElement) {
     for (const listener of [...listeners]) listener();
   };
   let queue = Promise.resolve();
-  const run = action => {
+  const run = (action, level) => {
     if (!bridge?.request) return Promise.resolve(state);
+    const payload = action === 'set' ? { action, level } : { action };
+    const previousLevel = state.level;
+    let optimistic = false;
+    if (action === 'set' && state.available && Number.isFinite(level)) {
+      const clamped = Math.max(state.min, Math.min(state.max, Math.round(level)));
+      if (clamped !== state.level) {
+        optimistic = true;
+        publish({ level: clamped });
+      }
+    }
     // Steps apply in order, so holding the key never skips or reorders a level.
-    queue = queue.then(() => bridge.request('windowZoom', { action })).then(result => {
+    queue = queue.then(() => bridge.request('windowZoom', payload)).then(result => {
       if (Number.isFinite(result?.level)) publish({ available: true, level: result.level, min: result.min ?? -3, max: result.max ?? 5 });
       return state;
-    }, error => { console.warn('[tpcowork] interface zoom failed', error); return state; });
+    }, error => {
+      console.warn('[tpcowork] interface zoom failed', error);
+      if (optimistic) publish({ level: previousLevel });
+      return state;
+    });
     return queue;
   };
+  const set = level => run('set', level);
   void run('get');
   return {
     source: { subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); }, getSnapshot: () => state },
     run,
+    set,
     /** Capture-phase keys: a consumed key is default-prevented, so DSH's own text-size keys stand down. */
     listen(target, mac) {
       if (!bridge?.request) return () => {};
