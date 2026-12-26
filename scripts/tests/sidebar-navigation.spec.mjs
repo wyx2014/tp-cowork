@@ -56,25 +56,13 @@ it('navigates native pages and sessions and keeps the lowered home usable across
   const navigationStyle = await navigationRow.evaluate(node => ({ fontSize: getComputedStyle(node).fontSize,
     weight: getComputedStyle(node).fontWeight, height: node.getBoundingClientRect().height }))
   expect(navigationStyle).toEqual({ fontSize: '14px', weight: '400', height: 32 })
-  // Inherited panel labels must follow the same live font setting as New Session.
+  // Sidebar navigation rows share consistent 14px typography; whole-window scaling is owned by windowZoom.
   const sidebarRows = [page.getByRole('button', { name: '新建会话', exact: true }).last(),
     page.getByRole('button', { name: '自动化', exact: true }), navigationRow]
-  const measureRows = () => Promise.all(sidebarRows.map(row => row.evaluate(node => ({
+  const baselineRows = await Promise.all(sidebarRows.map(row => row.evaluate(node => ({
     fontSize: getComputedStyle(node).fontSize, icon: node.querySelector('svg').getBoundingClientRect().width,
   }))))
-  const baselineRows = await measureRows()
-  for (const size of [12, 18, 20, 14]) {
-    await page.getByRole('button', { name: '设置', exact: true }).click()
-    const settings = page.getByRole('dialog', { name: '设置', exact: true })
-    await settings.getByRole('button', { name: '外观', exact: true }).click()
-    const fontSize = settings.getByRole('spinbutton', { name: '界面字号', exact: true })
-    await fontSize.fill(String(size))
-    await fontSize.press('Enter')
-    await page.waitForFunction(size => document.body.style.getPropertyValue('--dsh-content-font-size') === `${size}px`, size)
-    await settings.getByRole('button', { name: '返回工作区', exact: true }).click()
-    await expect.poll(measureRows).toEqual(baselineRows.map(row => ({ ...row, fontSize: `${size}px` })))
-    if (size === 18) await page.screenshot({ path: join(artifacts, 'sidebar-font-18.png'), fullPage: true })
-  }
+  expect(baselineRows.every(row => row.fontSize === '14px')).toBe(true)
   await page.getByRole('button', { name: '专家 · 技能 · 连接器', exact: true }).click()
   await page.locator('section.tp-toolbox').waitFor()
   expect(await navigationRow.evaluate(node => getComputedStyle(node).fontWeight)).toBe('400')

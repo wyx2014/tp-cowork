@@ -31,12 +31,20 @@ it('zooms the whole interface from the account menu and Command +, - and 0, like
   await page.addInitScript(() => {
     let level = 1
     window.__zoomCalls = []
-    window.dshDesktop = { browserAutomation: { version: 1, subscribe: () => () => {}, request: async (op, payload) => {
-      if (op !== 'windowZoom') throw new Error(`unexpected ${op}`)
-      window.__zoomCalls.push(payload.action)
-      level = payload.action === 'reset' ? 0 : Math.max(-3, Math.min(5, level + ({ in: 1, out: -1 }[payload.action] ?? 0)))
-      return { level, min: -3, max: 5 }
-    } } }
+    window.dshDesktop = {
+      tpcoworkHub: {
+        state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'zoom-fixture', username: 'fixture' } }),
+        subscribe: () => () => {},
+      },
+      browserAutomation: { version: 1, subscribe: () => () => {}, request: async (op, payload) => {
+        if (op !== 'windowZoom') throw new Error(`unexpected ${op}`)
+        window.__zoomCalls.push(payload.action === 'set' ? `set:${payload.level}` : payload.action)
+        if (payload.action === 'reset') level = 0
+        else if (payload.action === 'set') level = Math.max(-3, Math.min(5, Math.round(Number(payload.level))))
+        else level = Math.max(-3, Math.min(5, level + ({ in: 1, out: -1 }[payload.action] ?? 0)))
+        return { level, min: -3, max: 5 }
+      } },
+    }
   })
   await page.goto(scaffold.authenticatedUrl)
   const zoomFactor = () => page.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue('--tpcowork-zoom')))
@@ -45,10 +53,12 @@ it('zooms the whole interface from the account menu and Command +, - and 0, like
 
   const profile = page.getByRole('button', { name: /账号菜单/ })
   await profile.click()
-  const trigger = page.getByRole('menuitem', { name: '界面缩放' })
+  const trigger = page.getByRole('menuitem', { name: /界面缩放/ })
+  expect(await page.getByTestId('account-zoom-summary').textContent()).toBe('大 · 110%')
   await trigger.hover()
   const zoomIn = page.getByRole('menuitem', { name: /^放大/ })
   await zoomIn.waitFor()
+  expect(await page.getByRole('menuitem', { name: /大\s*110%/ }).locator('[data-selected="true"]').count()).toBe(1)
   const rows = await page.locator('[role=menuitem]').evaluateAll(items => items.map(item => ({ text: item.textContent, disabled: item.getAttribute('aria-disabled') === 'true' || item.hasAttribute('disabled') })))
   const row = name => rows.find(entry => entry.text.startsWith(name))
   expect(row('放大')).toMatchObject({ disabled: false })
@@ -57,7 +67,20 @@ it('zooms the whole interface from the account menu and Command +, - and 0, like
   expect(row('实际大小')).toMatchObject({ disabled: false })
   expect(row('实际大小').text).toContain('0')
   await page.screenshot({ path: join(artifacts, 'menu.png') })
-  await zoomIn.click()
+  await page.getByRole('menuitem', { name: /小\s*91%/ }).click()
+  await expect.poll(zoomFactor).toBeCloseTo(1.1 ** -1)
+  await profile.click()
+  expect(await page.getByTestId('account-zoom-summary').textContent()).toBe('小 · 91%')
+  await page.getByRole('menuitem', { name: /界面缩放/ }).hover()
+  await page.getByRole('menuitem', { name: /^放大/ }).click()
+  await expect.poll(zoomFactor).toBeCloseTo(1)
+  await profile.click()
+  await page.getByRole('menuitem', { name: /界面缩放/ }).hover()
+  await page.getByRole('menuitem', { name: /大\s*110%/ }).click()
+  await expect.poll(zoomFactor).toBeCloseTo(1.1)
+  await profile.click()
+  await page.getByRole('menuitem', { name: /界面缩放/ }).hover()
+  await page.getByRole('menuitem', { name: /^放大/ }).click()
   await expect.poll(zoomFactor).toBeCloseTo(1.21)
 
   // The keys step the zoom in order; DSH's text-size handler sees them as already handled.
@@ -71,12 +94,14 @@ it('zooms the whole interface from the account menu and Command +, - and 0, like
   await expect.poll(zoomFactor).toBeCloseTo(1.21)
   await page.keyboard.press('Meta+Digit0')
   await expect.poll(zoomFactor).toBeCloseTo(1)
-  expect(await page.evaluate(() => window.__zoomCalls)).toEqual(['get', 'in', 'out', 'in', 'reset'])
+  expect(await page.evaluate(() => window.__zoomCalls)).toEqual(['get', 'set:-1', 'in', 'set:1', 'in', 'out', 'in', 'reset'])
 
-  // At actual size the reset row is disabled.
+  // At actual size the reset row is disabled and summary displays 标准 · 100%.
   await profile.click()
-  await page.getByRole('menuitem', { name: '界面缩放' }).hover()
+  expect(await page.getByTestId('account-zoom-summary').textContent()).toBe('标准 · 100%')
+  await page.getByRole('menuitem', { name: /界面缩放/ }).hover()
   await page.getByRole('menuitem', { name: /^实际大小/ }).waitFor()
+  expect(await page.getByRole('menuitem', { name: /标准\s*100%/ }).locator('[data-selected="true"]').count()).toBe(1)
   expect(await page.getByRole('menuitem', { name: /^实际大小/ }).evaluate(item => item.getAttribute('aria-disabled') === 'true' || item.hasAttribute('disabled'))).toBe(true)
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')

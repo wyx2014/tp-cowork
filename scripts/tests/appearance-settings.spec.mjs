@@ -23,7 +23,34 @@ it('moves appearance out of General and persists theme and independent font sett
   onTestFinished(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })
   // Existing profiles have finished the first-run guide; first-run-guide.spec.mjs covers it.
-  await page.addInitScript(() => localStorage.setItem('tpcowork.first-run-guide.v2', 'done'))
+  await page.addInitScript(() => {
+    localStorage.setItem('tpcowork.first-run-guide.v2', 'done')
+    const readZoom = () => {
+      const saved = Number(localStorage.getItem('__tpcowork_test_zoom_level'))
+      return Number.isFinite(saved) ? saved : 0
+    }
+    const writeZoom = level => localStorage.setItem('__tpcowork_test_zoom_level', String(level))
+    window.dshDesktop = {
+      tpcoworkHub: {
+        state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'appearance-fixture', username: 'fixture' } }),
+        subscribe: () => () => {},
+      },
+      browserAutomation: {
+        version: 1,
+        subscribe: () => () => {},
+        request: async (op, payload) => {
+          if (op !== 'windowZoom') throw new Error(`unexpected ${op}`)
+          let level = readZoom()
+          if (payload?.action === 'reset') level = 0
+          else if (payload?.action === 'in') level = Math.min(5, level + 1)
+          else if (payload?.action === 'out') level = Math.max(-3, level - 1)
+          else if (payload?.action === 'set') level = Math.max(-3, Math.min(5, Math.round(Number(payload.level))))
+          writeZoom(level)
+          return { level, min: -3, max: 5 }
+        },
+      },
+    }
+  })
   page.setDefaultTimeout(20000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
@@ -53,35 +80,29 @@ it('moves appearance out of General and persists theme and independent font sett
   await code.fill('14')
   await code.press('Enter')
   await page.waitForFunction(() => document.body.style.getPropertyValue('--dsh-code-font-size') === '14px')
-  // 界面字号 moves all interface text by the same pixels, as in the reference product; icons, layout and code keep theirs.
-  const uiSize = dialog.getByRole('spinbutton', { name: '界面字号', exact: true })
-  expect(await uiSize.inputValue()).toBe('14')
-  const navigation = dialog.getByRole('button', { name: '外观', exact: true })
-  const measure = () => navigation.evaluate(node => ({ text: getComputedStyle(node).fontSize, icon: node.querySelector('svg').getBoundingClientRect().width,
-    title: getComputedStyle(node.closest('[role=dialog]').querySelector('[class*="options"]'), '::before').fontSize }))
-  const base = await measure()
-  expect(base).toMatchObject({ text: '14px', title: '30px' })
-  await uiSize.fill('18')
-  await uiSize.press('Enter')
-  await page.waitForFunction(() => document.body.style.getPropertyValue('--dsh-content-font-size') === '18px')
-  expect(await measure()).toEqual({ text: '18px', icon: base.icon, title: '34px' })
+  const terminal = dialog.getByRole('spinbutton', { name: '终端字号', exact: true })
+  await terminal.fill('15')
+  await terminal.press('Enter')
+  await page.waitForFunction(() => document.body.style.getPropertyValue('--dsh-terminal-font-size') === '15px')
+  // 界面字号 is removed; Appearance shares whole-window 界面缩放 with the account menu and onboarding.
+  expect(await dialog.getByRole('spinbutton', { name: '界面字号' }).count()).toBe(0)
+  const zoomBtn = dialog.getByTestId('appearance-zoom-selector')
+  expect(await zoomBtn.innerText()).toBe('标准 · 100%')
+  await zoomBtn.click()
+  await page.getByRole('menuitem', { name: '小 · 91%', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue('--tpcowork-zoom')))).toBeCloseTo(1.1 ** -1)
+  expect(await zoomBtn.innerText()).toBe('小 · 91%')
+  await zoomBtn.click()
+  await page.getByRole('menuitem', { name: '标准 · 100%', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue('--tpcowork-zoom')))).toBeCloseTo(1)
   expect(await page.evaluate(() => document.body.style.getPropertyValue('--dsh-code-font-size'))).toBe('14px')
-  await page.screenshot({ path: join(artifacts, 'interface-font-18.png'), fullPage: true })
-  // The reference product's 12–20px range.
-  await uiSize.fill('22')
-  await uiSize.press('Enter')
-  expect(await uiSize.inputValue()).toBe('18')
-  await uiSize.fill('14')
-  await uiSize.press('Enter')
-  await page.waitForFunction(() => document.body.style.getPropertyValue('--dsh-content-font-size') === '14px')
-  expect(await measure()).toEqual(base)
   await dialog.getByRole('button', { name: '界面主题', exact: true }).click()
   await page.getByRole('menuitem', { name: '浅色', exact: true }).click()
   await page.waitForFunction(() => !document.body.hasAttribute('data-ds-dark-theme'))
   await mkdir(artifacts, { recursive: true })
   const footer = dialog.locator('.tpcowork-settings-footer')
   expect(await footer.getByRole('button', { name: '设置', exact: true }).isVisible()).toBe(true)
-  expect(await footer.innerText()).toContain('连接使用')
+  expect(await footer.innerText()).toContain('fixture')
   const settingsFooter = await footer.evaluate(node => {
     const avatar = node.querySelector('.tpcowork-profile-avatar').getBoundingClientRect()
     const gear = node.querySelector('.tpcowork-settings-button').getBoundingClientRect()
@@ -109,6 +130,7 @@ it('moves appearance out of General and persists theme and independent font sett
   await page.reload()
   await open()
   expect(await dialog.getByRole('spinbutton', { name: '代码字号', exact: true }).inputValue()).toBe('14')
+  expect(await dialog.getByRole('spinbutton', { name: '终端字号', exact: true }).inputValue()).toBe('15')
   expect(await dialog.getByRole('button', { name: '界面主题', exact: true }).innerText()).toBe('浅色')
   const icon = dialog.getByRole('button', { name: '外观', exact: true }).locator('svg')
   expect(await icon.getAttribute('data-tpcowork-nav-icon')).toBe('appearance')

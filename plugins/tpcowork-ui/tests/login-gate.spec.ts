@@ -261,9 +261,8 @@ it('hands off immersive titlebar and #root locking seamlessly from LoginGate to 
         t: (key: string) => labels[key] ?? key,
         useGuide,
         finish: guideState.finish,
-        theme: { ...noopStore({ preference: 'light', active: { colorScheme: 'light' }, fontSizes: { text: 14 } }), choose: () => {}, chooseFontSize: () => {} },
-        preferences: noopStore({ followSystemLanguage: false }),
-        locale: { ...noopStore({ active: 'zh-CN', locales: [{ id: 'zh-CN', label: '中文' }] }), choose: () => {} },
+        theme: { ...noopStore({ preference: 'light', active: { colorScheme: 'light' } }), choose: () => {} },
+        locale: { ...noopStore({ active: 'zh-CN', preference: 'zh-CN', locales: [{ id: 'zh-CN', label: '中文' }] }), choose: () => {} },
       }),
       React.createElement(LoginGate, {
         account,

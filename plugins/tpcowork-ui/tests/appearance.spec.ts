@@ -13,6 +13,8 @@ import { en as commonEn } from '../../../../deepseek-harness/packages/client/loc
 import { makeTranslate } from '../../../../deepseek-harness/packages/test-support/client-runtime/src/index.ts'
 import { upstreamStyles } from '../src/upstream-styles.js'
 import { upstreamCss } from '../src/upstream-css.js'
+import { installAppearanceSettings, resetLegacyTextFontSize } from '../src/appearance-settings.js'
+import { act, fireEvent } from '@testing-library/react'
 
 vi.mock('../../../../deepseek-harness/packages/client/ui-conversation/src/client/skeleton/HeroShell.module.css', async () => {
   const { readFile } = await import('node:fs/promises')
@@ -195,4 +197,82 @@ it.each([['input', 'card'], ['input', 'hero'], ['sidebar', 'collapsed']])('fails
   const changed = structuredClone(maps)
   delete changed[module][local]
   expect(() => upstreamStyles(changed)).toThrow(`${module}.${local} is missing`)
+})
+
+it('omits interface font size from Appearance, keeps code/terminal sizes, and shares windowZoom', () => {
+  const zh = JSON.parse(readFileSync(resolve(import.meta.dirname, '../locale/zh.json'), 'utf8')).ui
+  let themeState = {
+    preference: 'light',
+    fontSizes: { text: 14, code: 12, terminal: 13 },
+    fontFamilies: { text: '', code: '', terminal: '' },
+  }
+  const themeListeners = new Set<() => void>()
+  let zoomState = { available: true, level: -1, min: -3, max: 5 }
+  const zoomListeners = new Set<() => void>()
+  const zoom = {
+    source: {
+      getSnapshot: () => zoomState,
+      subscribe: (fn: () => void) => { zoomListeners.add(fn); return () => zoomListeners.delete(fn) },
+    },
+    run: vi.fn((action: string, level?: number) => {
+      if (action === 'set' && typeof level === 'number') zoomState = { ...zoomState, level }
+      else if (action === 'reset') zoomState = { ...zoomState, level: 0 }
+      act(() => { for (const fn of zoomListeners) fn() })
+    }),
+  }
+  let AppearanceComp: React.FunctionComponent | undefined
+  const ctx = {
+    locale: { bind: () => (key: string) => zh[key] ?? key },
+    on: (_event: string, fn: () => void) => { themeListeners.add(fn); return () => themeListeners.delete(fn) },
+    theme: {
+      getTheme: () => themeState,
+      setTheme: (mode: string) => { themeState = { ...themeState, preference: mode }; act(() => { for (const fn of themeListeners) fn() }) },
+      setFontSize: vi.fn((role: 'code' | 'terminal', value: number) => {
+        themeState = { ...themeState, fontSizes: { ...themeState.fontSizes, [role]: value } }
+        act(() => { for (const fn of themeListeners) fn() })
+      }),
+      setFontFamily: vi.fn(),
+    },
+    slots: {
+      inject: (_slot: string, fn: () => () => void) => fn(),
+      register: (options: { name: string; id: string }, component: React.FunctionComponent) => {
+        if (options.name === 'settings.section' && options.id === 'appearance') AppearanceComp = component
+        return () => {}
+      },
+    },
+  }
+  installAppearanceSettings(ctx, React, primitives, zoom, (action: string) => ({ in: ['⌘', '='], out: ['⌘', '-'], reset: ['⌘', '0'] }[action]))
+  const view = render(React.createElement(AppearanceComp!))
+  expect(view.queryByRole('spinbutton', { name: '界面字号' })).toBeNull()
+  expect(view.getByRole('spinbutton', { name: '代码字号' })).toBeTruthy()
+  expect(view.getByRole('spinbutton', { name: '终端字号' })).toBeTruthy()
+  const zoomBtn = view.getByTestId('appearance-zoom-selector')
+  expect(zoomBtn.textContent).toContain('小 · 91%')
+  fireEvent.click(zoomBtn)
+  fireEvent.click(view.getByRole('menuitem', { name: '大 · 110%' }))
+  expect(zoom.run).toHaveBeenCalledWith('set', 1)
+  expect(view.getByTestId('appearance-zoom-selector').textContent).toContain('大 · 110%')
+})
+
+it('resets legacy ui-theme.fontSize overrides without touching codeFontSize or terminalFontSize', () => {
+  const listeners = new Set<() => void>()
+  let snap: { status: string; writable: boolean; value: Record<string, number>; user: Record<string, number>; base: Record<string, number> } = {
+    status: 'ready', writable: true, value: { fontSize: 18, codeFontSize: 14, terminalFontSize: 16 }, user: { fontSize: 18, codeFontSize: 14, terminalFontSize: 16 }, base: {},
+  }
+  const unset = vi.fn(async (field: string) => {
+    delete snap.user[field]
+    snap = { ...snap, value: { ...snap.value, [field]: 14 } }
+    for (const fn of listeners) fn()
+    return true
+  })
+  const set = vi.fn(async () => true)
+  const dispose = resetLegacyTextFontSize({
+    get: () => ({ getSnapshot: () => snap, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) }, unset, set }),
+  })
+  expect(unset).toHaveBeenCalledTimes(1)
+  expect(unset).toHaveBeenCalledWith('fontSize')
+  expect(set).not.toHaveBeenCalled()
+  expect(snap.value.codeFontSize).toBe(14)
+  expect(snap.value.terminalFontSize).toBe(16)
+  dispose()
 })

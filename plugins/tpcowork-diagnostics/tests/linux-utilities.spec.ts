@@ -42,6 +42,9 @@ it('keeps browser automation and guest attachment disabled', async () => {
 it('retains whole-window zoom and its saved level without a browser', async () => {
   const { utilities, options, factor } = await setup()
   expect(await utilities.request('windowZoom', { action: 'get' })).toMatchObject({ level: 0 })
+  expect(await utilities.request('windowZoom', { action: 'set', level: -1 })).toMatchObject({ level: -1 })
+  expect(factor).toHaveBeenLastCalledWith(1.1 ** -1)
+  expect(await utilities.request('windowZoom', { action: 'in' })).toMatchObject({ level: 0 })
   expect(await utilities.request('windowZoom', { action: 'in' })).toMatchObject({ level: 1 })
   expect(factor).toHaveBeenLastCalledWith(1.1)
   expect(JSON.parse(await readFile(join(options.userData, 'tpcowork-zoom.json'), 'utf8'))).toEqual({ level: 1 })

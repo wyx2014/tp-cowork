@@ -163,3 +163,70 @@ it('hides the usage entry when its provider is not installed', async () => {
   fireEvent.click(screen.getByRole('button', { name: /账号菜单/ }))
   expect(screen.queryByRole('menuitem', { name: '使用统计' })).toBeNull()
 })
+
+it('shows current zoom summary, preset checkmarks, and step actions synchronized with windowZoom', async () => {
+  let zoomState = { available: true, level: -1, min: -3, max: 5 }
+  const zoomListeners = new Set<() => void>()
+  const setZoomState = (level: number) => {
+    zoomState = { ...zoomState, level }
+    act(() => { for (const listener of zoomListeners) listener() })
+  }
+  const runZoom = vi.fn((action: string, level?: number) => {
+    if (action === 'set' && typeof level === 'number') setZoomState(level)
+    else if (action === 'in') setZoomState(Math.min(5, zoomState.level + 1))
+    else if (action === 'out') setZoomState(Math.max(-3, zoomState.level - 1))
+    else if (action === 'reset') setZoomState(0)
+  })
+  const useWindowZoom = <T,>(selector: (state: typeof zoomState) => T) => selector(React.useSyncExternalStore(
+    fn => { zoomListeners.add(fn); return () => zoomListeners.delete(fn) },
+    () => zoomState,
+  ))
+  const useTpcoworkHub = <T,>(selector: (state: TpcoworkHubAccountState) => T) => selector(signedIn)
+  const useInterfacePreferences = <T,>(selector: (state: { locales: { id: string; label: string }[]; localePreference: string; themePreference: string }) => T) =>
+    selector({ locales: [{ id: 'zh', label: '中文' }], localePreference: 'system', themePreference: 'light' })
+
+  render(React.createElement(SettingsLauncher, {
+    wide: true, openSettings: vi.fn(), openUsage: vi.fn(() => true), usageAvailable: () => true,
+    useInterfacePreferences, setInterfacePreference: vi.fn(), refreshPreferences: vi.fn(),
+    useTpcoworkHub, startSignIn: vi.fn(), cancelSignIn: vi.fn(), signOut: vi.fn(), refreshAccount: vi.fn(),
+    useWindowZoom, runZoom, zoomKeys: (action: string) => ({ in: ['⌘', '='], out: ['⌘', '-'], reset: ['⌘', '0'] }[action]),
+    t,
+  }))
+
+  const trigger = screen.getByRole('button', { name: /账号菜单/ })
+  fireEvent.click(trigger)
+  // At level -1 ("小"), summary is immediately visible on the parent menu item and "实际大小" is enabled.
+  expect(screen.getByTestId('account-zoom-summary').textContent).toBe('小 · 91%')
+  expect(screen.getByTestId('account-zoom-summary').getAttribute('data-zoom-level')).toBe('-1')
+  fireEvent.click(screen.getByRole('menuitem', { name: /界面缩放/ }))
+  expect(screen.getByRole('menuitem', { name: /小\s*91%/ }).querySelector('[data-selected=true]')).toBeTruthy()
+  expect(screen.getByRole('menuitem', { name: /标准\s*100%/ }).querySelector('[data-selected=true]')).toBeNull()
+  expect(screen.getByRole('menuitem', { name: /^实际大小/ }).hasAttribute('disabled')).toBe(false)
+
+  // Selecting "大" invokes runZoom('set', 1) and updates the summary + checkmark.
+  fireEvent.click(screen.getByRole('menuitem', { name: /大\s*110%/ }))
+  expect(runZoom).toHaveBeenLastCalledWith('set', 1)
+  fireEvent.click(trigger)
+  expect(screen.getByTestId('account-zoom-summary').textContent).toBe('大 · 110%')
+  fireEvent.click(screen.getByRole('menuitem', { name: /界面缩放/ }))
+  expect(screen.getByRole('menuitem', { name: /大\s*110%/ }).querySelector('[data-selected=true]')).toBeTruthy()
+
+  // Custom non-preset level (+2 -> 121%) shows percentage without falsely checking any preset.
+  fireEvent.click(screen.getByRole('menuitem', { name: /^放大/ }))
+  expect(runZoom).toHaveBeenLastCalledWith('in')
+  fireEvent.click(trigger)
+  expect(screen.getByTestId('account-zoom-summary').textContent).toBe('121%')
+  fireEvent.click(screen.getByRole('menuitem', { name: /界面缩放/ }))
+  for (const preset of [/小\s*91%/, /标准\s*100%/, /大\s*110%/]) {
+    expect(screen.getByRole('menuitem', { name: preset }).querySelector('[data-selected=true]')).toBeNull()
+  }
+
+  // Resetting returns to level 0 ("标准 · 100%") and disables "实际大小".
+  fireEvent.click(screen.getByRole('menuitem', { name: /^实际大小/ }))
+  expect(runZoom).toHaveBeenLastCalledWith('reset')
+  fireEvent.click(trigger)
+  expect(screen.getByTestId('account-zoom-summary').textContent).toBe('标准 · 100%')
+  fireEvent.click(screen.getByRole('menuitem', { name: /界面缩放/ }))
+  expect(screen.getByRole('menuitem', { name: /标准\s*100%/ }).querySelector('[data-selected=true]')).toBeTruthy()
+  expect(screen.getByRole('menuitem', { name: /^实际大小/ }).hasAttribute('disabled')).toBe(true)
+})

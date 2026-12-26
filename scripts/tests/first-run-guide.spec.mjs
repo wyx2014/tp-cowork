@@ -38,10 +38,31 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, locale: 'zh-CN' })
   onTestFinished(() => context.close())
   await context.addInitScript(() => {
-    window.dshDesktop = { tpcoworkHub: {
-      state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'setup-fixture', username: 'fixture' } }),
-      subscribe: () => () => {},
-    } }
+    const readZoom = () => {
+      const saved = Number(localStorage.getItem('__tpcowork_test_zoom_level'))
+      return Number.isFinite(saved) ? saved : 0
+    }
+    const writeZoom = level => localStorage.setItem('__tpcowork_test_zoom_level', String(level))
+    window.dshDesktop = {
+      tpcoworkHub: {
+        state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'setup-fixture', username: 'fixture' } }),
+        subscribe: () => () => {},
+      },
+      browserAutomation: {
+        version: 1,
+        subscribe: () => () => {},
+        request: async (op, payload) => {
+          if (op !== 'windowZoom') throw new Error(`unexpected ${op}`)
+          let level = readZoom()
+          if (payload?.action === 'reset') level = 0
+          else if (payload?.action === 'in') level = Math.min(5, level + 1)
+          else if (payload?.action === 'out') level = Math.max(-3, level - 1)
+          else if (payload?.action === 'set') level = Math.max(-3, Math.min(5, Math.round(Number(payload.level))))
+          writeZoom(level)
+          return { level, min: -3, max: 5 }
+        },
+      },
+    }
   })
   const page = await context.newPage()
   page.setDefaultTimeout(20000)
@@ -457,25 +478,25 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
   await waitForPassSettled(page)
 
-  // Back face has only Language, Theme, and Text size; work process is untouched.
+  // Back face has only Language, Theme, and Interface zoom; work process is untouched.
   const saved = ns => scaffold.ctx.settings.describe().find(row => row.ns === ns)?.value ?? {}
   const initialTranscriptView = saved('ui-chat').transcriptView
   expect(await guide.locator('.tpcowork-pass-prefs fieldset').count()).toBe(3)
   expect(await guide.getByRole('heading', { name: '搭档偏好' }).isVisible()).toBe(true)
-  expect(await guide.locator('[data-testid="guide-font-size-value"], .tpcowork-pass-pts, .tpcowork-pass-sizes').count()).toBe(0)
+  expect(await guide.getByTestId('guide-zoom-value').textContent()).toBe('100%')
   expect(await guide.getByTestId('guide-card-back').innerText()).not.toMatch(/\b\d+\s*px\b/i)
   const optionFontSizes = await guide.evaluate(el => {
     const read = selector => [...el.querySelectorAll(selector)].map(node => getComputedStyle(node).fontSize)
     return {
       language: read('input[name="tpcowork-guide-language"] + span'),
       theme: read('input[name="tpcowork-guide-theme"] + span'),
-      font: read('input[name="tpcowork-guide-font"] + span'),
+      zoom: read('input[name="tpcowork-guide-zoom"] + span'),
     }
   })
-  expect(optionFontSizes.font).toHaveLength(3)
-  expect(new Set(optionFontSizes.font).size).toBe(1)
-  expect(optionFontSizes.font[0]).toBe(optionFontSizes.theme[0])
-  expect(optionFontSizes.font[0]).toBe(optionFontSizes.language[0])
+  expect(optionFontSizes.zoom).toHaveLength(3)
+  expect(new Set(optionFontSizes.zoom).size).toBe(1)
+  expect(optionFontSizes.zoom[0]).toBe(optionFontSizes.theme[0])
+  expect(optionFontSizes.zoom[0]).toBe(optionFontSizes.language[0])
   await assertBackLayout('AI 办公搭档')
   await shot('2-back-light-zh')
 
@@ -513,19 +534,17 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   expect(await guide.getAttribute('data-theme-resolved')).toBe('dark')
   expect(await guide.getAttribute('data-guide-side')).toBe('back')
 
-  const startSizeBefore = await guide.getByTestId('guide-start').evaluate(el => parseFloat(getComputedStyle(el).fontSize))
-  await guide.locator('input[name="tpcowork-guide-font"][value="16"]').check()
-  await page.waitForFunction(() => document.body.style.getPropertyValue('--dsh-content-font-size') === '16px')
+  await guide.locator('input[name="tpcowork-guide-zoom"][value="1"]').check()
+  await expect.poll(() => page.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue('--tpcowork-zoom')))).toBeCloseTo(1.1)
+  expect(await guide.getByTestId('guide-zoom-value').textContent()).toBe('110%')
   expect(await guide.getByTestId('guide-card-back').innerText()).not.toMatch(/\b\d+\s*px\b/i)
-  const fontSizesAt16 = await guide.locator('input[name="tpcowork-guide-font"] + span').evaluateAll(
+  const zoomOptionSizes = await guide.locator('input[name="tpcowork-guide-zoom"] + span').evaluateAll(
     nodes => nodes.map(node => getComputedStyle(node).fontSize),
   )
-  expect(new Set(fontSizesAt16).size).toBe(1)
-  const startSizeAfter = await guide.getByTestId('guide-start').evaluate(el => parseFloat(getComputedStyle(el).fontSize))
-  expect(startSizeAfter).toBeGreaterThan(startSizeBefore)
+  expect(new Set(zoomOptionSizes).size).toBe(1)
   expect(await guide.getAttribute('data-guide-side')).toBe('back')
   await assertBackLayout('AI 办公搭档')
-  await shot('5-back-dark-zh-16px')
+  await shot('5-back-dark-zh-zoom-large')
 
   // Flip to front via Escape key in dark 16px mode.
   await page.keyboard.press('Escape')
@@ -594,14 +613,17 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await guide.waitFor({ state: 'detached' })
   expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v2'))).toBe('done')
 
-  // Reload goes straight into the real workspace with persisted dark theme and 16px font size.
+  // Reload goes straight into the real workspace with persisted dark theme and 110% window zoom.
   await page.reload()
   await page.getByRole('button', { name: '设置', exact: true }).waitFor()
   expect(await guide.count()).toBe(0)
-  expect(await page.evaluate(() => [
-    document.body.hasAttribute('data-ds-dark-theme'),
-    document.body.style.getPropertyValue('--dsh-content-font-size'),
-  ])).toEqual([true, '16px'])
+  await expect.poll(() => page.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue('--tpcowork-zoom')))).toBeCloseTo(1.1)
+  expect(await page.evaluate(() => document.body.hasAttribute('data-ds-dark-theme'))).toBe(true)
+
+  // Verify bottom-left account menu immediately displays "大 · 110%" in sync with onboarding.
+  await page.getByRole('button', { name: /账号菜单/ }).click()
+  expect(await page.getByTestId('account-zoom-summary').textContent()).toBe('大 · 110%')
+  await page.keyboard.press('Escape')
 
   // Reopen from General settings: verify front face & primary CTA reset to "配置 TP Cowork 偏好" in dark mode,
   // then directly tap the 3D badge to flip to back and verify CTA automatically switches to "和 TP Cowork 开工".
@@ -622,16 +644,20 @@ it('walks through the 3D partner pass onboarding, tests drag/flip/preferences/pe
   await assertStartButtonLayout('和 TP Cowork 开工', 'start')
   await shot('10-back-dark-zh-flipped')
   expect(await guide.locator('input[name="tpcowork-guide-theme"][value="dark"]').isChecked()).toBe(true)
-  expect(await guide.locator('input[name="tpcowork-guide-font"][value="16"]').isChecked()).toBe(true)
-  // Switch language to follow system and verify it persists after Skip.
+  expect(await guide.locator('input[name="tpcowork-guide-zoom"][value="1"]').isChecked()).toBe(true)
+  // Switch language to follow system and verify it clears locale.preference in sync with bottom-left account menu.
   await guide.locator('input[name="tpcowork-guide-language"][value="system"]').check()
+  await expect.poll(() => saved('locale').preference).toBeUndefined()
   expect(await guide.getAttribute('data-guide-side')).toBe('back')
   await guide.getByTestId('guide-skip').click()
   await guide.waitFor({ state: 'detached' })
-  expect(await page.evaluate(() => [
-    localStorage.getItem('tpcowork.first-run-guide.v2'),
-    localStorage.getItem('tpcowork-locale-system'),
-  ])).toEqual(['skipped', 'true'])
+  expect(await page.evaluate(() => localStorage.getItem('tpcowork.first-run-guide.v2'))).toBe('skipped')
+  await page.getByRole('button', { name: /账号菜单/ }).click()
+  await page.getByRole('menuitem', { name: '界面语言' }).hover()
+  await page.getByRole('menuitem', { name: '系统默认' }).waitFor()
+  expect(await page.getByRole('menuitem', { name: '系统默认' }).locator('[data-selected="true"]').count()).toBe(1)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
 
   // Under reduced motion: (a) initial open skips automatic entry drop with zero rAF,
   // (b) drag-down release rebounds past rest then settles with zero rAF,
@@ -1047,7 +1073,7 @@ it('coexists with LoginGate, stops idle animation frames once settled, and dismi
   }
 })
 
-it('shows the 3D partner pass once to upgraded signed-in v1 users, preserves existing dark/custom-font preferences, and restores workspace cleanly', async () => {
+it('shows the 3D partner pass once to upgraded signed-in v1 users, preserves existing dark/custom-zoom preferences, and restores workspace cleanly', async () => {
   const hooks = registerHooks({ resolve(specifier, context, next) {
     return next(specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier, context)
   } })
@@ -1061,10 +1087,31 @@ it('shows the 3D partner pass once to upgraded signed-in v1 users, preserves exi
   const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, locale: 'zh-CN' })
   onTestFinished(() => context.close())
   await context.addInitScript(() => {
-    window.dshDesktop = { tpcoworkHub: {
-      state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'legacy-upgrade-fixture', username: 'fixture' } }),
-      subscribe: () => () => {},
-    } }
+    const readZoom = () => {
+      const saved = Number(localStorage.getItem('__tpcowork_test_zoom_level'))
+      return Number.isFinite(saved) ? saved : 0
+    }
+    const writeZoom = level => localStorage.setItem('__tpcowork_test_zoom_level', String(level))
+    window.dshDesktop = {
+      tpcoworkHub: {
+        state: async () => ({ status: 'signed_in', phase: 'idle', user: { id: 'legacy-upgrade-fixture', username: 'fixture' } }),
+        subscribe: () => () => {},
+      },
+      browserAutomation: {
+        version: 1,
+        subscribe: () => () => {},
+        request: async (op, payload) => {
+          if (op !== 'windowZoom') throw new Error(`unexpected ${op}`)
+          let level = readZoom()
+          if (payload?.action === 'reset') level = 0
+          else if (payload?.action === 'in') level = Math.min(5, level + 1)
+          else if (payload?.action === 'out') level = Math.max(-3, level - 1)
+          else if (payload?.action === 'set') level = Math.max(-3, Math.min(5, Math.round(Number(payload.level))))
+          writeZoom(level)
+          return { level, min: -3, max: 5 }
+        },
+      },
+    }
   })
   const page = await context.newPage()
   page.setDefaultTimeout(20000)
@@ -1072,7 +1119,7 @@ it('shows the 3D partner pass once to upgraded signed-in v1 users, preserves exi
   page.on('pageerror', error => errors.push(error.message))
   await mkdir(artifacts, { recursive: true })
 
-  // Step 1: Establish an existing profile with Dark theme and a non-preset 18px UI font size.
+  // Step 1: Establish an existing profile with Dark theme and a non-preset +2 (121%) zoom level.
   await page.goto(scaffold.authenticatedUrl)
   const guide = page.locator('.tpcowork-guide[role="dialog"]')
   await guide.waitFor()
@@ -1085,12 +1132,11 @@ it('shows the 3D partner pass once to upgraded signed-in v1 users, preserves exi
   await settings.getByRole('button', { name: '界面主题', exact: true }).click()
   await page.getByRole('menuitem', { name: '深色', exact: true }).click()
   await page.waitForFunction(() => document.body.hasAttribute('data-ds-dark-theme'))
-  const uiSize = settings.getByRole('spinbutton', { name: '界面字号', exact: true })
-  await uiSize.fill('18')
-  await uiSize.press('Enter')
-  await page.waitForFunction(() => document.body.style.getPropertyValue('--dsh-content-font-size') === '18px')
   await settings.getByRole('button', { name: '返回工作区', exact: true }).click()
   await settings.waitFor({ state: 'hidden' })
+  await page.keyboard.press('Meta+Equal')
+  await page.keyboard.press('Meta+Equal')
+  await expect.poll(() => page.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue('--tpcowork-zoom')))).toBeCloseTo(1.21)
 
   // Step 2: Simulate upgrading from a legacy v1 release (only v1='done', no v2) on Windows/Linux titlebar.
   await page.evaluate(() => {
@@ -1125,7 +1171,7 @@ it('shows the 3D partner pass once to upgraded signed-in v1 users, preserves exi
   await page.screenshot({ path: join(artifacts, 'upgrade-1-front-dark.png') })
 
   // Step 2b: Click primary "配置 TP Cowork 偏好" CTA to flip to back without closing, verify CTA switches to
-  // "和 TP Cowork 开工", and verify existing dark theme & non-preset 18px font size are reflected untouched.
+  // "和 TP Cowork 开工", and verify existing dark theme & non-preset +2 (121%) zoom are reflected untouched.
   await guide.getByTestId('guide-start').click()
   await page.mouse.move(10, 10)
   await expect.poll(() => guide.getAttribute('data-guide-side')).toBe('back')
@@ -1134,40 +1180,39 @@ it('shows the 3D partner pass once to upgraded signed-in v1 users, preserves exi
   expect(await guide.getByTestId('guide-start').innerText()).toBe('和 TP Cowork 开工')
   expect(await guide.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('start')
   expect(await guide.locator('input[name="tpcowork-guide-theme"][value="dark"]').isChecked()).toBe(true)
-  expect(await guide.locator('input[name="tpcowork-guide-font"]').evaluateAll(
+  expect(await guide.getByTestId('guide-zoom-value').textContent()).toBe('121%')
+  expect(await guide.locator('input[name="tpcowork-guide-zoom"]').evaluateAll(
     inputs => inputs.every(input => !input.checked),
   )).toBe(true)
-  await page.screenshot({ path: join(artifacts, 'upgrade-2-back-dark-18px.png') })
+  await page.screenshot({ path: join(artifacts, 'upgrade-2-back-dark-zoom-121.png') })
 
-  // Complete without touching any radio; verify v2 persists, immersive titlebar restores, and dark + 18px remain intact.
+  // Complete without touching any radio; verify v2 persists, immersive titlebar restores, and dark + 121% remain intact.
   await guide.getByTestId('guide-start').click()
   await guide.waitFor({ state: 'detached' })
   expect(await page.evaluate(() => ({
     v2: localStorage.getItem('tpcowork.first-run-guide.v2'),
     dark: document.body.hasAttribute('data-ds-dark-theme'),
-    fontSize: document.body.style.getPropertyValue('--dsh-content-font-size'),
+    zoomLevel: localStorage.getItem('__tpcowork_test_zoom_level'),
     immersive: document.documentElement.hasAttribute('data-windows-titlebar-immersive'),
     overlayBg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-bg'),
     overlayFg: document.documentElement.style.getPropertyValue('--dsh-windows-titlebar-overlay-fg'),
   }))).toEqual({
     v2: 'done',
     dark: true,
-    fontSize: '18px',
+    zoomLevel: '2',
     immersive: false,
     overlayBg: '',
     overlayFg: '',
   })
   await page.getByRole('button', { name: '设置', exact: true }).waitFor()
-  await page.screenshot({ path: join(artifacts, 'upgrade-3-home-restored-dark-18px.png') })
+  await page.screenshot({ path: join(artifacts, 'upgrade-3-home-restored-dark-zoom-121.png') })
 
-  // Reloading again must NOT re-open the guide and must retain dark theme + 18px font size.
+  // Reloading again must NOT re-open the guide and must retain dark theme + 121% zoom.
   await page.reload()
   await page.getByRole('button', { name: '设置', exact: true }).waitFor()
   expect(await guide.count()).toBe(0)
-  expect(await page.evaluate(() => [
-    document.body.hasAttribute('data-ds-dark-theme'),
-    document.body.style.getPropertyValue('--dsh-content-font-size'),
-  ])).toEqual([true, '18px'])
+  await expect.poll(() => page.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue('--tpcowork-zoom')))).toBeCloseTo(1.21)
+  expect(await page.evaluate(() => document.body.hasAttribute('data-ds-dark-theme'))).toBe(true)
 
   // Also verify v1='skipped' -> one-step Skip from initial front shows once, preserves preferences, and never auto-opens again.
   await page.evaluate(() => {
@@ -1184,8 +1229,8 @@ it('shows the 3D partner pass once to upgraded signed-in v1 users, preserves exi
   expect(await page.evaluate(() => [
     localStorage.getItem('tpcowork.first-run-guide.v2'),
     document.body.hasAttribute('data-ds-dark-theme'),
-    document.body.style.getPropertyValue('--dsh-content-font-size'),
-  ])).toEqual(['skipped', true, '18px'])
+    localStorage.getItem('__tpcowork_test_zoom_level'),
+  ])).toEqual(['skipped', true, '2'])
   await page.reload()
   await page.getByRole('button', { name: '设置', exact: true }).waitFor()
   expect(await guide.count()).toBe(0)
