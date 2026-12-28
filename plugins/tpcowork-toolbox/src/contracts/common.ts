@@ -38,6 +38,7 @@ export interface ToolboxDescription {
   modules: { skills: boolean; mcp: boolean; teams: boolean; installer: boolean; tpcoworkhub: boolean }
   defaultMcpIds: string[]
   userSkillsDirectory?: string | undefined
+  imageExtractReady?: boolean | undefined
 }
 export interface ToolboxApi {
   describe(): Promise<ToolboxDescription>

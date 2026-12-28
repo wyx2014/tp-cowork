@@ -176,7 +176,7 @@ export function applyNativeTools(ctx: Context, config: NativeOptions): void {
     execute: (args, exec) => sendCall(ctx, args, exec.signal, config),
   }))
   if (!ctx.tools.get('extract_image')) ctx.tools.register(defineTool({
-    name: 'extract_image', description: 'Extract text, tables and requested fields from a user-provided image through the configured managed multimodal service.',
+    name: 'extract_image', description: 'Extract text, tables, visual details, and requested fields from a user-provided image through the configured managed multimodal service. When a user message contains an uploaded image file handle path (such as a saved .png/.jpg/.jpeg/.webp/.gif copy for a text-only model), call extract_image with that path to inspect the image.',
     parameters: { image_path: { type: 'string', required: true }, prompt: { type: 'string' } },
     output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
     isConcurrencySafe: () => true,

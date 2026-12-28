@@ -1,11 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-typert-registry'
 import type { Change, InstallerApi, McpApi, TpcoworkHubApi, SkillsApi, TeamsApi, ToolboxApi, ToolboxDescription } from './contracts/index.ts'
 import { defaultMcpPresets } from './presets.ts'
 import { hostContribution } from './remote.ts'
 import { watchChanges } from './changes.ts'
 import { Config, composeToolbox } from './composition.ts'
+import { nativeMissing } from './host/skills/native.ts'
 import { userSkillsDirectory } from './host/skills/user-directory.ts'
 import type { ToolboxSkills } from './host/skills/index.ts'
 import type { ToolboxTpcoworkHub } from './host/tpcoworkhub/index.ts'
@@ -35,18 +37,28 @@ export class ToolboxService extends TypertRemoteService implements ToolboxApi {
     await initialization.retry()
     return this.describe()
   }
+  private async isImageExtractReady(): Promise<boolean> {
+    if (!this.ctx.get('tools')?.get('extract_image')) return false
+    if (this.config.skills.disabledNames.get().includes('image-extract')) return false
+    try { return (await nativeMissing(this.ctx, 'image-extract', this.config.skills)).length === 0 }
+    catch { return false }
+  }
   async describe(): Promise<ToolboxDescription> {
+    const hasSkills = this.ctx.get('toolboxSkills') !== undefined
     return {
       contractVersion: 1,
       initialization: this.ctx.get('toolboxInitialization')?.describe() ?? { state: 'pending', issues: [] },
       modules: {
-        skills: this.ctx.get('toolboxSkills') !== undefined, mcp: this.ctx.get('toolboxMcp') !== undefined,
+        skills: hasSkills, mcp: this.ctx.get('toolboxMcp') !== undefined,
         teams: this.ctx.get('toolboxTeams') !== undefined && this.ctx.get('toolboxTasks') !== undefined,
         installer: this.ctx.get('toolboxInstaller') !== undefined,
         tpcoworkhub: this.ctx.get('toolboxTpcoworkHub') !== undefined,
       },
       defaultMcpIds: defaultMcpPresets.map(preset => preset.id),
-      ...(this.ctx.get('toolboxSkills') ? { userSkillsDirectory: userSkillsDirectory({ configured: this.config.skills.userRoot }) } : {}),
+      ...(hasSkills ? {
+        userSkillsDirectory: userSkillsDirectory({ configured: this.config.skills.userRoot }),
+        imageExtractReady: await this.isImageExtractReady(),
+      } : {}),
     }
   }
 }
