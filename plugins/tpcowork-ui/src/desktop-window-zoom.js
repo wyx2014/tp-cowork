@@ -39,19 +39,11 @@ export class WindowZoom {
     catch {}
   }
 
-  /** @param payload - `{ action: 'get' | 'in' | 'out' | 'reset' | 'set', level?: number }`. @returns the applied level and its bounds. */
+  /** @param payload - `{ action: 'get' | 'in' | 'out' | 'reset' }`. @returns the applied level and its bounds. */
   async request(payload) {
     const action = payload?.action ?? 'get';
-    if (!['get', 'in', 'out', 'reset', 'set'].includes(action)) throw new Error('Unknown zoom action');
-    let next = this.level;
-    if (action === 'reset') next = 0;
-    else if (action === 'in') next = clampZoom(this.level + 1);
-    else if (action === 'out') next = clampZoom(this.level - 1);
-    else if (action === 'set') {
-      const target = Number(payload?.level);
-      if (!Number.isFinite(target)) throw new Error('Invalid zoom level');
-      next = clampZoom(target);
-    }
+    if (!['get', 'in', 'out', 'reset'].includes(action)) throw new Error('Unknown zoom action');
+    const next = action === 'reset' ? 0 : clampZoom(this.level + (action === 'in' ? 1 : action === 'out' ? -1 : 0));
     const changed = next !== this.level;
     this.level = next;
     this.apply();

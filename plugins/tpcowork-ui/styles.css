@@ -220,11 +220,7 @@ html[data-windows-titlebar]:has(body[data-tpcowork-ui] [data-sidebar-collapsed='
 .tpcowork-settings-menu[role='menu'] { min-width: 208px; max-width: min(280px, calc(100vw - 24px)); padding: 4px; }
 .tpcowork-settings-menu [role='menuitem'] { min-height: 36px; gap: 8px; padding: 7px 10px; border-radius: var(--dsw-radius-md, 8px); font-size: 13px; line-height: 20px; }
 .tpcowork-profile-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.tpcowork-profile-choice { display: inline-flex; align-items: baseline; gap: 6px; }
-.tpcowork-profile-percent { color: var(--dsw-alias-label-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
 .tpcowork-profile-detail { display: flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
-body[data-tpcowork-ui] [role='menu'] > [role='menuitem']:has([data-zoom-divider]) { position: relative; margin-top: 9px; }
-body[data-tpcowork-ui] [role='menu'] > [role='menuitem']:has([data-zoom-divider])::before { content: ''; position: absolute; left: 6px; right: 6px; top: -5px; height: 1px; background: var(--dsw-alias-border-l3); pointer-events: none; }
 .tpcowork-profile-header { display: flex; align-items: center; gap: 8px; padding: 6px 2px; color: var(--dsw-alias-label-primary); }
 .tpcowork-profile-identity { flex: 1; min-width: 0; }
 .tpcowork-profile-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
@@ -1557,7 +1553,7 @@ body[data-tpcowork-ui] .tpcowork-pass-back-head {
   align-items: center;
   justify-content: space-between;
   min-height: 30px;
-  margin-top: 8px;
+  margin-top: 12px;
   flex: none;
 }
 body[data-tpcowork-ui] .tpcowork-pass-back-head h2 {
@@ -1575,12 +1571,12 @@ body[data-tpcowork-ui] .tpcowork-pass-back-head svg {
 body[data-tpcowork-ui] .tpcowork-pass-prefs {
   position: relative;
   display: grid;
-  gap: 14px;
-  margin-top: 15px;
+  gap: 24px;
+  margin-top: 32px;
 }
 body[data-tpcowork-ui] .tpcowork-pass-prefs[data-compact="true"] {
-  gap: 9px;
-  margin-top: 10px;
+  gap: 16px;
+  margin-top: 20px;
 }
 body[data-tpcowork-ui] .tpcowork-pass-prefs fieldset {
   border: 0;
@@ -1600,19 +1596,12 @@ body[data-tpcowork-ui] .tpcowork-pass-prefs legend {
   font-size: calc(12.5px + (var(--tpcowork-pass-card-fz) - 14px) * 0.5);
   font-weight: 590;
   color: var(--tpcowork-pass-navy, #142b56);
-  margin-bottom: 5px;
+  margin-bottom: 8px;
 }
 body[data-tpcowork-ui] .tpcowork-pass-prefs legend svg {
   width: 15px;
   height: 15px;
   color: var(--tpcowork-pass-textblue, #29466f);
-}
-body[data-tpcowork-ui] .tpcowork-pass-zoom-value {
-  margin-left: auto;
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--tpcowork-pass-back-muted, #5673a0);
 }
 body[data-tpcowork-ui] .tpcowork-pass-options {
   display: grid;
@@ -1626,13 +1615,13 @@ body[data-tpcowork-ui] .tpcowork-pass-options {
 }
 body[data-tpcowork-ui] .tpcowork-pass-options label {
   position: relative;
-  height: 34px;
+  height: 38px;
   cursor: pointer;
   touch-action: manipulation;
   min-width: 0;
 }
 body[data-tpcowork-ui] .tpcowork-pass-prefs[data-compact="true"] .tpcowork-pass-options label {
-  height: 30px;
+  height: 34px;
 }
 body[data-tpcowork-ui] .tpcowork-pass-options input {
   appearance: none;

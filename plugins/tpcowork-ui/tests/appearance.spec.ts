@@ -14,7 +14,7 @@ import { makeTranslate } from '../../../../deepseek-harness/packages/test-suppor
 import { upstreamStyles } from '../src/upstream-styles.js'
 import { upstreamCss } from '../src/upstream-css.js'
 import { installAppearanceSettings, resetLegacyTextFontSize } from '../src/appearance-settings.js'
-import { act, fireEvent } from '@testing-library/react'
+import { act } from '@testing-library/react'
 
 vi.mock('../../../../deepseek-harness/packages/client/ui-conversation/src/client/skeleton/HeroShell.module.css', async () => {
   const { readFile } = await import('node:fs/promises')
@@ -199,7 +199,7 @@ it.each([['input', 'card'], ['input', 'hero'], ['sidebar', 'collapsed']])('fails
   expect(() => upstreamStyles(changed)).toThrow(`${module}.${local} is missing`)
 })
 
-it('omits interface font size from Appearance, keeps code/terminal sizes, and shares windowZoom', () => {
+it('omits interface font size and interface zoom from Appearance while keeping theme, conversation font, and code/terminal sizes', () => {
   const zh = JSON.parse(readFileSync(resolve(import.meta.dirname, '../locale/zh.json'), 'utf8')).ui
   let themeState = {
     preference: 'light',
@@ -207,19 +207,6 @@ it('omits interface font size from Appearance, keeps code/terminal sizes, and sh
     fontFamilies: { text: '', code: '', terminal: '' },
   }
   const themeListeners = new Set<() => void>()
-  let zoomState = { available: true, level: -1, min: -3, max: 5 }
-  const zoomListeners = new Set<() => void>()
-  const zoom = {
-    source: {
-      getSnapshot: () => zoomState,
-      subscribe: (fn: () => void) => { zoomListeners.add(fn); return () => zoomListeners.delete(fn) },
-    },
-    run: vi.fn((action: string, level?: number) => {
-      if (action === 'set' && typeof level === 'number') zoomState = { ...zoomState, level }
-      else if (action === 'reset') zoomState = { ...zoomState, level: 0 }
-      act(() => { for (const fn of zoomListeners) fn() })
-    }),
-  }
   let AppearanceComp: React.FunctionComponent | undefined
   const ctx = {
     locale: { bind: () => (key: string) => zh[key] ?? key },
@@ -241,17 +228,15 @@ it('omits interface font size from Appearance, keeps code/terminal sizes, and sh
       },
     },
   }
-  installAppearanceSettings(ctx, React, primitives, zoom, (action: string) => ({ in: ['⌘', '='], out: ['⌘', '-'], reset: ['⌘', '0'] }[action]))
+  installAppearanceSettings(ctx, React, primitives)
   const view = render(React.createElement(AppearanceComp!))
   expect(view.queryByRole('spinbutton', { name: '界面字号' })).toBeNull()
+  expect(view.queryByTestId('appearance-zoom-selector')).toBeNull()
+  expect(view.queryByText('界面缩放')).toBeNull()
+  expect(view.getByRole('button', { name: '界面主题' })).toBeTruthy()
+  expect(view.getByRole('textbox', { name: '聊天文字字体' })).toBeTruthy()
   expect(view.getByRole('spinbutton', { name: '代码字号' })).toBeTruthy()
   expect(view.getByRole('spinbutton', { name: '终端字号' })).toBeTruthy()
-  const zoomBtn = view.getByTestId('appearance-zoom-selector')
-  expect(zoomBtn.textContent).toContain('小 · 91%')
-  fireEvent.click(zoomBtn)
-  fireEvent.click(view.getByRole('menuitem', { name: '大 · 110%' }))
-  expect(zoom.run).toHaveBeenCalledWith('set', 1)
-  expect(view.getByTestId('appearance-zoom-selector').textContent).toContain('大 · 110%')
 })
 
 it('resets legacy ui-theme.fontSize overrides without touching codeFontSize or terminalFontSize', () => {

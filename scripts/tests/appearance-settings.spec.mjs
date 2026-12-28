@@ -40,11 +40,11 @@ it('moves appearance out of General and persists theme and independent font sett
         subscribe: () => () => {},
         request: async (op, payload) => {
           if (op !== 'windowZoom') throw new Error(`unexpected ${op}`)
+          if (!['get', 'in', 'out', 'reset'].includes(payload?.action ?? 'get')) throw new Error(`unexpected zoom action ${payload?.action}`)
           let level = readZoom()
           if (payload?.action === 'reset') level = 0
           else if (payload?.action === 'in') level = Math.min(5, level + 1)
           else if (payload?.action === 'out') level = Math.max(-3, level - 1)
-          else if (payload?.action === 'set') level = Math.max(-3, Math.min(5, Math.round(Number(payload.level))))
           writeZoom(level)
           return { level, min: -3, max: 5 }
         },
@@ -84,17 +84,10 @@ it('moves appearance out of General and persists theme and independent font sett
   await terminal.fill('15')
   await terminal.press('Enter')
   await page.waitForFunction(() => document.body.style.getPropertyValue('--dsh-terminal-font-size') === '15px')
-  // 界面字号 is removed; Appearance shares whole-window 界面缩放 with the account menu and onboarding.
+  // Neither 界面字号 nor 界面缩放 appears in Appearance; whole-window zoom lives in the account menu & shortcuts.
   expect(await dialog.getByRole('spinbutton', { name: '界面字号' }).count()).toBe(0)
-  const zoomBtn = dialog.getByTestId('appearance-zoom-selector')
-  expect(await zoomBtn.innerText()).toBe('标准 · 100%')
-  await zoomBtn.click()
-  await page.getByRole('menuitem', { name: '小 · 91%', exact: true }).click()
-  await expect.poll(() => page.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue('--tpcowork-zoom')))).toBeCloseTo(1.1 ** -1)
-  expect(await zoomBtn.innerText()).toBe('小 · 91%')
-  await zoomBtn.click()
-  await page.getByRole('menuitem', { name: '标准 · 100%', exact: true }).click()
-  await expect.poll(() => page.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue('--tpcowork-zoom')))).toBeCloseTo(1)
+  expect(await dialog.getByTestId('appearance-zoom-selector').count()).toBe(0)
+  expect(await dialog.getByText('界面缩放', { exact: true }).count()).toBe(0)
   expect(await page.evaluate(() => document.body.style.getPropertyValue('--dsh-code-font-size'))).toBe('14px')
   await dialog.getByRole('button', { name: '界面主题', exact: true }).click()
   await page.getByRole('menuitem', { name: '浅色', exact: true }).click()
