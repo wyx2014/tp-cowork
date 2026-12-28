@@ -191,3 +191,43 @@ it('ensureReady invokes the loader for signed_out/loading/unavailable, skips act
   controller.abort(new DOMException('Aborted', 'AbortError'))
   await expect(ctx.tpcoworkGateway.ensureReady?.(controller.signal)).rejects.toThrow()
 })
+
+it('forwards valid SkillHub vision inputModalities and conservatively defaults missing or invalid declarations to text-only', async () => {
+  const { ctx, catalog, mountDefaults } = await fixture()
+  await mountDefaults()
+  await ctx.tpcoworkGateway.configure({
+    quotaStatus: 'active',
+    apiKey: 'fixture-personal-gateway-key',
+    baseURL: 'https://gateway.example/v1',
+    models: [
+      { id: 'vision-pair', name: 'Vision Pair', inputModalities: ['text', 'image'] },
+      { id: 'vision-only', name: 'Vision Only', inputModalities: ['image'] },
+      { id: 'text-only', name: 'Text Only', inputModalities: ['text'] },
+      { id: 'omitted', name: 'Omitted' },
+      { id: 'empty', name: 'Empty', inputModalities: [] },
+      { id: 'invalid-item', name: 'Invalid Item', inputModalities: ['text', 'image', 'audio'] },
+      { id: 'invalid-type', name: 'Invalid Type', inputModalities: 'image' },
+    ],
+  })
+
+  expect((await ctx.llm.resolveModelInfo(HubModel.providerId, 'vision-pair')).inputModalities).toEqual(['text', 'image'])
+  expect((await ctx.llm.resolveModelInfo(HubModel.providerId, 'vision-only')).inputModalities).toEqual(['text', 'image'])
+  for (const id of ['text-only', 'omitted', 'empty', 'invalid-item', 'invalid-type']) {
+    expect((await ctx.llm.resolveModelInfo(HubModel.providerId, id)).inputModalities).toEqual(['text'])
+  }
+
+  await vi.waitFor(() => {
+    const models = catalog.store.getSnapshot().value?.groups.find(group => group.id === HubModel.providerId)?.models
+    expect(models?.find(model => model.id === 'vision-pair')?.inputModalities).toEqual(['text', 'image'])
+    expect(models?.find(model => model.id === 'omitted')?.inputModalities).toEqual(['text'])
+  })
+
+  // Upgrading a model's inputModalities on refresh updates the profile signature and catalog.
+  await ctx.tpcoworkGateway.configure({
+    quotaStatus: 'active',
+    apiKey: 'fixture-personal-gateway-key',
+    baseURL: 'https://gateway.example/v1',
+    models: [{ id: 'omitted', name: 'Omitted', inputModalities: ['text', 'image'] }],
+  })
+  expect((await ctx.llm.resolveModelInfo(HubModel.providerId, 'omitted')).inputModalities).toEqual(['text', 'image'])
+})

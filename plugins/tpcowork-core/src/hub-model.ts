@@ -17,6 +17,13 @@ interface DefaultModel {
   saveSelection(next: { provider: string; model: string }): Promise<void>
 }
 
+/** Accept validated SkillHub inputModalities; default conservatively to text-only to avoid poisoning non-vision sessions. */
+function resolveModelInput(modalities: unknown): ('text' | 'image')[] {
+  if (!Array.isArray(modalities) || modalities.length === 0) return ['text']
+  if (!modalities.every(value => value === 'text' || value === 'image')) return ['text']
+  return modalities.includes('image') ? ['text', 'image'] : ['text']
+}
+
 export class GatewayModels extends Service {
   private profiles = new Map<string, ResolvedPiAiProviderProfile>()
   private profileSignature = ''
@@ -247,7 +254,7 @@ export class GatewayModels extends Service {
       if (!item || typeof item !== 'object') { this.clear(); throw new Error('Invalid model configuration') }
       const model = item as Record<string, unknown>
       if (typeof model.id !== 'string' || !model.id.trim() || model.id.length > 256) { this.clear(); throw new Error('Invalid model configuration') }
-      return { id: model.id, name: typeof model.name === 'string' ? model.name : model.id, input: ['text'], reasoningEfforts: false }
+      return { id: model.id, name: typeof model.name === 'string' ? model.name : model.id, input: resolveModelInput(model.inputModalities), reasoningEfforts: false }
     })
     const preferred = models[0]!.id
     const nextFallbackRevision = typeof config.fallbackRevision === 'string' && config.fallbackRevision ? config.fallbackRevision : null

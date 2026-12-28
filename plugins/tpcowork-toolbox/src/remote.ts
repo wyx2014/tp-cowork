@@ -12,6 +12,7 @@ export const descriptionSchema = z.object({
   modules: z.object({ skills: z.boolean(), mcp: z.boolean(), teams: z.boolean(), installer: z.boolean(), tpcoworkhub: z.boolean() }).strict(),
   defaultMcpIds: z.array(z.string()),
   userSkillsDirectory: z.string().optional(),
+  imageExtractReady: z.boolean().optional(),
 }).strict()
 export const changeFrameSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready') }).strict(),

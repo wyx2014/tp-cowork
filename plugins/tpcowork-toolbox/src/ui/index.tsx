@@ -25,6 +25,7 @@ import { ToolboxWatch } from '../client/watch.ts'
 import { pickSkillDirectory } from '../client/skill-directory.ts'
 import { prepareSkillArchive } from '../client/skill-package.ts'
 import { admissionFailure } from '../client/failure.ts'
+import { prepareImageFallback } from '../client/image-fallback.ts'
 import { ToolboxPage } from './Page.tsx'
 import { ChoiceDock } from './Choices.tsx'
 import { HotSkills } from './HotSkills.tsx'
@@ -270,12 +271,27 @@ export function registerToolboxUi(ctx: Context): void {
         if (!choice?.catalog || choice.unavailable) return admissionFailure('toolbox/selection-unavailable', t('unavailable'))
       }
     }
-    if (!choice || !needsToolboxAdmission(choice)) return next()
-    const issues = selectionIssues(choice)
-    if (choice.phase === 'draft' && issues.length > 0) {
-      return admissionFailure('toolbox/selection-unavailable', t(issues.length === 1 && issues[0] === 'stale' ? 'stale' : 'invalidSelection'))
+    const useToolboxSubmit = Boolean(choice && needsToolboxAdmission(choice))
+    if (useToolboxSubmit) {
+      const issues = selectionIssues(choice!)
+      if (choice!.phase === 'draft' && issues.length > 0) {
+        return admissionFailure('toolbox/selection-unavailable', t(issues.length === 1 && issues[0] === 'stale' ? 'stale' : 'invalidSelection'))
+      }
     }
-    try { return { ok: true, value: await model.submit(request, signal ?? new AbortController().signal) } }
+    const prepared = await prepareImageFallback({
+      ctx,
+      remote,
+      request,
+      signal,
+      messages: { cancelled: t('cancelled'), uploadFailed: t('imageFallbackUploadFailed') },
+    })
+    if (!prepared.ok) return prepared
+    if (!useToolboxSubmit) {
+      return prepared.value.converted
+        ? remote.session.prompt(prepared.value.request, signal)
+        : next()
+    }
+    try { return { ok: true, value: await model.submit(prepared.value.request, signal ?? new AbortController().signal) } }
     catch (error) { return admissionFailure('toolbox/admission-failed', t(operationFailure(error))) }
   })
   const Icon = ({ size }: { size: number }) => <svg data-testid="toolbox-navigation" className="tp-toolbox-sidebar-icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

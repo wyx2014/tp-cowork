@@ -92,8 +92,14 @@ export class Tasks extends TypertRemoteService implements TaskSubmissionApi {
         }
         const prompt = messages.flatMap(message => message.content.filter(part => part.type === 'text').map(part => part.text)).join('\n')
         const attachments = messages.flatMap(message => message.content.filter(part => part.type !== 'text'))
-        // Children see only durable attachment references, never browser upload receipts or image base64.
-        const task = skillText + '\n' + prompt + (attachments.length ? '\n用户附件（仅通过可用工具读取；不能读取时说明缺口）：\n' + JSON.stringify(attachments) : '')
+        const llm = ctx.get('llm')
+        const formattedAttachments = attachments.map(part => (
+          part.type === 'file' && typeof llm?.fileRequestText === 'function'
+            ? llm.fileRequestText(part.attachment)
+            : JSON.stringify(part)
+        ))
+        // Children see only durable attachment handles or references, never browser upload receipts or image base64.
+        const task = skillText + '\n' + prompt + (formattedAttachments.length ? '\n用户附件（仅通过可用工具读取；不能读取时说明缺口）：\n' + formattedAttachments.join('\n') : '')
         const run = await ctx.experts.execute(agent, context, task, signal)
         const final = run.artifacts.filter(item => item.kind !== 'member')
         const memberArtifacts = run.artifacts.filter(item => item.kind === 'member').map(item => item.path)
