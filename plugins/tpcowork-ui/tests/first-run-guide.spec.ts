@@ -16,7 +16,6 @@ import {
 import {
   FIRST_RUN_GUIDE_KEY,
   FIRST_RUN_THEMES,
-  FIRST_RUN_ZOOM_LEVELS,
   createFirstRunGuide,
   createFirstRunGuideState,
   createPartnerPassSimulation,
@@ -56,8 +55,6 @@ function mountGuide(
     initialLocale?: string
     localePreference?: string
     initialTheme?: 'light' | 'dark' | 'system'
-    initialZoomLevel?: number
-    zoomAvailable?: boolean
   },
 ) {
   const storageMap = new Map<string, string>(initialStorage)
@@ -77,18 +74,11 @@ function mountGuide(
     preference: options?.localePreference ?? initialLocale,
     locales: options?.locales ?? [{ id: 'zh-CN', label: '中文' }, { id: 'en', label: 'English' }],
   })
-  const zoomStore = createStore({
-    available: options?.zoomAvailable ?? true,
-    level: options?.initialZoomLevel ?? 0,
-    min: -3,
-    max: 5,
-  })
   const chooseTheme = vi.fn((mode: string) => themeStore.set({
     ...themeStore.get(),
     preference: mode as 'light' | 'dark' | 'system',
     active: { colorScheme: mode === 'dark' ? 'dark' : 'light' },
   }))
-  const chooseZoom = vi.fn((level: number) => zoomStore.set({ ...zoomStore.get(), level }))
   const chooseLocale = vi.fn((id: string) => {
     localeStore.set({
       ...localeStore.get(),
@@ -109,24 +99,23 @@ function mountGuide(
       finish: guideState.finish,
       theme: { ...themeStore, choose: chooseTheme },
       locale: { ...localeStore, choose: chooseLocale },
-      zoom: { ...zoomStore, choose: chooseZoom },
     })
   }
   const view = render(React.createElement(Host))
-  return { view, storageMap, guideState, chooseTheme, chooseZoom, chooseLocale }
+  return { view, storageMap, guideState, chooseTheme, chooseLocale }
 }
 
-it('keeps guide constants and bilingual locale dictionaries aligned without removed wizard, work-process, or legacy font keys', () => {
-  expect(FIRST_RUN_ZOOM_LEVELS).toEqual([-1, 0, 1])
+it('keeps guide constants and bilingual locale dictionaries aligned without removed wizard, work-process, font, or zoom preset keys', () => {
   expect(FIRST_RUN_THEMES).toEqual(['light', 'dark', 'system'])
 
   const zhGuideKeys = Object.keys(zh).filter(key => key.startsWith('guide')).sort()
   const enGuideKeys = Object.keys(en).filter(key => key.startsWith('guide')).sort()
   expect(zhGuideKeys).toEqual(enGuideKeys)
-  expect(zhGuideKeys.filter(key => key.startsWith('guidePurpose') || key.startsWith('guideProcess') || key.startsWith('guideFont'))).toEqual([])
+  expect(zhGuideKeys.filter(key => key.startsWith('guidePurpose') || key.startsWith('guideProcess') || key.startsWith('guideFont') || key === 'guidePrefZoom')).toEqual([])
+  expect(Object.keys(zh).filter(key => key.startsWith('zoomPreset_') || key.startsWith('appearanceZoom'))).toEqual([])
   expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort())
-  expect(zh.guideReopenDescription).not.toContain('工作过程')
-  expect(en.guideReopenDescription).not.toMatch(/how much of TP Cowork/i)
+  expect(zh.guideReopenDescription).toBe('重新查看搭档工牌，调整语言和主题。')
+  expect(en.guideReopenDescription).toBe('Reopen the partner pass to adjust language and theme.')
   expect(zh.guideCustomizeTp).toBe('配置 TP Cowork 偏好')
   expect(en.guideCustomizeTp).toBe('Customize TP Cowork')
   expect(zh.guideStartWithTp).toBe('和 TP Cowork 开工')
@@ -162,7 +151,6 @@ it('handles fresh, done, skipped, legacy v1 upgrades, non-completed values, and 
     cleanup()
     const upgraded = mountGuide([['tpcowork.first-run-guide.v1', legacyValue]], {
       initialTheme: 'dark',
-      initialZoomLevel: 2,
       localePreference: 'system',
     })
     const dialog = screen.getByTestId('first-run-guide')
@@ -179,8 +167,7 @@ it('handles fresh, done, skipped, legacy v1 upgrades, non-completed values, and 
       expect(screen.getByTestId('guide-start').getAttribute('data-guide-cta')).toBe('start')
       expect((dialog.querySelector('input[name="tpcowork-guide-theme"][value="dark"]') as HTMLInputElement).checked).toBe(true)
       expect((dialog.querySelector('input[name="tpcowork-guide-language"][value="system"]') as HTMLInputElement).checked).toBe(true)
-      expect(screen.getByTestId('guide-zoom-value').textContent).toBe('121%')
-      expect([...dialog.querySelectorAll('input[name="tpcowork-guide-zoom"]')].every(input => !(input as HTMLInputElement).checked)).toBe(true)
+      expect(dialog.querySelectorAll('.tpcowork-pass-prefs fieldset')).toHaveLength(2)
       fireEvent.click(screen.getByTestId('guide-start'))
     } else {
       // Top-right Skip dismisses directly from the front face in one step.
@@ -189,7 +176,6 @@ it('handles fresh, done, skipped, legacy v1 upgrades, non-completed values, and 
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(upgraded.storageMap.get(FIRST_RUN_GUIDE_KEY)).toBe(expectedV2)
     expect(upgraded.chooseTheme).not.toHaveBeenCalled()
-    expect(upgraded.chooseZoom).not.toHaveBeenCalled()
     expect(upgraded.chooseLocale).not.toHaveBeenCalled()
     const nextRun = createFirstRunGuideState({
       getItem: (key: string) => upgraded.storageMap.get(key) ?? null,
@@ -277,14 +263,13 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(back.textContent).toContain('CREW PASS · TP—001')
   expect(back.textContent).toContain('AI 办公搭档')
 
-  // Only Language, Theme, and Interface zoom fieldsets exist on the back, with live percentage readout
+  // Only Language and Theme fieldsets exist on the back (no zoom or font-size controls).
   const fieldsets = dialog.querySelectorAll('.tpcowork-pass-prefs fieldset')
-  expect(fieldsets).toHaveLength(3)
-  expect(screen.getByTestId('guide-zoom-value').textContent).toBe('100%')
+  expect(fieldsets).toHaveLength(2)
+  expect(dialog.querySelector('input[name="tpcowork-guide-zoom"]')).toBeNull()
+  expect(dialog.querySelector('#tpcowork-pass-zoom')).toBeNull()
+  expect(screen.queryByTestId('guide-zoom-value')).toBeNull()
   expect(screen.getByTestId('guide-card-back').textContent).not.toMatch(/\b\d+\s*px\b/i)
-  const zoomSpans = [...dialog.querySelectorAll('input[name="tpcowork-guide-zoom"] + span')] as HTMLElement[]
-  expect(zoomSpans.map(span => span.textContent)).toEqual(['小', '标准', '大'])
-  expect(zoomSpans.every(span => !span.style.getPropertyValue('--tpcowork-pass-sample') && !span.style.fontSize)).toBe(true)
 
   // Clicking on a preference legend inside the back panel never flips back to front
   fireEvent.pointerDown(fieldsets[0].querySelector('legend')!, { isPrimary: true, button: 0, pointerId: 1 })
@@ -312,17 +297,6 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   expect(dialog.getAttribute('data-theme-resolved')).toBe('dark')
   expect(dialog.getAttribute('data-guide-side')).toBe('back')
 
-  fireEvent.click(screen.getByLabelText('小 · 91%'))
-  expect(fixture.chooseZoom).toHaveBeenCalledWith(-1)
-  expect(screen.getByTestId('guide-zoom-value').textContent).toBe('91%')
-  expect(dialog.getAttribute('data-guide-side')).toBe('back')
-
-  fireEvent.click(screen.getByLabelText('大 · 110%'))
-  expect(fixture.chooseZoom).toHaveBeenCalledWith(1)
-  expect(screen.getByTestId('guide-zoom-value').textContent).toBe('110%')
-  expect(screen.getByTestId('guide-card-back').textContent).not.toMatch(/\b\d+\s*px\b/i)
-  expect(dialog.getAttribute('data-guide-side')).toBe('back')
-
   // Escape on back flips back to front, preserving chosen values and keeping the Start CTA
   fireEvent.keyDown(dialog, { key: 'Escape' })
   expect(dialog.getAttribute('data-guide-side')).toBe('front')
@@ -333,7 +307,6 @@ it('renders the TP Cowork partner pass front, flips to back preferences, persist
   fireEvent.click(screen.getByTestId('guide-card-front'))
   expect(dialog.getAttribute('data-guide-side')).toBe('back')
   expect((dialog.querySelector('input[name="tpcowork-guide-theme"][value="dark"]') as HTMLInputElement).checked).toBe(true)
-  expect((dialog.querySelector('input[name="tpcowork-guide-zoom"][value="1"]') as HTMLInputElement).checked).toBe(true)
 
   // Start with TP Cowork records done and closes without simulated conversation or replay
   fireEvent.click(screen.getByTestId('guide-start'))
@@ -473,32 +446,21 @@ it('portals to document.body, locks only #root, syncs immersive titlebar colors 
   }
 })
 
-it('supports extra registered locales, non-preset zoom levels, and hides zoom when desktop zoom is unavailable', () => {
+it('supports extra registered locales with compact 2-row layout and keeps only Language and Theme', () => {
   mountGuide(undefined, {
     locales: [
       { id: 'zh-CN', label: '中文' },
       { id: 'en', label: 'English' },
       { id: 'ja', label: '日本語' },
     ],
-    initialZoomLevel: -2,
   })
   fireEvent.click(screen.getByTestId('guide-flip'))
   const dialog = screen.getByTestId('first-run-guide')
   expect(dialog.querySelector('.tpcowork-pass-prefs')?.getAttribute('data-compact')).toBe('true')
   const langInputs = [...dialog.querySelectorAll('input[name="tpcowork-guide-language"]')] as HTMLInputElement[]
   expect(langInputs.map(input => input.value)).toEqual(['zh-CN', 'en', 'ja', 'system'])
-  expect(screen.getByTestId('guide-zoom-value').textContent).toBe('83%')
-  expect(screen.getByTestId('guide-card-back').textContent).not.toMatch(/\b\d+\s*px\b/i)
-  const zoomInputs = [...dialog.querySelectorAll('input[name="tpcowork-guide-zoom"]')] as HTMLInputElement[]
-  expect(zoomInputs.every(input => !input.checked)).toBe(true)
-
-  // Plain browser without desktop zoom bridge omits the zoom fieldset cleanly.
-  cleanup()
-  mountGuide(undefined, { zoomAvailable: false })
-  fireEvent.click(screen.getByTestId('guide-flip'))
-  const webDialog = screen.getByTestId('first-run-guide')
-  expect(webDialog.querySelectorAll('.tpcowork-pass-prefs fieldset')).toHaveLength(2)
-  expect(webDialog.querySelector('input[name="tpcowork-guide-zoom"]')).toBeNull()
+  expect(dialog.querySelectorAll('.tpcowork-pass-prefs fieldset')).toHaveLength(2)
+  expect(dialog.querySelector('input[name="tpcowork-guide-zoom"]')).toBeNull()
 })
 
 it('simulates elastic pull-down bounce, entry drop, and 180° lanyard twist coupling on flip', () => {

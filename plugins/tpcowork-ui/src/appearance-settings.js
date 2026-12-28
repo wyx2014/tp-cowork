@@ -24,32 +24,15 @@ export function resetLegacyTextFontSize(forms) {
   return unsubscribe;
 }
 
-/** Move theme, whole-window interface zoom, and code/terminal font preferences to their own appearance page. */
-export function installAppearanceSettings(ctx, React, primitives, zoom = null, zoomKeys = null) {
+/** Move theme and conversation/code/terminal font preferences to their own appearance page. */
+export function installAppearanceSettings(ctx, React, primitives) {
   const h = React.createElement;
   const t = ctx.locale.bind('tpcowork');
   const subscribe = listener => ctx.on('theme/change', listener);
   const snapshot = () => ctx.theme.getTheme();
-  const unavailableZoom = Object.freeze({ available: false, level: 0, min: -3, max: 5 });
-  const zoomSubscribe = zoom?.source?.subscribe ?? (() => () => {});
-  const zoomSnapshot = zoom?.source?.getSnapshot ?? (() => unavailableZoom);
-  const zoomPresets = [[-1, 'zoomPreset_small'], [0, 'zoomPreset_standard'], [1, 'zoomPreset_large']];
-  const percentOf = level => `${Math.round((1.1 ** level) * 100)}%`;
-  const summarizeZoom = level => {
-    const pct = percentOf(level);
-    const preset = zoomPresets.find(([value]) => value === level);
-    return preset ? `${t(preset[1])} · ${pct}` : pct;
-  };
-  const lensIcon = () => h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-    h('path', { d: 'M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0z' }),
-    h('path', { d: 'm21 21-4.35-4.35' }),
-    h('path', { d: 'M11 8v6' }),
-    h('path', { d: 'M8 11h6' }));
   function Appearance() {
     const theme = React.useSyncExternalStore(subscribe, snapshot);
-    const zoomState = React.useSyncExternalStore(zoomSubscribe, zoomSnapshot);
     const [themeMenuOpen, setThemeMenuOpen] = React.useState(false);
-    const [zoomMenuOpen, setZoomMenuOpen] = React.useState(false);
     const themeIcons = { light: primitives.IconLightOutlineMedium, dark: primitives.IconDarkOutlineMedium, system: primitives.IconFollowsystemOutlineMedium };
     const themeIcon = mode => h(themeIcons[mode], { size: 16, 'aria-hidden': true });
     const themeControl = h('div', { className: 'tpcowork-appearance-theme' }, h(primitives.Menu, {
@@ -60,41 +43,6 @@ export function installAppearanceSettings(ctx, React, primitives, zoom = null, z
       anchor: h('button', { type: 'button', className: 'tpcowork-appearance-theme-selector', 'aria-label': t('appearanceTheme'), 'aria-haspopup': 'menu', 'aria-expanded': themeMenuOpen, onClick: () => setThemeMenuOpen(value => !value) },
         themeIcon(theme.preference), h('span', null, t(`appearanceTheme_${theme.preference}`)), h(primitives.IconChevronDownOutlineRegular, { size: 16, 'aria-hidden': true })),
     }));
-    const activeZoomPreset = zoomPresets.find(([value]) => value === zoomState.level);
-    const zoomControl = zoomState.available ? h('div', { className: 'tpcowork-appearance-theme' }, h(primitives.Menu, {
-      open: zoomMenuOpen, onClose: () => setZoomMenuOpen(false), align: 'end', portal: true, minWidthFromAnchor: true,
-      selectedId: activeZoomPreset ? `set:${activeZoomPreset[0]}` : undefined,
-      items: [
-        ...zoomPresets.map(([level, key]) => ({
-          id: `set:${level}`,
-          label: `${t(key)} · ${percentOf(level)}`,
-        })),
-        { type: 'separator', id: 'zoom-actions-sep' },
-        ...[['in', 'zoomIn', zoomState.level >= zoomState.max], ['out', 'zoomOut', zoomState.level <= zoomState.min], ['reset', 'zoomReset', zoomState.level === 0]]
-          .map(([action, label, disabled]) => {
-            const keys = zoomKeys?.(action);
-            return { id: action, label: t(label), disabled, ...(keys ? { shortcut: { keys } } : {}) };
-          }),
-      ],
-      onSelect: id => {
-        if (id.startsWith('set:')) void zoom?.run?.('set', Number(id.slice(4)));
-        else void zoom?.run?.(id);
-        setZoomMenuOpen(false);
-      },
-      anchor: h('button', {
-        type: 'button',
-        className: 'tpcowork-appearance-theme-selector',
-        'aria-label': t('appearanceZoom'),
-        'data-testid': 'appearance-zoom-selector',
-        'data-zoom-level': String(zoomState.level),
-        'aria-haspopup': 'menu',
-        'aria-expanded': zoomMenuOpen,
-        onClick: () => setZoomMenuOpen(value => !value),
-      },
-      lensIcon(),
-      h('span', null, summarizeZoom(zoomState.level)),
-      h(primitives.IconChevronDownOutlineRegular, { size: 16, 'aria-hidden': true })),
-    })) : null;
     const row = (title, description, control) => h('div', { key: title, className: 'tpcowork-appearance-row' },
       h('div', { className: 'tpcowork-appearance-copy' }, h('strong', null, title), h('p', null, description)), control);
     const size = (role, min, max, label) => h('label', { className: 'tpcowork-appearance-size' },
@@ -112,7 +60,6 @@ export function installAppearanceSettings(ctx, React, primitives, zoom = null, z
     return h('div', { className: 'tpcowork-appearance' },
       group(t('appearanceInterface'), t('appearanceInterfaceDescription'), [
         row(t('appearanceTheme'), t('appearanceThemeDescription'), themeControl),
-        ...(zoomControl ? [row(t('appearanceZoom'), t('appearanceZoomDescription'), zoomControl)] : []),
         row(t('appearanceTextFont'), t('appearanceTextFontDescription'), family('text', t('appearanceTextFont'))),
       ]),
       group(t('appearanceCode'), t('appearanceCodeDescription'), [

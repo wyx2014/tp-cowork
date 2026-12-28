@@ -110,24 +110,10 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
       });
       ctx.effect(() => ctx.theme.overrideTokens(id, tokens), 'tpcowork: theme overrides');
       ctx.effect(() => ctx.locale.register('tpcowork', locales), 'tpcowork: localized labels');
-      // Whole-window interface zoom: single source of truth shared by onboarding, account menu, Appearance, and ⌘+/⌘-/⌘0.
-      const zoom = createWindowZoom(window.dshDesktop?.browserAutomation);
-      ctx.effect(() => () => zoom.dispose(), 'tpcowork: interface zoom lifetime');
-      ctx.effect(() => zoom.listen(), 'tpcowork: interface zoom keys');
-      const zoomKeys = action => ctx.get('shortcuts')?.describeBinding(ZOOM_BINDINGS[action][0]).keys;
-      if (window.dshDesktop?.browserAutomation) ctx.inject(['shortcuts'], scope => {
-        const tp = scope.locale.bind('tpcowork');
-        for (const [action, label] of [['in', 'zoomIn'], ['out', 'zoomOut'], ['reset', 'zoomReset']]) {
-          scope.effect(() => scope.shortcuts.registerFixed({
-            id: `tpcowork.zoom.${action}`, label: () => tp(label), group: 'menus',
-            keys: scope.shortcuts.describeBinding(ZOOM_BINDINGS[action][0]).keys, bindings: ZOOM_BINDINGS[action],
-          }), `tpcowork: interface zoom ${action} reference`);
-        }
-      });
       const preferences = createInterfacePreferences(ctx);
       ctx.effect(() => () => preferences.dispose(), 'tpcowork: interface preferences lifetime');
       installGeneralSettings(ctx, React, primitives, generalPreferences);
-      // First-run partner pass onboarding: language, theme, and whole-window interface zoom on the back face.
+      // First-run partner pass onboarding: language and theme on the back face.
       // Shows once per device and can be reopened from General settings without touching chat work-process preferences.
       const guide = createFirstRunGuideState();
       const guideLocaleListeners = new Set();
@@ -149,7 +135,6 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
           hooks: { guide: guide.source }, finish: guide.finish,
           theme: { subscribe: listener => ctx.on('theme/change', listener), get: () => ctx.theme.getTheme(),
             choose: mode => ctx.theme.setTheme(mode) },
-          zoom: { subscribe: zoom.source.subscribe, get: zoom.source.getSnapshot, choose: zoom.set },
           // Single source of truth with the account menu and General settings via the native `locale` config form.
           locale: {
             subscribe: listener => {
@@ -206,7 +191,7 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
         generalLayout().rows['tpcowork-diagnostics'],
         window.dshDesktop?.browserAutomation,
       );
-      installAppearanceSettings(ctx, React, primitives, zoom, zoomKeys);
+      installAppearanceSettings(ctx, React, primitives);
       ctx.effect(() => resetLegacyTextFontSize(ctx.configForms), 'tpcowork: reset legacy text font size');
       ctx.inject(['remote', 'remote.session'], scope => adaptModelSettings(scope, React, ReactDOM, primitives, classes.models));
       ctx.slots.inject('settings.close', () => ctx.slots.register({
@@ -375,6 +360,19 @@ export function createPlugin(React, ReactDOM, primitives, tokens, css, locales, 
           }, HelpMenu));
         }
       }
+      const zoom = createWindowZoom(window.dshDesktop?.browserAutomation);
+      ctx.effect(() => () => zoom.dispose(), 'tpcowork: interface zoom lifetime');
+      ctx.effect(() => zoom.listen(), 'tpcowork: interface zoom keys');
+      const zoomKeys = action => ctx.get('shortcuts')?.describeBinding(ZOOM_BINDINGS[action][0]).keys;
+      if (window.dshDesktop?.browserAutomation) ctx.inject(['shortcuts'], scope => {
+        const tp = scope.locale.bind('tpcowork');
+        for (const [action, label] of [['in', 'zoomIn'], ['out', 'zoomOut'], ['reset', 'zoomReset']]) {
+          scope.effect(() => scope.shortcuts.registerFixed({
+            id: `tpcowork.zoom.${action}`, label: () => tp(label), group: 'menus',
+            keys: scope.shortcuts.describeBinding(ZOOM_BINDINGS[action][0]).keys, bindings: ZOOM_BINDINGS[action],
+          }), `tpcowork: interface zoom ${action} reference`);
+        }
+      });
       const usageAvailable = () => ctx.slots.entries('settings.section').some(entry => entry.options.id === 'usage');
       const subscribeUsage = listener => ctx.slots.subscribe('settings.section', listener);
       const openUsage = () => {

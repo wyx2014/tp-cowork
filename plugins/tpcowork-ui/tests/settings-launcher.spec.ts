@@ -164,16 +164,15 @@ it('hides the usage entry when its provider is not installed', async () => {
   expect(screen.queryByRole('menuitem', { name: '使用统计' })).toBeNull()
 })
 
-it('shows current zoom summary, preset checkmarks, and step actions synchronized with windowZoom', async () => {
-  let zoomState = { available: true, level: -1, min: -3, max: 5 }
+it('exposes only zoom in, out, and actual size without presets or summary text', async () => {
+  let zoomState = { available: true, level: 0, min: -3, max: 5 }
   const zoomListeners = new Set<() => void>()
   const setZoomState = (level: number) => {
     zoomState = { ...zoomState, level }
     act(() => { for (const listener of zoomListeners) listener() })
   }
-  const runZoom = vi.fn((action: string, level?: number) => {
-    if (action === 'set' && typeof level === 'number') setZoomState(level)
-    else if (action === 'in') setZoomState(Math.min(5, zoomState.level + 1))
+  const runZoom = vi.fn((action: string) => {
+    if (action === 'in') setZoomState(Math.min(5, zoomState.level + 1))
     else if (action === 'out') setZoomState(Math.max(-3, zoomState.level - 1))
     else if (action === 'reset') setZoomState(0)
   })
@@ -195,38 +194,36 @@ it('shows current zoom summary, preset checkmarks, and step actions synchronized
 
   const trigger = screen.getByRole('button', { name: /账号菜单/ })
   fireEvent.click(trigger)
-  // At level -1 ("小"), summary is immediately visible on the parent menu item and "实际大小" is enabled.
-  expect(screen.getByTestId('account-zoom-summary').textContent).toBe('小 · 91%')
-  expect(screen.getByTestId('account-zoom-summary').getAttribute('data-zoom-level')).toBe('-1')
-  fireEvent.click(screen.getByRole('menuitem', { name: /界面缩放/ }))
-  expect(screen.getByRole('menuitem', { name: /小\s*91%/ }).querySelector('[data-selected=true]')).toBeTruthy()
-  expect(screen.getByRole('menuitem', { name: /标准\s*100%/ }).querySelector('[data-selected=true]')).toBeNull()
-  expect(screen.getByRole('menuitem', { name: /^实际大小/ }).hasAttribute('disabled')).toBe(false)
+  // Parent item shows only "界面缩放" with no summary badge.
+  expect(screen.queryByTestId('account-zoom-summary')).toBeNull()
+  const zoomMenu = screen.getByRole('menuitem', { name: '界面缩放' })
+  expect(zoomMenu.textContent).toBe('界面缩放')
+  fireEvent.click(zoomMenu)
+  const submenuLabels = screen.getAllByRole('menuitem').map(item => item.textContent)
+  expect(submenuLabels.filter(text => /^(放大|缩小|实际大小)/.test(text ?? ''))).toHaveLength(3)
+  expect(submenuLabels.some(text => /小\s*91%|标准\s*100%|大\s*110%/.test(text ?? ''))).toBe(false)
+  expect(document.querySelector('[data-zoom-divider]')).toBeNull()
+  expect(screen.getByRole('menuitem', { name: /^放大/ }).hasAttribute('disabled')).toBe(false)
+  expect(screen.getByRole('menuitem', { name: /^缩小/ }).hasAttribute('disabled')).toBe(false)
+  expect(screen.getByRole('menuitem', { name: /^实际大小/ }).hasAttribute('disabled')).toBe(true)
 
-  // Selecting "大" invokes runZoom('set', 1) and updates the summary + checkmark.
-  fireEvent.click(screen.getByRole('menuitem', { name: /大\s*110%/ }))
-  expect(runZoom).toHaveBeenLastCalledWith('set', 1)
-  fireEvent.click(trigger)
-  expect(screen.getByTestId('account-zoom-summary').textContent).toBe('大 · 110%')
-  fireEvent.click(screen.getByRole('menuitem', { name: /界面缩放/ }))
-  expect(screen.getByRole('menuitem', { name: /大\s*110%/ }).querySelector('[data-selected=true]')).toBeTruthy()
-
-  // Custom non-preset level (+2 -> 121%) shows percentage without falsely checking any preset.
+  // Zoom in enables reset; reaching max disables zoom in.
   fireEvent.click(screen.getByRole('menuitem', { name: /^放大/ }))
   expect(runZoom).toHaveBeenLastCalledWith('in')
+  setZoomState(5)
   fireEvent.click(trigger)
-  expect(screen.getByTestId('account-zoom-summary').textContent).toBe('121%')
-  fireEvent.click(screen.getByRole('menuitem', { name: /界面缩放/ }))
-  for (const preset of [/小\s*91%/, /标准\s*100%/, /大\s*110%/]) {
-    expect(screen.getByRole('menuitem', { name: preset }).querySelector('[data-selected=true]')).toBeNull()
-  }
+  fireEvent.click(screen.getByRole('menuitem', { name: '界面缩放' }))
+  expect(screen.getByRole('menuitem', { name: /^放大/ }).hasAttribute('disabled')).toBe(true)
+  expect(screen.getByRole('menuitem', { name: /^缩小/ }).hasAttribute('disabled')).toBe(false)
+  expect(screen.getByRole('menuitem', { name: /^实际大小/ }).hasAttribute('disabled')).toBe(false)
 
-  // Resetting returns to level 0 ("标准 · 100%") and disables "实际大小".
+  // Zoom out and reset invoke pure step actions; min level disables zoom out.
+  fireEvent.click(screen.getByRole('menuitem', { name: /^缩小/ }))
+  expect(runZoom).toHaveBeenLastCalledWith('out')
+  setZoomState(-3)
+  fireEvent.click(trigger)
+  fireEvent.click(screen.getByRole('menuitem', { name: '界面缩放' }))
+  expect(screen.getByRole('menuitem', { name: /^缩小/ }).hasAttribute('disabled')).toBe(true)
   fireEvent.click(screen.getByRole('menuitem', { name: /^实际大小/ }))
   expect(runZoom).toHaveBeenLastCalledWith('reset')
-  fireEvent.click(trigger)
-  expect(screen.getByTestId('account-zoom-summary').textContent).toBe('标准 · 100%')
-  fireEvent.click(screen.getByRole('menuitem', { name: /界面缩放/ }))
-  expect(screen.getByRole('menuitem', { name: /标准\s*100%/ }).querySelector('[data-selected=true]')).toBeTruthy()
-  expect(screen.getByRole('menuitem', { name: /^实际大小/ }).hasAttribute('disabled')).toBe(true)
 })
