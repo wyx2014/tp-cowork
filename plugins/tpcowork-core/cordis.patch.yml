@@ -1,6 +1,11 @@
 - insert:
     - id: tpcowork-core
       name: '@tpcowork/dsh-core'
+    - id: tpcowork-credentials
+      name: '@tpcowork/dsh-core/credentials'
+# Quarantine corrupt credentials files before activating the local store.
+- id: credentials
+  disabled: true
 # Personal model routes are supplied after SkillHub login.
 - id: llm-deepseek
   disabled: true

@@ -6,7 +6,8 @@
 | --- | --- |
 | `persona.md` | 产品定位、办公能力介绍、模型来源说明和通用交流方式（含思考过程跟随用户语言） |
 | `index.js` | 将产品身份接入 DSH 提示词组装，保留自定义角色与其他插件的贡献 |
-| `cordis.patch.yml` | 注册 core 插件并关闭官方 DeepSeek API-Key 来源，不覆盖用户的 system-prompt 或 preset 配置 |
+| `credentials.js` | 启动前校验并隔离损坏的 `.credentials.yaml`（单槽位 `0600` 备份为 `.corrupt.bak`），再委托 `@deepseek-ai/dsh-credentials-local` 挂载凭证服务 |
+| `cordis.patch.yml` | 注册 core 与凭证自愈包装插件、关闭基座默认 `credentials` 及官方 DeepSeek API-Key 来源，不覆盖用户的 system-prompt 或 preset 配置 |
 | `src/model.ts` → `model.js` | 独立注册内网模型，复用 DSH 的 pi-ai 适配器与配置解析 |
 | `src/model-sync.ts` | 按模型服务实际提供的模型同步模型列表，并为改名后的默认模型选择替代 |
 | `deployment.js`、`build.mjs` | 部署配置校验、一次性导入、构建与首次凭证初始化 |
