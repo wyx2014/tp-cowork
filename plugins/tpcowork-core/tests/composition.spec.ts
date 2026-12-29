@@ -6,8 +6,9 @@ import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { Context } from '../../../../deepseek-harness/vendor/cordis/src/index.ts'
 import Loader from '../../../../deepseek-harness/vendor/loader/src/index.ts'
-import Include, { entryListSchema } from '../../../../deepseek-harness/vendor/include/src/index.ts'
+import Include, { applyEntryPatches, entryListSchema, type PatchOptions } from '../../../../deepseek-harness/vendor/include/src/index.ts'
 import SystemPrompt, { renderPrompt } from '../../../../deepseek-harness/packages/core/system-prompt/src/index.ts'
+import * as CoreCredentials from '../credentials.js'
 
 const requireHarness = createRequire(new URL('../../../../deepseek-harness/package.json', import.meta.url))
 const { load, dump } = requireHarness('js-yaml')
@@ -21,16 +22,26 @@ afterEach(async () => {
 
 it('loads the shipped core and UI entries through a profile and toggles identity and appearance independently', async () => {
   directory = await mkdtemp(join(tmpdir(), 'tpcowork-core-'))
-  const rows = [{ id: 'system-prompt', name: 'prompt', config: {
-    personaPrefix: 'You are a coding agent powered by the {{model}} model.',
-  } }]
-  const modules = new Map<string, unknown>([['prompt', SystemPrompt]])
+  const credentialsPath = join(directory, '.credentials.yaml')
+  let rows: Record<string, unknown>[] = [
+    { id: 'system-prompt', name: 'prompt', config: {
+      personaPrefix: 'You are a coding agent powered by the {{model}} model.',
+    } },
+    { id: 'credentials', name: 'base-credentials', config: { path: credentialsPath, watch: false } },
+    { id: 'llm-deepseek', name: 'base-llm-deepseek' },
+  ]
+  const modules = new Map<string, unknown>([
+    ['prompt', SystemPrompt],
+    ['@tpcowork/dsh-core/credentials', CoreCredentials],
+  ])
   for (const plugin of ['core', 'ui']) {
     const root = resolve(import.meta.dirname, `../../tpcowork-${plugin}`)
-    const patches = load(await readFile(join(root, 'cordis.patch.yml'), 'utf8'), { schema: entryListSchema }) as { insert?: typeof rows }[]
-    rows.push(...patches.flatMap(patch => patch.insert ?? []))
+    const patches = load(await readFile(join(root, 'cordis.patch.yml'), 'utf8'), { schema: entryListSchema }) as PatchOptions[]
+    rows = applyEntryPatches(rows as never, patches, () => {}) as unknown as Record<string, unknown>[]
     modules.set(`@tpcowork/dsh-${plugin}`, requireHarness(join(root, 'index.js')))
   }
+  expect(rows.find(row => row.id === 'tpcowork-credentials')?.name).toBe('@tpcowork/dsh-core/credentials')
+  expect(rows.find(row => row.id === 'credentials')?.disabled).toBe(true)
   const config = join(directory, 'cordis.yml')
   await writeFile(config, dump(rows))
   ctx = new Context()
@@ -43,6 +54,9 @@ it('loads the shipped core and UI entries through a profile and toggles identity
   } } as never
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(config).href } })
   await ctx.loader.await()
+  expect(ctx.get('credentials')).toBeDefined()
+  await ctx.credentials.set('COMPOSITION_TEST_KEY' as never, 'inherited-path-value')
+  expect(await readFile(credentialsPath, 'utf8')).toContain('COMPOSITION_TEST_KEY: inherited-path-value')
   ctx.systemPrompt.variable('model', () => 'test-model')
   const prompt = async () => renderPrompt(await ctx!.systemPrompt.assemble())
   const appearance = () => {

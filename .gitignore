@@ -40,6 +40,8 @@ agents.local.json
 /artifacts/
 .credentials.yaml
 .credentials.yml
+.credentials.yaml.corrupt.bak
+.credentials.yml.corrupt.bak
 *.pem
 /plugins/tpcowork-core/model.js
 /plugins/tpcowork-core/hub-model.js
